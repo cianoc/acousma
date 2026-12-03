@@ -1,6 +1,7 @@
 package core
 
 import "base:intrinsics"
+import "core:math"
 import "core:mem"
 import "engine:abi"
 
@@ -15,18 +16,25 @@ import "engine:abi"
 //
 // Scheduling model
 // - Times in messages are render times (speaker time minus output_latency).
-//   Time -1 means "as soon as possible": offset 0 of the next block, no late report.
+//   RT_ASAP (min(i64)) means "as soon as possible": offset 0 of the next block,
+//   no late report, frac 0. (Render time -1 is a real time during the first
+//   output_latency samples, so the protocol's -1 is mapped to RT_ASAP by the
+//   control thread in Task 7.)
 // - rt_post puts messages in a preallocated binary min-heap keyed by
 //   (time, post order), so same-time messages keep send order.
 // - Rt_Start also links the node into the node list immediately, as Pending.
+//   A node can be linked once: a second Start for it is refused.
 //   The list is in post order, and that is the processing order.
 //   It becomes Running when its Start pops, at the start offset.
 // - A message whose time is before the current block applies at offset 0 and
 //   appends Late{node_id, late_by} to late_out (overflow: dropped, counted in
 //   late_dropped). A late Start gets start_frac 0 (its phase is meaningless).
-// - Sub-sample fracs: rt_post rounds a Set/Free frac to f32 once; a frac that
-//   would round to 1.0 carries into the time (time + 1, frac 0). Negative or
-//   NaN fracs become 0. Late and time -1 events carry frac 0.
+// - Sub-sample fracs: rt_post moves floor(frac) into the time (so any finite
+//   frac, including >= 1 or negative, lands in [0, 1)), then rounds it to f32
+//   once; a frac that would round to 1.0 carries into the time (time + 1,
+//   frac 0). Non-finite fracs (NaN, inf) and |frac| >= 2^31 become 0. Late and
+//   RT_ASAP events carry frac 0. engine_make_node splits start_frac the same
+//   way (floor carried into start_time) but keeps it f64.
 // - Frees end at the integer sample `time` (frac ignored): the node's last
 //   call has frames = offset - start and it is Done after that block.
 //   Events at or after the free offset are dropped from its list.
@@ -34,7 +42,8 @@ import "engine:abi"
 //   are ignored (the control thread validates ids). Set with an out-of-range
 //   parameter index is ignored.
 // - Set aimed at a Pending node (time before its start) is kept in the node's
-//   event list and applies at its start offset, in send order.
+//   event list and applies at its start offset, in send order; its frac is
+//   reset to 0 (it takes effect exactly at the node's start).
 // - Free aimed at a Pending node (time at or before its start): the node never
 //   runs; when its Start pops it goes straight to Done -> garbage. A Free at
 //   the same time as the start but posted after it gives a zero-frame block:
@@ -50,9 +59,11 @@ import "engine:abi"
 //   full, or for a Start if the node list is full or the node is not Pending.
 // - Output mixing: each node writes into its own zeroed scratch buffers; the
 //   engine sums (PORT_SUM) or overwrites (PORT_REPLACE) the frames
-//   [start, start + frames) into e.outputs per its out ports. A port's bus is
-//   port.bus when bus_param is -1 (or out of range), else the default value of
-//   that parameter. Channels on buses >= num_outputs are ignored.
+//   [start, start + frames) into e.outputs per its out ports. Routing uses
+//   fixed buses only: port.bus when bus_param is -1 (or out of range), else
+//   the bus parameter's default value. Per-node bus parameter values are not
+//   read here; they arrive with the bus plan (plan 1 has no bus parameters).
+//   Channels on buses >= num_outputs are ignored.
 // - Inputs: nodes get num_in zeroed input buffers (bus inputs come later).
 // - Process_Ctx.flags is 0 (no flag bits are defined in ABI v1 yet).
 
@@ -66,6 +77,9 @@ NODE_EVENT_CAPACITY :: 64 // events per node per block
 PARAM_EVENT_SIZE :: size_of(abi.Event_Header) + size_of(f64)
 #assert(PARAM_EVENT_SIZE == 32)
 BUFFER_ALIGN :: 64
+
+// Rt_Msg / Node time meaning "as soon as possible" (see header comment).
+RT_ASAP :: min(i64)
 
 // Zero fields take the defaults above. block_size must be a power of two.
 Engine_Config :: struct {
@@ -89,7 +103,7 @@ Node :: struct {
 	id:             u64,
 	def:            ^Loaded_Def,
 	state:          rawptr,
-	start_time:     i64, // render time; -1 = as soon as possible
+	start_time:     i64, // render time; RT_ASAP = as soon as possible
 	start_frac:     f64,
 	end_time:       i64, // -1 = none; set when a free is applied
 	status:         Node_Status,
@@ -108,6 +122,7 @@ Node :: struct {
 	ctx_start_frac: f64,
 	freeing:        bool, // a free applied while Running; Done after this block
 	free_at_start:  bool, // a free arrived while Pending; Done when the Start pops
+	linked:         bool, // set by rt_post when the Start is accepted
 }
 
 Rt_Start :: struct {
@@ -231,7 +246,7 @@ engine_make_node :: proc(
 	def: ^Loaded_Def,
 	id: u64,
 	params: []Param_Value,
-	time: i64 = -1,
+	time: i64 = RT_ASAP,
 	frac: f64 = 0,
 ) -> ^Node {
 	d := def.desc
@@ -239,8 +254,7 @@ engine_make_node :: proc(
 	n := new(Node)
 	n.id = id
 	n.def = def
-	n.start_time = time
-	n.start_frac = frac
+	n.start_time, n.start_frac = split_frac(time, frac)
 	n.end_time = -1
 	n.status = .Pending
 	n.block_end = bs
@@ -335,14 +349,22 @@ heap_pop :: proc "contextless" (e: ^Engine) -> Queued_Msg {
 	return top
 }
 
-// Rounds frac to f32 once; a frac that would round to 1.0 carries into time.
-@(private = "file")
+FRAC_LIMIT :: f64(1 << 31)
+
+// Carries floor(frac) into time so frac lands in [0, 1). Non-finite or huge fracs become 0.
+split_frac :: proc "contextless" (time: i64, frac: f64) -> (i64, f64) {
+	if time == RT_ASAP {return RT_ASAP, 0}
+	if math.is_nan(frac) || !(abs(frac) < FRAC_LIMIT) {return time, 0}
+	fl := math.floor(frac)
+	return time + i64(fl), frac - fl
+}
+
+// split_frac, then rounds frac to f32 once; a frac that would round to 1.0 carries into time.
 normalize_time :: proc "contextless" (time: i64, frac: f64) -> (i64, f64) {
-	if time == -1 {return -1, 0}
-	if !(frac > 0) {return time, 0} // negative or NaN
-	f := f32(frac)
-	if f >= 1 {return time + 1, 0}
-	return time, f64(f)
+	t, fr := split_frac(time, frac)
+	f := f32(fr)
+	if f >= 1 {return t + 1, 0}
+	return t, f64(f)
 }
 
 // Queues a message. Returns false (and counts posts_dropped) if it cannot be queued.
@@ -357,10 +379,11 @@ rt_post :: proc "contextless" (e: ^Engine, m: Rt_Msg) -> bool {
 	}
 	switch &v in q.msg {
 	case Rt_Start:
-		if v.node == nil || v.node.status != .Pending || e.num_nodes == len(e.nodes) {
+		if v.node == nil || v.node.linked || v.node.status != .Pending || e.num_nodes == len(e.nodes) {
 			e.posts_dropped += 1
 			return false
 		}
+		v.node.linked = true
 		e.nodes[e.num_nodes] = v.node
 		e.num_nodes += 1
 		q.time = v.node.start_time
@@ -409,7 +432,11 @@ apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact:
 		n.first_block = true
 		n.ctx_start_frac = exact ? n.start_frac : 0
 		// Everything queued before the start applies at the start offset, in order.
-		for i in 0 ..< n.num_events {event_at(n, i).offset = i32(offset)}
+		for i in 0 ..< n.num_events {
+			h := event_at(n, i)
+			h.offset = i32(offset)
+			h.frac = 0
+		}
 
 	case Rt_Set:
 		n := find_live(e, v.node_id)
@@ -496,7 +523,7 @@ rt_process_block :: proc "contextless" (e: ^Engine) {
 		if q.time >= t0 {
 			offset = int(q.time - t0)
 			exact = true
-		} else if q.time != -1 {
+		} else if q.time != RT_ASAP {
 			if e.late_count < len(e.late_out) {
 				id: u64
 				switch v in q.msg {

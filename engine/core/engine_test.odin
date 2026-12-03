@@ -1,7 +1,9 @@
 package core
 
+import "core:math"
 import "core:mem"
 import "core:testing"
+import "engine:abi"
 
 BS :: 64
 
@@ -328,4 +330,405 @@ test_process_block_does_not_allocate :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, in_garbage(&e, nodes[2]))
 	testing.expect_value(t, e.num_nodes, 7)
+}
+
+// ---------------------------------------------------------------- recording synthdef
+// A test-only synthdef whose process records every call (no allocation, contextless).
+// The recorder is reached through the instance state, so parallel tests never share it.
+
+REC_MAX_CALLS :: 64
+REC_MAX_EVENTS :: 16
+
+Rec_Event :: struct {
+	offset: int,
+	frac:   f32,
+	port:   u16,
+	value:  f64,
+	type:   u16,
+	node:   u64,
+}
+
+Rec_Call :: struct {
+	start, frames: int,
+	start_frac:    f64,
+	sample_time:   i64,
+	num_events:    int,
+	events:        [REC_MAX_EVENTS]Rec_Event,
+}
+
+Recording :: struct {
+	calls:    [REC_MAX_CALLS]Rec_Call,
+	n:        int,
+	overflow: bool,
+}
+
+Rec_State :: struct #align (64) {
+	rec: ^Recording,
+}
+
+@(rodata)
+rec_params := [2]abi.Param_Desc{{name = "a", default_value = 0, max = 1}, {name = "b", default_value = 0, max = 1}}
+@(rodata)
+rec_out_ports := [1]abi.Port_Desc{{channels = 1, bus_param = -1, bus = 0, mode = abi.PORT_SUM}}
+
+rec_desc := abi.Synth_Desc {
+	struct_size   = size_of(abi.Synth_Desc),
+	abi_version   = abi.SYNTH_ABI_VERSION,
+	name          = "rec",
+	state_size    = proc "c" (sr: f64) -> int {return size_of(Rec_State)},
+	state_align   = 64,
+	num_params    = 2,
+	params        = raw_data(rec_params[:]),
+	num_out       = 1,
+	num_out_ports = 1,
+	out_ports     = raw_data(rec_out_ports[:]),
+	shared_size   = proc "c" (sr: f64) -> int {return 0},
+	load          = proc "c" (shared: rawptr, env: ^abi.Load_Env) {},
+	prepare       = proc "c" (state: rawptr, shared: rawptr) {},
+	start         = proc "c" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {},
+	process       = rec_process,
+	reset         = proc "c" (state: rawptr) {},
+}
+
+rec_process :: proc "c" (state: rawptr, shared: rawptr, ctx: ^abi.Process_Ctx) {
+	out := ctx.outputs[0]
+	for i in ctx.start ..< ctx.start + ctx.frames {out[i] = 1}
+	r := (^Rec_State)(state).rec
+	if r == nil {return}
+	if r.n == REC_MAX_CALLS || ctx.num_events > REC_MAX_EVENTS {
+		r.overflow = true
+		return
+	}
+	c := &r.calls[r.n]
+	r.n += 1
+	c^ = {
+		start       = ctx.start,
+		frames      = ctx.frames,
+		start_frac  = ctx.start_frac,
+		sample_time = ctx.sample_time,
+		num_events  = ctx.num_events,
+	}
+	ev := ctx.events
+	for i in 0 ..< ctx.num_events {
+		h := (^abi.Event_Header)(ev)
+		c.events[i] = {
+			offset = int(h.offset),
+			frac   = h.frac,
+			port   = h.port,
+			value  = (^f64)(rawptr(uintptr(ev) + size_of(abi.Event_Header)))^,
+			type   = h.type,
+			node   = h.node_id,
+		}
+		ev = ev[h.size:]
+	}
+}
+
+rec_def :: proc() -> Loaded_Def {
+	return {desc = &rec_desc, refcount = 1}
+}
+
+make_rec_node :: proc(e: ^Engine, def: ^Loaded_Def, rec: ^Recording, id: u64, time: i64, frac: f64 = 0) -> ^Node {
+	n := engine_make_node(e, def, id, nil, time = time, frac = frac)
+	(^Rec_State)(n.state).rec = rec
+	return n
+}
+
+// Spec invariants for every recorded call.
+check_invariants :: proc(t: ^testing.T, r: ^Recording, id: u64, loc := #caller_location) {
+	testing.expect(t, !r.overflow, "recording overflow", loc = loc)
+	bs := BS
+	for ci in 0 ..< r.n {
+		c := &r.calls[ci]
+		testing.expectf(t, c.frames > 0 && c.start >= 0 && c.start + c.frames <= bs, "call %d: start %d frames %d", ci, c.start, c.frames, loc = loc)
+		if ci > 0 {
+			testing.expectf(t, c.start == 0, "call %d: start %d after the first call", ci, c.start, loc = loc)
+			testing.expectf(t, c.start_frac == 0, "call %d: start_frac %v after the first call", ci, c.start_frac, loc = loc)
+		}
+		prev := -1
+		for ei in 0 ..< c.num_events {
+			ev := c.events[ei]
+			testing.expectf(t, ev.offset >= c.start && ev.offset < c.start + c.frames, "call %d event %d: offset %d outside [%d, %d)", ci, ei, ev.offset, c.start, c.start + c.frames, loc = loc)
+			testing.expectf(t, ev.offset >= prev, "call %d event %d: offset %d before %d", ci, ei, ev.offset, prev, loc = loc)
+			testing.expectf(t, ev.frac >= 0 && ev.frac < 1, "call %d event %d: frac %v", ci, ei, ev.frac, loc = loc)
+			testing.expectf(t, ev.type == abi.EVENT_PARAM && ev.node == id, "call %d event %d: type %d node %d", ci, ei, ev.type, ev.node, loc = loc)
+			prev = ev.offset
+		}
+	}
+}
+
+@(test)
+test_set_at_block_boundary :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Set{node_id = 1, time = 128, index = 1, value = 0.7}) // exactly block 2's first sample
+	for _ in 0 ..< 3 {rt_process_block(&e)}
+	check_invariants(t, &rec, 1)
+	testing.expect_value(t, e.late_count, 0)
+	if testing.expect_value(t, rec.n, 3) {
+		testing.expect_value(t, rec.calls[1].num_events, 0)
+		c := rec.calls[2]
+		testing.expect_value(t, c.sample_time, 128)
+		if testing.expect_value(t, c.num_events, 1) {
+			testing.expect_value(t, c.events[0].offset, 0)
+			testing.expect_value(t, c.events[0].port, 1)
+			testing.expect_value(t, c.events[0].value, 0.7)
+		}
+	}
+}
+
+@(test)
+test_free_at_block_boundary :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Free{node_id = 1, time = 128})
+	rt_process_block(&e)
+	rt_process_block(&e)
+	testing.expect(t, !in_garbage(&e, n))
+	testing.expect_value(t, n.status, Node_Status.Running)
+	rt_process_block(&e) // block 2: freed at offset 0, no call
+	testing.expect(t, in_garbage(&e, n))
+	testing.expect_value(t, n.end_time, 128)
+	testing.expect_value(t, rec.n, 2)
+	check_invariants(t, &rec, 1)
+	for i in 0 ..< BS {
+		if !testing.expect_value(t, e.outputs[0][i], 0) {break}
+	}
+}
+
+@(test)
+test_start_and_free_same_block :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 10, frac = 0.25)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Free{node_id = 1, time = 40})
+	rt_process_block(&e)
+	rt_process_block(&e)
+	check_invariants(t, &rec, 1)
+	if testing.expect_value(t, rec.n, 1) {
+		c := rec.calls[0]
+		testing.expect_value(t, c.start, 10)
+		testing.expect_value(t, c.frames, 30)
+		testing.expect_value(t, c.start_frac, 0.25)
+	}
+	testing.expect(t, in_garbage(&e, n))
+}
+
+@(test)
+test_start_frac_first_block_only :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 10, frac = 0.75)
+	rt_post(&e, Rt_Start{node = n})
+	for _ in 0 ..< 3 {rt_process_block(&e)}
+	check_invariants(t, &rec, 1)
+	if testing.expect_value(t, rec.n, 3) {
+		testing.expect_value(t, rec.calls[0].start, 10)
+		testing.expect_value(t, rec.calls[0].start_frac, 0.75)
+		testing.expect_value(t, rec.calls[1].start_frac, 0)
+		testing.expect_value(t, rec.calls[2].start_frac, 0)
+	}
+	// start_frac is split like event fracs: floor carried into start_time.
+	m := engine_make_node(&e, &def, 2, nil, time = 10, frac = 1.5)
+	defer engine_free_node(m)
+	testing.expect_value(t, m.start_time, 11)
+	testing.expect_value(t, m.start_frac, 0.5)
+}
+
+@(test)
+test_late_set_and_free :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	rt_post(&e, Rt_Start{node = n})
+	rt_process_block(&e)
+	rt_process_block(&e)
+	rt_post(&e, Rt_Set{node_id = 1, time = 100, frac = 0.5, index = 0, value = 0.3})
+	rt_process_block(&e) // block 2 (128): late by 28, offset 0, frac 0
+	rt_process_block(&e)
+	rt_post(&e, Rt_Free{node_id = 1, time = 150})
+	rt_process_block(&e) // block 4 (256): late by 106, freed at offset 0, no call
+	check_invariants(t, &rec, 1)
+	if testing.expect_value(t, rec.n, 4) {
+		c := rec.calls[2]
+		testing.expect_value(t, c.sample_time, 128)
+		if testing.expect_value(t, c.num_events, 1) {
+			testing.expect_value(t, c.events[0].offset, 0)
+			testing.expect_value(t, c.events[0].frac, 0)
+			testing.expect_value(t, c.events[0].value, 0.3)
+		}
+	}
+	if testing.expect_value(t, e.late_count, 2) {
+		testing.expect_value(t, e.late_out[0], Late{node_id = 1, late_by = 28})
+		testing.expect_value(t, e.late_out[1], Late{node_id = 1, late_by = 106})
+	}
+	testing.expect(t, in_garbage(&e, n))
+	testing.expect_value(t, n.end_time, 256)
+}
+
+@(test)
+test_free_trims_events :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Set{node_id = 1, time = 30, index = 0, value = 0.1})
+	rt_post(&e, Rt_Set{node_id = 1, time = 40, index = 0, value = 0.2}) // same time as the free, sent first
+	rt_post(&e, Rt_Free{node_id = 1, time = 40})
+	rt_post(&e, Rt_Set{node_id = 1, time = 50, index = 0, value = 0.3}) // after the free: ignored
+	rt_process_block(&e)
+	check_invariants(t, &rec, 1)
+	if testing.expect_value(t, rec.n, 1) {
+		c := rec.calls[0]
+		testing.expect_value(t, c.frames, 40)
+		if testing.expect_value(t, c.num_events, 1) {
+			testing.expect_value(t, c.events[0].offset, 30)
+			testing.expect_value(t, c.events[0].value, 0.1)
+		}
+	}
+}
+
+@(test)
+test_pre_start_set_rewritten :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 1000, frac = 0.5)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Set{node_id = 1, time = 200, frac = 0.3, index = 0, value = 0.1})
+	rt_post(&e, Rt_Set{node_id = 1, time = 990, index = 1, value = 0.2})
+	rt_post(&e, Rt_Set{node_id = 1, time = 1010, index = 0, value = 0.4})
+	for _ in 0 ..< 16 {rt_process_block(&e)} // start in block 15 (960), offset 40
+	check_invariants(t, &rec, 1)
+	if testing.expect_value(t, rec.n, 1) {
+		c := rec.calls[0]
+		testing.expect_value(t, c.start, 40)
+		testing.expect_value(t, c.start_frac, 0.5)
+		if testing.expect_value(t, c.num_events, 3) {
+			testing.expect_value(t, c.events[0], Rec_Event{offset = 40, frac = 0, port = 0, value = 0.1, type = abi.EVENT_PARAM, node = 1})
+			testing.expect_value(t, c.events[1], Rec_Event{offset = 40, frac = 0, port = 1, value = 0.2, type = abi.EVENT_PARAM, node = 1})
+			testing.expect_value(t, c.events[2].offset, 50)
+		}
+	}
+	testing.expect_value(t, e.late_count, 0)
+}
+
+@(test)
+test_frac_carry :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Set{node_id = 1, time = 100, frac = 0.99999999, index = 0, value = 1}) // rounds to 1.0 -> 101, 0
+	rt_post(&e, Rt_Set{node_id = 1, time = 102, frac = 2.5, index = 0, value = 2}) // -> 104, 0.5
+	rt_post(&e, Rt_Set{node_id = 1, time = 108, frac = -0.25, index = 0, value = 3}) // -> 107, 0.75
+	nan := 0.0
+	nan = nan / nan
+	rt_post(&e, Rt_Set{node_id = 1, time = 110, frac = nan, index = 0, value = 4}) // -> 110, 0
+	inf := math.inf_f64(1)
+	rt_post(&e, Rt_Set{node_id = 1, time = 112, frac = inf, index = 0, value = 5}) // -> 112, 0
+	rt_process_block(&e)
+	rt_process_block(&e) // block 1: 64..127
+	check_invariants(t, &rec, 1)
+	want := [5]Rec_Event {
+		{offset = 37, frac = 0, value = 1},
+		{offset = 40, frac = 0.5, value = 2},
+		{offset = 43, frac = 0.75, value = 3},
+		{offset = 46, frac = 0, value = 4},
+		{offset = 48, frac = 0, value = 5},
+	}
+	if testing.expect_value(t, rec.n, 2) && testing.expect_value(t, rec.calls[1].num_events, 5) {
+		for w, i in want {
+			ev := rec.calls[1].events[i]
+			testing.expectf(t, ev.offset == w.offset && ev.frac == w.frac && ev.value == w.value, "event %d: got %v, want %v", i, ev, w)
+		}
+	}
+}
+
+@(test)
+test_start_linked_once :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	testing.expect(t, rt_post(&e, Rt_Start{node = n}))
+	testing.expect(t, !rt_post(&e, Rt_Start{node = n}))
+	testing.expect_value(t, e.num_nodes, 1)
+	rt_process_block(&e)
+	testing.expect_value(t, rec.n, 1)
+}
+
+@(test)
+test_asap :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	rt_process_block(&e)
+	n := make_rec_node(&e, &def, &rec, 1, RT_ASAP, frac = 0.5)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Set{node_id = 1, time = RT_ASAP, frac = 0.5, index = 0, value = 0.9})
+	rt_process_block(&e)
+	check_invariants(t, &rec, 1)
+	testing.expect_value(t, e.late_count, 0)
+	if testing.expect_value(t, rec.n, 1) {
+		c := rec.calls[0]
+		testing.expect_value(t, c.start, 0)
+		testing.expect_value(t, c.start_frac, 0)
+		if testing.expect_value(t, c.num_events, 1) {
+			testing.expect_value(t, c.events[0].offset, 0)
+			testing.expect_value(t, c.events[0].frac, 0)
+		}
+	}
+}
+
+@(test)
+test_late_start_drops_frac :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	rt_process_block(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 20, frac = 0.5) // late by 44 in block 1
+	rt_post(&e, Rt_Start{node = n})
+	rt_process_block(&e)
+	check_invariants(t, &rec, 1)
+	if testing.expect_value(t, rec.n, 1) {
+		testing.expect_value(t, rec.calls[0].start, 0)
+		testing.expect_value(t, rec.calls[0].start_frac, 0)
+	}
+	if testing.expect_value(t, e.late_count, 1) {
+		testing.expect_value(t, e.late_out[0], Late{node_id = 1, late_by = 44})
+	}
 }
