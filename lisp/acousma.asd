@@ -40,3 +40,14 @@
              (let ((report (uiop:symbol-call :parachute :test :acousma/tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
                  (error "acousma/tests failed")))))
+
+(defsystem "acousma/realtime-tests"
+  :description "Real-time smoke tests for Acousma. They open the audio device
+and play a tone; run them with `make test-realtime`, not `make test`."
+  :depends-on ("acousma" "parachute")
+  :pathname "tests/"
+  :components ((:file "realtime-tests"))
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :acousma/realtime-tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "acousma/realtime-tests failed")))))

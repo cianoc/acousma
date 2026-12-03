@@ -19,7 +19,7 @@ FIXTURE_DIRS := $(patsubst engine/testdata/%/,%,$(wildcard engine/testdata/*/))
 FIXTURE_LIBS := $(foreach d,$(FIXTURE_DIRS),build/fixtures/$(d).$(EXT))
 TEST_PKGS    := $(wildcard engine/abi engine/core engine/driver engine/tests)
 
-.PHONY: all engine client fixtures rt-probe test-odin test-lisp test clean
+.PHONY: all engine client fixtures rt-probe test-odin test-lisp test-realtime test clean
 
 all: engine client
 
@@ -61,6 +61,13 @@ test-lisp: engine client fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(uiop:quit 0)'
+
+# Opens the audio device and plays a tone (macOS only for now); not part of `make test`.
+test-realtime: engine client fixtures
+	$(SBCL) --noinform --non-interactive \
+	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
+	  --eval '(handler-case (asdf:test-system :acousma/realtime-tests) (error (e) (format *error-output* "~&test-realtime: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
 test: test-odin test-lisp
