@@ -3,6 +3,7 @@ package core
 import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:sync"
 import "engine:abi"
 
@@ -52,6 +53,11 @@ import "engine:abi"
 // overflow_used counts overflow episodes: +1 each time the list goes from
 // empty to non-empty. It is the spec's overflow warning for now: protocol v1
 // has no notification message to carry it (see the Task 7 report).
+//
+// Offline render (RENDER, offline drivers only): runs synchronously inside
+// control_handle_command on the control thread, which is also the RT side's
+// thread (no RT thread exists in offline mode), so it calls rt_tick directly;
+// see offline_render.
 //
 // Times: protocol times are speaker time. -1 maps to RT_ASAP; any other time t
 // becomes render time t - output_latency.
@@ -309,8 +315,20 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 			reply_error(c, rid, .not_offline, 0, fmt.aprintf("RENDER needs the offline (null) driver"))
 			return
 		}
-		// TODO(Task 8): offline render loop (core proc driving rt_tick; Ruling 2).
-		reply_error(c, rid, .bad_message, 0, fmt.aprintf("RENDER is not implemented yet"))
+		format: Wav_Format
+		switch v.format {
+		case 0: format = .F32
+		case 1: format = .F64
+		case:
+			reply_error(c, rid, .bad_message, 0, fmt.aprintf("unknown render format %d", v.format))
+			return
+		}
+		kind, msg, ok := offline_render(c, v.until, v.path, format)
+		if !ok {
+			reply_error(c, rid, kind, 0, msg)
+			return
+		}
+		reply_ok(c, rid)
 
 	case Cmd_Quit:
 		c.quit = true
@@ -323,6 +341,51 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 	case:
 		reply_error(c, rid, .bad_message, 0, fmt.aprintf("unsupported command"))
 	}
+}
+
+// Renders from the current engine sample_time (`start`) up to the absolute render
+// sample `until` into the WAV file at `path`, as fast as the CPU allows. Writes
+// exactly until - start frames (0 when until <= start: a valid empty WAV).
+// Whole blocks are rendered; only the frames below `until` are written, so when
+// the last block is partial its tail is discarded but the engine's sample_time
+// has still advanced to that block's end (the next render starts there).
+// Output is streamed to disk block by block (see wav.odin), so memory use is
+// independent of the render length. control_poll runs after every block:
+// garbage is reclaimed and LATE replies go out while rendering.
+// On failure returns the Error_Kind and an allocated message (the caller frees
+// it); a file that failed mid-render is closed with a valid header for the frames
+// written, and stays on disk. Offline use only: the caller must be the sole
+// thread driving this Control.
+offline_render :: proc(c: ^Control, until: i64, path: string, format: Wav_Format) -> (kind: Error_Kind, msg: string, ok: bool) {
+	if !c.offline {
+		return .not_offline, fmt.aprintf("RENDER needs the offline (null) driver"), false
+	}
+	e := &c.engine
+	w: Wav_Writer
+	if err := wav_writer_open(&w, path, len(e.outputs), int(e.cfg.sample_rate), format); err != nil {
+		return .io_error, fmt.aprintf("cannot create %q: %s", path, os.error_string(err)), false
+	}
+	failed := false
+	for e.sample_time < until {
+		t0 := e.sample_time
+		rt_tick(c)
+		n := int(min(i64(e.cfg.block_size), until - t0))
+		if !wav_writer_append(&w, e.outputs, 0, n) {
+			failed = true
+			break
+		}
+		control_poll(c)
+	}
+	if failed {
+		reason := wav_writer_error_string(&w)
+		wav_writer_close(&w)
+		defer delete(reason)
+		return .io_error, fmt.aprintf("cannot write %q: %s", path, reason), false
+	}
+	if err := wav_writer_close(&w); err != nil {
+		return .io_error, fmt.aprintf("cannot finish %q: %s", path, os.error_string(err)), false
+	}
+	return {}, "", true
 }
 
 // Control side, called whenever convenient (Task 9: on wake-up and on a timeout).
