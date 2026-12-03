@@ -176,3 +176,37 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
         ;; Known names work.
         (finish (ac:set-param node :cutoff 500))
         (finish (ac:free node))))))
+
+(defun define-swap-tone (level)
+  "Defines SWAP-TONE as a constant LEVEL on two channels."
+  (ecase level
+    (1 (ac:defsynth swap-tone () (out 0 (list 0.25d0 0.25d0))))
+    (2 (ac:defsynth swap-tone () (out 0 (list 0.5d0 0.5d0))))))
+
+(define-test redefined-synthdef-plays-current-version
+  ;; The engine maps a synthdef name to the library loaded last under it, so
+  ;; reverting to an earlier definition (whose library this server loaded
+  ;; before) must load it again, or the node would play the other version.
+  (with-scratch-synthdef-cache (cache)
+    (let ((path (scratch-wav "swap")))
+      (unwind-protect
+           (progn
+             (ac:render-offline
+              (lambda ()
+                (loop for level in '(1 2 1)
+                      for start from 0 by 64
+                      do (define-swap-tone level)
+                         (ac:free (ac:play 'swap-tone :at (ac:samples start))
+                                  :at (ac:samples (+ start 64)))))
+              path :duration (ac:samples 192) :format :f64)
+             (let ((channels (read-wav path)))
+               (is = 2 (length channels))
+               (dolist (ch channels)
+                 (is = 192 (length ch))
+                 (when (= 192 (length ch))
+                   (loop for (from want) in '((0 0.25d0) (64 0.5d0) (128 0.25d0))
+                         do (true (loop for i from from below (+ from 64)
+                                        always (= want (aref ch i)))
+                                  "samples ~D-~D are not ~S (sample ~D is ~S)"
+                                  from (+ from 63) want from (aref ch from)))))))
+        (uiop:delete-file-if-exists path)))))

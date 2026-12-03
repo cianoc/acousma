@@ -118,15 +118,23 @@ list of NEW_NODE."
 ;;; Synthdef libraries
 
 (defun ensure-synthdef-loaded (server synthdef)
-  "Builds SYNTHDEF for SERVER's block size and loads it into the engine,
-awaiting the reply, unless that library is already loaded there."
-  (bt2:with-lock-held ((server-load-lock server))
-    (let* ((library (build-synthdef synthdef :block-size (server-block-size server)))
-           (key (uiop:native-namestring library)))
-      (unless (gethash key (server-loaded-libraries server))
-        (await (send-command server :load-synthdef key) :timeout 60)
-        (setf (gethash key (server-loaded-libraries server)) t))
-      library)))
+  "Builds SYNTHDEF for SERVER's block size and makes sure the engine's name
+for it maps to that library, loading it (and awaiting the reply) unless the
+last library loaded under that name on SERVER is this one. The engine maps a
+name to the library loaded last under it, so after a redefinition, a revert
+or a same-named synthdef from another package the library is loaded again.
+The caller holds SERVER's load lock until it has sent the NEW_NODE that
+relies on the mapping."
+  (let* ((library (build-synthdef synthdef :block-size (server-block-size server)))
+         (key (uiop:native-namestring library))
+         (name (synthdef-library-name synthdef)))
+    (unless (equal key (gethash name (server-def-libraries server)))
+      ;; Forget the old mapping first: if the load fails, the engine's
+      ;; mapping is unknown, and the next PLAY loads again.
+      (remhash name (server-def-libraries server))
+      (await (send-command server :load-synthdef key) :timeout 60)
+      (setf (gethash name (server-def-libraries server)) key))
+    library))
 
 ;;; Nodes
 
@@ -156,10 +164,13 @@ anything is sent, for a name the synthdef does not have."
          (synthdef (find-synthdef name))
          (params (encode-args synthdef args)))
     (multiple-value-bind (time frac) (wire-time server at)
-      (ensure-synthdef-loaded server synthdef)
-      (let ((id (allocate-node-id server synthdef)))
-        (send-command server :new-node id (synthdef-library-name synthdef) time frac params)
-        id))))
+      ;; Held until NEW_NODE is sent, so no other load can remap the name
+      ;; in between.
+      (bt2:with-lock-held ((server-load-lock server))
+        (ensure-synthdef-loaded server synthdef)
+        (let ((id (allocate-node-id server synthdef)))
+          (send-command server :new-node id (synthdef-library-name synthdef) time frac params)
+          id)))))
 
 (defun set-param (node param value &key at (server *server*))
   "Sets parameter PARAM (a keyword, matched by name) of NODE to VALUE at time

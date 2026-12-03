@@ -89,12 +89,13 @@ notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
   output-latency
   client-id
   ;; Nodes and synthdefs (nodes.lisp): NODES-LOCK guards the counter and the
-  ;; node table, LOAD-LOCK the loaded libraries.
+  ;; node table, LOAD-LOCK the name mapping.
   (nodes-lock (bt2:make-lock :name "acousma nodes"))
   (node-counter 0 :type (unsigned-byte 48))
   (node-synthdefs (make-hash-table))    ; node id -> synthdef, for nodes PLAY started
   (load-lock (bt2:make-lock :name "acousma synthdef loads"))
-  (loaded-libraries (make-hash-table :test 'equal))) ; library namestrings loaded
+  ;; Engine synthdef name -> namestring of the library loaded last under it.
+  (def-libraries (make-hash-table :test 'equal)))
 
 (defmethod print-object ((s server) stream)
   (print-unreadable-object (s stream :type t :identity t)
