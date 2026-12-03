@@ -1,6 +1,6 @@
 # Odin flags for synthdef shared libraries on Linux.
 # UNTESTED until the Linux check; derived from the macOS set (see tools/odin-flags-darwin).
-# One flag per line; lines starting with # are comments.
+# One flag per line, no spaces inside a flag (no quoting convention); lines starting with # are comments.
 -build-mode:dll
 -o:speed
 -no-thread-local

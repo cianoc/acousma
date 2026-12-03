@@ -11,7 +11,7 @@ when ODIN_OS == .Darwin {
 
 @(test)
 test_dylib_loads_with_rtld_now :: proc(t: ^testing.T) {
-	lib := posix.dlopen(FIXTURE_PATH, {.NOW})  // RTLD_LOCAL is the default (no .GLOBAL)
+	lib := posix.dlopen(FIXTURE_PATH, posix.RTLD_LOCAL + {.NOW}) // Darwin defaults to RTLD_GLOBAL, so ask for LOCAL explicitly
 	testing.expect(t, lib != nil, "dlopen failed (run `make fixtures` first)")
 	if lib == nil {return}
 	defer posix.dlclose(lib)

@@ -33,11 +33,14 @@ client:
 
 fixtures: $(FIXTURE_LIBS)
 
-# Fixtures are always rebuilt: sources may live in several files or import engine/*.
-.PHONY: $(FIXTURE_LIBS)
-$(FIXTURE_LIBS): build/fixtures/%.$(EXT):
+# Each fixture rebuilds when its own sources, the engine packages it may import, or the flags file change.
+ENGINE_SRCS := $(wildcard engine/abi/*.odin engine/core/*.odin)
+define FIXTURE_RULE
+build/fixtures/$(1).$(EXT): $$(wildcard engine/testdata/$(1)/*.odin) $$(ENGINE_SRCS) $$(FLAGS_FILE)
 	@mkdir -p build/fixtures
-	$(ODIN) build engine/testdata/$* $(COLLECTION) -out:$@ $(ODIN_FLAGS)
+	$$(ODIN) build engine/testdata/$(1) $$(COLLECTION) -out:$$@ $$(ODIN_FLAGS)
+endef
+$(foreach d,$(FIXTURE_DIRS),$(eval $(call FIXTURE_RULE,$(d))))
 
 test-odin: fixtures
 	@for p in $(TEST_PKGS); do \

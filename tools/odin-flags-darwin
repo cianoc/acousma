@@ -1,5 +1,5 @@
 # Odin flags for synthdef shared libraries on macOS (arm64, Odin dev-2026-12, ld-prime).
-# One flag per line; lines starting with # are comments (read by the Makefile and the Lisp compiler).
+# One flag per line, no spaces inside a flag (no quoting convention); lines starting with # are comments (read by the Makefile and the Lisp compiler).
 # Fixture build time (make fixtures, clean rebuild, best of 3): 0.18 s wall (0.23 / 0.19 / 0.18).
 # Informational: -linker:lld is refused on this machine (clang: invalid linker name '-fuse-ld=lld'); not used.
 #
