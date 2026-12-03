@@ -197,7 +197,13 @@ STREAM. HASH is the 64-digit hex content hash."
                                ((and (eq op :lpf) (funcall lpf-state-coefficients node))
                                 (list (first operands)))
                                (t operands)))
-                (when (eq (aref rates i) :control) (pushnew i used))))))
+                ;; Control nodes, and arithmetic on constants only (rate :const
+                ;; but not a :const node, which is a package constant), are
+                ;; computed once per segment, in IR order (no folding here).
+                (when (or (eq (aref rates i) :control)
+                          (and (eq (aref rates i) :const)
+                               (not (eq (second (nth i ir)) :const))))
+                  (pushnew i used))))))
         (dolist (i (sort used #'<))
           (out "	n~D := ~A~%" i (control-expression ir i))))
       (dolist (f loop-locals) (out "	~A := s.~A~%" f f))

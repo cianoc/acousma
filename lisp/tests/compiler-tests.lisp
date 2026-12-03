@@ -162,3 +162,32 @@
                            always (= (aref samples i) (aref samples (1+ i)))))
                (true (< 0.05d0 peak 0.3d0) "peak ~F" peak)))
         (uiop:delete-file-if-exists wav)))))
+
+(define-test constant-arithmetic-builds-and-renders
+  ;; Arithmetic on constants only: as a ugen input, as an output, and as an
+  ;; audio-rate lpf's freq and q (its input is audio, so its coefficients are
+  ;; computed per sample).
+  (ac:defsynth const-saw-freq () (out 0 (saw (+ 100 200))))
+  (ac:defsynth const-output () (out 0 (* 0.5d0 0.5d0)))
+  (ac:defsynth const-lpf-args ((f 1d0))
+    (out 0 (lpf (saw (+ 100d0 (* 50d0 (saw f)))) (* 2d0 500d0) (+ 0.5d0 0.5d0))))
+  (with-scratch-synthdef-cache (cache)
+    (with-null-server (s)
+      (dolist (name '(const-saw-freq const-output const-lpf-args))
+        (let ((path (ac:build-synthdef name :block-size 64)))
+          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path))
+                             :timeout 10)
+              "~S did not load" name))))
+    ;; The constant output renders exactly 0.25 on bus 0.
+    (let ((wav (scratch-wav "const-output")))
+      (unwind-protect
+           (with-null-server (s)
+             (ac:await (ac:send-command s :load-synthdef
+                                        (uiop:native-namestring (ac:build-synthdef 'const-output :block-size 64)))
+                       :timeout 10)
+             (ac:await (ac:send-command s :new-node 1 "const-output" -1 0 '()))
+             (ac:await (ac:send-command s :render 128 (uiop:native-namestring wav) :f64) :timeout 10)
+             (let ((samples (read-wav-f64 wav)))
+               (is = 256 (length samples))
+               (true (loop for i below 256 by 2 always (= 0.25d0 (aref samples i))))))
+        (uiop:delete-file-if-exists wav)))))
