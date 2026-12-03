@@ -1,0 +1,560 @@
+package core
+
+import "base:intrinsics"
+import "core:mem"
+import "engine:abi"
+
+// Engine core: sample-accurate start, parameter set and free inside one
+// block-processing function. Single-threaded and testable without threads;
+// Task 7 wraps it with a control thread and rings.
+//
+// Control side (may allocate): engine_init, engine_destroy, engine_make_node,
+// engine_free_node.
+// RT side (never allocates, locks, waits, makes system calls or touches the
+// loader or `context`): rt_post, rt_process_block. Both are "contextless".
+//
+// Scheduling model
+// - Times in messages are render times (speaker time minus output_latency).
+//   Time -1 means "as soon as possible": offset 0 of the next block, no late report.
+// - rt_post puts messages in a preallocated binary min-heap keyed by
+//   (time, post order), so same-time messages keep send order.
+// - Rt_Start also links the node into the node list immediately, as Pending.
+//   The list is in post order, and that is the processing order.
+//   It becomes Running when its Start pops, at the start offset.
+// - A message whose time is before the current block applies at offset 0 and
+//   appends Late{node_id, late_by} to late_out (overflow: dropped, counted in
+//   late_dropped). A late Start gets start_frac 0 (its phase is meaningless).
+// - Sub-sample fracs: rt_post rounds a Set/Free frac to f32 once; a frac that
+//   would round to 1.0 carries into the time (time + 1, frac 0). Negative or
+//   NaN fracs become 0. Late and time -1 events carry frac 0.
+// - Frees end at the integer sample `time` (frac ignored): the node's last
+//   call has frames = offset - start and it is Done after that block.
+//   Events at or after the free offset are dropped from its list.
+// - Set/Free for an unknown or Done node, or for a node already being freed,
+//   are ignored (the control thread validates ids). Set with an out-of-range
+//   parameter index is ignored.
+// - Set aimed at a Pending node (time before its start) is kept in the node's
+//   event list and applies at its start offset, in send order.
+// - Free aimed at a Pending node (time at or before its start): the node never
+//   runs; when its Start pops it goes straight to Done -> garbage. A Free at
+//   the same time as the start but posted after it gives a zero-frame block:
+//   process is not called, same outcome.
+// - Per-node events: capacity NODE_EVENT_CAPACITY per block (more for a
+//   Pending node, accumulated until it starts); overflow is dropped and counted
+//   in node.events_dropped and e.events_dropped.
+// - Garbage: Done nodes leave the node list into garbage_out (capacity
+//   max_nodes) for the control thread to drain. If garbage_out is full the node
+//   stays in the list as Done (ignored for lookup and processing) and is
+//   retried next block. Task 7 adds an overflow list via Node.garbage_next.
+// - Posting fails (returns false, counted in posts_dropped) if the heap is
+//   full, or for a Start if the node list is full or the node is not Pending.
+// - Output mixing: each node writes into its own zeroed scratch buffers; the
+//   engine sums (PORT_SUM) or overwrites (PORT_REPLACE) the frames
+//   [start, start + frames) into e.outputs per its out ports. A port's bus is
+//   port.bus when bus_param is -1 (or out of range), else the default value of
+//   that parameter. Channels on buses >= num_outputs are ignored.
+// - Inputs: nodes get num_in zeroed input buffers (bus inputs come later).
+// - Process_Ctx.flags is 0 (no flag bits are defined in ABI v1 yet).
+
+DEFAULT_SAMPLE_RATE :: 48000.0
+DEFAULT_BLOCK_SIZE :: 64
+DEFAULT_NUM_OUTPUTS :: 2
+DEFAULT_MAX_NODES :: 1024
+DEFAULT_MAX_PENDING :: 4096
+
+NODE_EVENT_CAPACITY :: 64 // events per node per block
+PARAM_EVENT_SIZE :: size_of(abi.Event_Header) + size_of(f64)
+#assert(PARAM_EVENT_SIZE == 32)
+BUFFER_ALIGN :: 64
+
+// Zero fields take the defaults above. block_size must be a power of two.
+Engine_Config :: struct {
+	sample_rate:    f64,
+	block_size:     int,
+	num_outputs:    int,
+	max_nodes:      int, // 1024
+	max_pending:    int, // 4096
+	output_latency: i64,
+}
+
+Node_Status :: enum u8 {
+	Pending,
+	Running,
+	Done,
+}
+
+// Instance memory and buffers are allocated by the control side (engine_make_node);
+// the RT side only links and unlinks nodes.
+Node :: struct {
+	id:             u64,
+	def:            ^Loaded_Def,
+	state:          rawptr,
+	start_time:     i64, // render time; -1 = as soon as possible
+	start_frac:     f64,
+	end_time:       i64, // -1 = none; set when a free is applied
+	status:         Node_Status,
+	garbage_next:   ^Node, // Task 7: overflow list
+
+	channels:       [][^]f64, // num_in input buffers, then num_out output buffers, block_size each
+	scratch:        [^]f64, // backing memory for channels, 64-aligned
+	events:         [^]u8, // NODE_EVENT_CAPACITY packed EVENT_PARAM events
+	num_events:     int,
+	events_dropped: int,
+
+	// RT-only, per block
+	block_start:    int, // first frame this block (start offset in the first block)
+	block_end:      int, // one past the last frame (free offset in the last block)
+	first_block:    bool,
+	ctx_start_frac: f64,
+	freeing:        bool, // a free applied while Running; Done after this block
+	free_at_start:  bool, // a free arrived while Pending; Done when the Start pops
+}
+
+Rt_Start :: struct {
+	node: ^Node,
+}
+Rt_Set :: struct {
+	node_id: u64,
+	time:    i64,
+	frac:    f64,
+	index:   u16,
+	value:   f64,
+}
+Rt_Free :: struct {
+	node_id: u64,
+	time:    i64,
+	frac:    f64,
+}
+Rt_Msg :: union {
+	Rt_Start,
+	Rt_Set,
+	Rt_Free,
+}
+
+Late :: struct {
+	node_id: u64,
+	late_by: i64, // samples
+}
+
+Queued_Msg :: struct {
+	time: i64,
+	seq:  u64,
+	msg:  Rt_Msg,
+}
+
+Engine :: struct {
+	cfg:            Engine_Config,
+	sample_time:    i64, // render time of frame 0 of the next block
+	outputs:        [][]f64, // num_outputs planar channels of block_size
+	out_mem:        [^]f64,
+
+	queue:          []Queued_Msg, // min-heap, capacity max_pending
+	queue_len:      int,
+	next_seq:       u64,
+
+	nodes:          []^Node, // processing order, capacity max_nodes
+	num_nodes:      int,
+
+	late_out:       []Late, // drained by the control thread
+	late_count:     int,
+	garbage_out:    []^Node, // drained by the control thread
+	garbage_count:  int,
+
+	posts_dropped:  int,
+	late_dropped:   int,
+	events_dropped: int,
+
+	services:       abi.Engine_Services,
+	ctx:            abi.Process_Ctx,
+}
+
+Param_Value :: struct {
+	index: u16,
+	value: f64,
+}
+
+@(private = "file")
+no_extension :: proc "c" (id: cstring) -> rawptr {return nil}
+
+// Control side. Allocates everything the RT side will ever use.
+engine_init :: proc(e: ^Engine, cfg: Engine_Config) {
+	c := cfg
+	if c.sample_rate == 0 {c.sample_rate = DEFAULT_SAMPLE_RATE}
+	if c.block_size == 0 {c.block_size = DEFAULT_BLOCK_SIZE}
+	if c.num_outputs == 0 {c.num_outputs = DEFAULT_NUM_OUTPUTS}
+	if c.max_nodes == 0 {c.max_nodes = DEFAULT_MAX_NODES}
+	if c.max_pending == 0 {c.max_pending = DEFAULT_MAX_PENDING}
+	assert(c.block_size > 0 && c.block_size & (c.block_size - 1) == 0, "block_size must be a power of two")
+
+	e^ = {}
+	e.cfg = c
+	bs := c.block_size
+	mem_ptr, _ := mem.alloc(c.num_outputs * bs * size_of(f64), BUFFER_ALIGN)
+	e.out_mem = ([^]f64)(mem_ptr)
+	e.outputs = make([][]f64, c.num_outputs)
+	for ch in 0 ..< c.num_outputs {
+		e.outputs[ch] = e.out_mem[ch * bs:][:bs]
+	}
+	e.queue = make([]Queued_Msg, c.max_pending)
+	e.nodes = make([]^Node, c.max_nodes)
+	e.late_out = make([]Late, c.max_pending)
+	e.garbage_out = make([]^Node, c.max_nodes)
+	e.services = {
+		struct_size   = size_of(abi.Engine_Services),
+		version       = 1,
+		get_extension = no_extension,
+	}
+	e.ctx = {
+		struct_size = size_of(abi.Process_Ctx),
+	}
+}
+
+// Control side. Frees the engine's buffers and every node it still links
+// (node list and undrained garbage_out). Messages still queued are discarded.
+engine_destroy :: proc(e: ^Engine) {
+	for n in e.nodes[:e.num_nodes] {engine_free_node(n)}
+	for n in e.garbage_out[:e.garbage_count] {engine_free_node(n)}
+	free(e.out_mem)
+	delete(e.outputs)
+	delete(e.queue)
+	delete(e.nodes)
+	delete(e.late_out)
+	delete(e.garbage_out)
+	e^ = {}
+}
+
+// Control side. Allocates the instance state (aligned) and its buffers, then
+// calls prepare and start (out-of-range parameter indices are skipped).
+// The node is Pending; post Rt_Start{node} to schedule it at `time`.
+engine_make_node :: proc(
+	e: ^Engine,
+	def: ^Loaded_Def,
+	id: u64,
+	params: []Param_Value,
+	time: i64 = -1,
+	frac: f64 = 0,
+) -> ^Node {
+	d := def.desc
+	bs := e.cfg.block_size
+	n := new(Node)
+	n.id = id
+	n.def = def
+	n.start_time = time
+	n.start_frac = frac
+	n.end_time = -1
+	n.status = .Pending
+	n.block_end = bs
+
+	if size := d.state_size(e.cfg.sample_rate); size > 0 {
+		n.state, _ = mem.alloc(size, max(d.state_align, BUFFER_ALIGN))
+	}
+	num_ch := d.num_in + d.num_out
+	n.channels = make([][^]f64, num_ch)
+	if num_ch > 0 {
+		p, _ := mem.alloc(num_ch * bs * size_of(f64), BUFFER_ALIGN)
+		n.scratch = ([^]f64)(p)
+		for c in 0 ..< num_ch {n.channels[c] = n.scratch[c * bs:]}
+	}
+	ev, _ := mem.alloc(NODE_EVENT_CAPACITY * PARAM_EVENT_SIZE, BUFFER_ALIGN)
+	n.events = ([^]u8)(ev)
+
+	d.prepare(n.state, def.shared)
+	indices := make([]u16, len(params))
+	values := make([]f64, len(params))
+	defer delete(indices)
+	defer delete(values)
+	count := 0
+	for p in params {
+		if int(p.index) >= d.num_params {continue}
+		indices[count] = p.index
+		values[count] = p.value
+		count += 1
+	}
+	args := abi.Start_Args {
+		struct_size = size_of(abi.Start_Args),
+		count       = count,
+		indices     = raw_data(indices),
+		values      = raw_data(values),
+	}
+	d.start(n.state, def.shared, &args)
+	def.refcount += 1
+	return n
+}
+
+// Control side. Frees a node that is not linked into any engine
+// (never posted, or drained from garbage_out).
+engine_free_node :: proc(n: ^Node) {
+	if n == nil {return}
+	free(n.state)
+	free(n.scratch)
+	free(n.events)
+	delete(n.channels)
+	n.def.refcount -= 1
+	free(n)
+}
+
+// ---------------------------------------------------------------- RT side
+
+@(private = "file")
+msg_less :: #force_inline proc "contextless" (a, b: ^Queued_Msg) -> bool {
+	return a.time < b.time || (a.time == b.time && a.seq < b.seq)
+}
+
+@(private = "file")
+heap_push :: proc "contextless" (e: ^Engine, m: Queued_Msg) {
+	q := e.queue
+	i := e.queue_len
+	e.queue_len += 1
+	q[i] = m
+	for i > 0 {
+		parent := (i - 1) / 2
+		if !msg_less(&q[i], &q[parent]) {break}
+		q[i], q[parent] = q[parent], q[i]
+		i = parent
+	}
+}
+
+@(private = "file")
+heap_pop :: proc "contextless" (e: ^Engine) -> Queued_Msg {
+	q := e.queue
+	top := q[0]
+	e.queue_len -= 1
+	n := e.queue_len
+	if n == 0 {return top}
+	q[0] = q[n]
+	i := 0
+	for {
+		l := 2 * i + 1
+		if l >= n {break}
+		m := l
+		if r := l + 1; r < n && msg_less(&q[r], &q[l]) {m = r}
+		if !msg_less(&q[m], &q[i]) {break}
+		q[i], q[m] = q[m], q[i]
+		i = m
+	}
+	return top
+}
+
+// Rounds frac to f32 once; a frac that would round to 1.0 carries into time.
+@(private = "file")
+normalize_time :: proc "contextless" (time: i64, frac: f64) -> (i64, f64) {
+	if time == -1 {return -1, 0}
+	if !(frac > 0) {return time, 0} // negative or NaN
+	f := f32(frac)
+	if f >= 1 {return time + 1, 0}
+	return time, f64(f)
+}
+
+// Queues a message. Returns false (and counts posts_dropped) if it cannot be queued.
+rt_post :: proc "contextless" (e: ^Engine, m: Rt_Msg) -> bool {
+	if e.queue_len == len(e.queue) {
+		e.posts_dropped += 1
+		return false
+	}
+	q := Queued_Msg {
+		seq = e.next_seq,
+		msg = m,
+	}
+	switch &v in q.msg {
+	case Rt_Start:
+		if v.node == nil || v.node.status != .Pending || e.num_nodes == len(e.nodes) {
+			e.posts_dropped += 1
+			return false
+		}
+		e.nodes[e.num_nodes] = v.node
+		e.num_nodes += 1
+		q.time = v.node.start_time
+	case Rt_Set:
+		v.time, v.frac = normalize_time(v.time, v.frac)
+		q.time = v.time
+	case Rt_Free:
+		v.time, v.frac = normalize_time(v.time, v.frac)
+		q.time = v.time
+	case:
+		e.posts_dropped += 1
+		return false
+	}
+	e.next_seq += 1
+	heap_push(e, q)
+	return true
+}
+
+@(private = "file")
+find_live :: proc "contextless" (e: ^Engine, id: u64) -> ^Node {
+	for n in e.nodes[:e.num_nodes] {
+		if n.id == id && n.status != .Done {return n}
+	}
+	return nil
+}
+
+@(private = "file")
+event_at :: #force_inline proc "contextless" (n: ^Node, i: int) -> ^abi.Event_Header {
+	return (^abi.Event_Header)(&n.events[i * PARAM_EVENT_SIZE])
+}
+
+@(private = "file")
+apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact: bool) {
+	switch v in q.msg {
+	case Rt_Start:
+		n := v.node
+		if n.status != .Pending {return}
+		if n.free_at_start {
+			n.status = .Done
+			n.num_events = 0
+			return
+		}
+		n.status = .Running
+		n.block_start = offset
+		n.block_end = e.cfg.block_size
+		n.first_block = true
+		n.ctx_start_frac = exact ? n.start_frac : 0
+		// Everything queued before the start applies at the start offset, in order.
+		for i in 0 ..< n.num_events {event_at(n, i).offset = i32(offset)}
+
+	case Rt_Set:
+		n := find_live(e, v.node_id)
+		if n == nil || n.freeing || n.free_at_start {return}
+		if int(v.index) >= n.def.desc.num_params {return}
+		if n.num_events == NODE_EVENT_CAPACITY {
+			n.events_dropped += 1
+			e.events_dropped += 1
+			return
+		}
+		off := offset
+		if n.status == .Running {off = max(off, n.block_start)}
+		h := event_at(n, n.num_events)
+		h^ = {
+			size    = PARAM_EVENT_SIZE,
+			type    = abi.EVENT_PARAM,
+			port    = v.index,
+			offset  = i32(off),
+			frac    = exact ? f32(v.frac) : 0,
+			node_id = n.id,
+		}
+		(^f64)(rawptr(uintptr(h) + size_of(abi.Event_Header)))^ = v.value
+		n.num_events += 1
+
+	case Rt_Free:
+		n := find_live(e, v.node_id)
+		if n == nil || n.freeing || n.free_at_start {return}
+		if n.status == .Pending {
+			n.free_at_start = true
+			n.num_events = 0
+			n.end_time = n.start_time
+			return
+		}
+		f := max(offset, n.block_start)
+		n.block_end = f
+		n.freeing = true
+		n.end_time = e.sample_time + i64(f)
+		for n.num_events > 0 && int(event_at(n, n.num_events - 1).offset) >= f {
+			n.num_events -= 1
+		}
+	}
+}
+
+@(private = "file")
+mix_outputs :: proc "contextless" (e: ^Engine, n: ^Node) {
+	d := n.def.desc
+	ch := 0
+	for p in 0 ..< d.num_out_ports {
+		port := d.out_ports[p]
+		bus := port.bus
+		if port.bus_param >= 0 && port.bus_param < d.num_params {
+			bus = int(d.params[port.bus_param].default_value)
+		}
+		for k in 0 ..< port.channels {
+			c := ch + k
+			if c >= d.num_out {break}
+			b := bus + k
+			if b < 0 || b >= len(e.outputs) {continue}
+			src := n.channels[d.num_in + c]
+			dst := e.outputs[b]
+			if port.mode == abi.PORT_REPLACE {
+				for j in n.block_start ..< n.block_end {dst[j] = src[j]}
+			} else {
+				for j in n.block_start ..< n.block_end {dst[j] += src[j]}
+			}
+		}
+		ch += port.channels
+	}
+}
+
+// Renders the block [e.sample_time, e.sample_time + block_size) into e.outputs.
+rt_process_block :: proc "contextless" (e: ^Engine) {
+	bs := e.cfg.block_size
+	t0 := e.sample_time
+	t_end := t0 + i64(bs)
+
+	intrinsics.mem_zero(e.out_mem, len(e.outputs) * bs * size_of(f64))
+
+	// 1-2. Due messages, in (time, post order); events are appended in offset order.
+	for e.queue_len > 0 && e.queue[0].time < t_end {
+		q := heap_pop(e)
+		offset := 0
+		exact := false
+		if q.time >= t0 {
+			offset = int(q.time - t0)
+			exact = true
+		} else if q.time != -1 {
+			if e.late_count < len(e.late_out) {
+				id: u64
+				switch v in q.msg {
+				case Rt_Start: id = v.node.id
+				case Rt_Set:   id = v.node_id
+				case Rt_Free:  id = v.node_id
+				}
+				e.late_out[e.late_count] = {node_id = id, late_by = t0 - q.time}
+				e.late_count += 1
+			} else {
+				e.late_dropped += 1
+			}
+		}
+		apply_msg(e, &q, offset, exact)
+	}
+
+	// 3. Process running nodes in list order.
+	ctx := &e.ctx
+	ctx.services = &e.services
+	ctx.sample_time = t0
+	for n in e.nodes[:e.num_nodes] {
+		if n.status != .Running {continue}
+		if frames := n.block_end - n.block_start; frames > 0 {
+			d := n.def.desc
+			if len(n.channels) > 0 {
+				intrinsics.mem_zero(n.scratch, len(n.channels) * bs * size_of(f64))
+			}
+			ctx.frames = frames
+			ctx.start = n.block_start
+			ctx.start_frac = n.first_block ? n.ctx_start_frac : 0
+			ctx.inputs = raw_data(n.channels)
+			ctx.outputs = raw_data(n.channels[d.num_in:])
+			ctx.events = n.events
+			ctx.num_events = n.num_events
+			d.process(n.state, n.def.shared, ctx)
+			mix_outputs(e, n)
+		}
+		if n.freeing {n.status = .Done}
+		n.block_start = 0
+		n.block_end = bs
+		n.first_block = false
+		n.num_events = 0
+	}
+
+	// 4. Done nodes to garbage_out; if it is full they stay listed and are retried next block.
+	w := 0
+	for i in 0 ..< e.num_nodes {
+		n := e.nodes[i]
+		if n.status == .Done && e.garbage_count < len(e.garbage_out) {
+			e.garbage_out[e.garbage_count] = n
+			e.garbage_count += 1
+			continue
+		}
+		e.nodes[w] = n
+		w += 1
+	}
+	e.num_nodes = w
+
+	// 5.
+	e.sample_time = t_end
+}
