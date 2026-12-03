@@ -1,0 +1,187 @@
+(in-package #:acousma)
+
+;;;; The graph IR: a defsynth body becomes a list of nodes (id op . operands)
+;;;; in topological order (every node's inputs have smaller ids). Ops:
+;;;;
+;;;;   (id :param index name default)  parameter INDEX (ids 0..n-1, declaration order)
+;;;;   (id :const value)                a double-float constant
+;;;;   (id :saw freq)                   inputs are node ids
+;;;;   (id :lpf in freq q)
+;;;;   (id :+ a b)  (id :* a b)         n-ary + and * fold left into binary nodes
+;;;;   (id :out bus channel ...)        BUS is a literal integer; channels are node ids
+;;;;
+;;;; Identical subexpressions are shared: every node but :out is interned on
+;;;; (op . operands). Operand order is kept as written (no reassociation), so
+;;;; the arithmetic is exactly what the body says.
+
+(define-condition synth-compile-error (error)
+  ((name :initarg :name :initform nil :reader synth-compile-error-name)
+   (form :initarg :form :initform nil :reader synth-compile-error-form)
+   (message :initarg :message :reader synth-compile-error-message))
+  (:report (lambda (c s)
+             (format s "Cannot compile synthdef ~S: ~A~@[~%  in: ~S~]"
+                     (synth-compile-error-name c)
+                     (synth-compile-error-message c)
+                     (synth-compile-error-form c)))))
+
+(define-condition single-float-literal (style-warning)
+  ((name :initarg :name :reader single-float-literal-name)
+   (values :initarg :values :reader single-float-literal-values))
+  (:report (lambda (c s)
+             (let ((values (single-float-literal-values c)))
+               (format s "Synthdef ~S: single-float literal~P ~{~S~^, ~} converted to ~
+                          double-float through ~:[its~;their~] printed form. To read ~
+                          literals as doubles, (setf ~S '~S)."
+                       (single-float-literal-name c) (length values) values (rest values)
+                       '*read-default-float-format* 'double-float)))))
+
+(defvar *graph-name*)                   ; the synthdef being compiled, for errors
+(defvar *single-floats*)                ; single-float literals seen, for the warning
+
+(defun compile-error (form control &rest args)
+  (error 'synth-compile-error :name *graph-name* :form form
+                              :message (apply #'format nil control args)))
+
+(defun literal-double (x form)
+  "The real X as a double-float. Single floats go through their printed form,
+so 440.1 becomes 440.1d0, and are recorded for the style warning."
+  (handler-case
+      (etypecase x
+        (double-float x)
+        (single-float
+         (push x *single-floats*)
+         (if (or (sb-ext:float-infinity-p x) (sb-ext:float-nan-p x))
+             (coerce x 'double-float)
+             (let ((printed (with-standard-io-syntax
+                              (let ((*read-default-float-format* 'single-float))
+                                (prin1-to-string x)))))
+               (with-standard-io-syntax
+                 (let ((*read-default-float-format* 'double-float)
+                       (*read-eval* nil))
+                   (coerce (read-from-string printed) 'double-float))))))
+        (rational (coerce x 'double-float)))
+    (arithmetic-error ()
+      (compile-error form "~S does not fit in a double-float." x))))
+
+;;; The graph under construction
+
+(defstruct (graph (:constructor make-graph ()))
+  (nodes (make-array 16 :adjustable t :fill-pointer 0))
+  (table (make-hash-table :test 'equal))
+  (params '()))                         ; ((symbol . index) ...)
+
+(defun add-node (graph op operands &key (intern t))
+  "The id of the node (OP . OPERANDS), creating it unless an identical one
+exists (when INTERN)."
+  (let ((key (cons op operands)))
+    (or (and intern (gethash key (graph-table graph)))
+        (let ((id (fill-pointer (graph-nodes graph))))
+          (vector-push-extend (list* id op operands) (graph-nodes graph))
+          (when intern (setf (gethash key (graph-table graph)) id))
+          id))))
+
+(defun proper-list-p (x)
+  (handler-case (list-length x) (error () nil)))
+
+(defun compile-expression (graph form)
+  "Adds FORM's nodes to GRAPH; returns the id of its value."
+  (cond
+    ((realp form)
+     (add-node graph :const (list (literal-double form form))))
+    ((and (symbolp form) form (not (eq form t)) (not (keywordp form)))
+     (let ((p (assoc form (graph-params graph))))
+       (unless p
+         (compile-error form "~S is not a parameter of this synthdef." form))
+       (cdr p)))
+    ((not (consp form))
+     (compile-error form "~S is not a valid synth expression." form))
+    ((not (proper-list-p form))
+     (compile-error form "~S is not a proper list." form))
+    ((not (symbolp (car form)))
+     (compile-error form "~S is not an operator." (car form)))
+    (t
+     (let* ((op (car form))
+            (args (cdr form))
+            (name (symbol-name op)))
+       (cond
+         ((or (string= name "+") (string= name "*"))
+          (when (null args)
+            (compile-error form "~A needs at least one argument." name))
+          (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args))
+                (kop (if (string= name "+") :+ :*)))
+            (reduce (lambda (a b) (add-node graph kop (list a b))) ids)))
+         ((find-ugen op)
+          (destructuring-bind (uname kop arity) (find-ugen op)
+            (unless (= (length args) arity)
+              (compile-error form "~A takes ~D argument~:P, got ~D." uname arity (length args)))
+            (add-node graph kop (mapcar (lambda (a) (compile-expression graph a)) args))))
+         ((string= name "LIST")
+          (compile-error form "(LIST ...) is only valid as the second argument of OUT."))
+         ((string= name "OUT")
+          (compile-error form "OUT is only valid as a top-level form of the body."))
+         (t
+          (compile-error form "Unknown operator ~S." op)))))))
+
+(defun compile-out (graph form)
+  "Adds the top-level FORM, which must be (out bus signal-or-list); returns
+the number of channels."
+  (unless (and (consp form) (proper-list-p form) (symbolp (car form))
+               (string= (symbol-name (car form)) "OUT"))
+    (compile-error form "A top-level body form must be (OUT bus signal), not ~S." form))
+  (unless (= (length form) 3)
+    (compile-error form "OUT takes 2 arguments (a bus and a signal or a (LIST ...)), got ~D."
+                   (1- (length form))))
+  (destructuring-bind (bus signal) (cdr form)
+    (unless (typep bus '(integer 0 #.most-positive-fixnum))
+      (compile-error form "The bus of OUT must be a literal non-negative integer, not ~S." bus))
+    (let ((channels
+            (if (and (consp signal) (symbolp (car signal))
+                     (string= (symbol-name (car signal)) "LIST"))
+                (progn
+                  (unless (and (proper-list-p signal) (rest signal))
+                    (compile-error signal "(LIST ...) in OUT needs at least one signal."))
+                  (mapcar (lambda (s) (compile-expression graph s)) (rest signal)))
+                (list (compile-expression graph signal)))))
+      (add-node graph :out (list* bus channels) :intern nil)
+      (length channels))))
+
+(defun parse-params (params)
+  "PARAMS as a list of (symbol default-double), checked."
+  (unless (proper-list-p params)
+    (compile-error params "The parameter list must be a list of (name default)."))
+  (let ((seen '()))
+    (loop for p in params
+          collect (progn
+                    (unless (and (consp p) (proper-list-p p) (= (length p) 2)
+                                 (symbolp (first p)) (first p)
+                                 (not (eq (first p) t)) (not (keywordp (first p))))
+                      (compile-error p "A parameter must be (name default), not ~S." p))
+                    (unless (realp (second p))
+                      (compile-error p "The default of parameter ~S must be a number, not ~S."
+                                     (first p) (second p)))
+                    (when (member (symbol-name (first p)) seen :test #'string=)
+                      (compile-error p "Parameter ~S is declared twice." (first p)))
+                    (push (symbol-name (first p)) seen)
+                    (list (first p) (literal-double (second p) p))))))
+
+(defun build-graph (name params body)
+  "Compiles a defsynth's PARAMS and BODY forms. Returns (values ir params
+num-outputs), where PARAMS is ((symbol default) ...). Signals
+SYNTH-COMPILE-ERROR, and one SINGLE-FLOAT-LITERAL style warning if the
+definition has single-float literals."
+  (let ((*graph-name* name)
+        (*single-floats* '()))
+    (let* ((params (parse-params params))
+           (graph (make-graph))
+           (num-outputs 0))
+      (loop for (symbol default) in params
+            for index from 0
+            do (add-node graph :param (list index (string-downcase (symbol-name symbol)) default))
+               (push (cons symbol index) (graph-params graph)))
+      (unless (and (proper-list-p body) body)
+        (compile-error body "The body needs at least one (OUT bus signal) form."))
+      (dolist (form body)
+        (incf num-outputs (compile-out graph form)))
+      (when *single-floats*
+        (warn 'single-float-literal :name name :values (reverse *single-floats*)))
+      (values (coerce (graph-nodes graph) 'list) params num-outputs))))

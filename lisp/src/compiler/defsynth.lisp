@@ -1,0 +1,58 @@
+(in-package #:acousma)
+
+;;;; DEFSYNTH and the synthdef registry.
+
+(defstruct (synthdef (:constructor %make-synthdef) (:conc-name %synthdef-))
+  (name nil :type symbol :read-only t)
+  (ir '() :read-only t)
+  (params '() :read-only t)             ; ((symbol default) ...) in index order
+  (num-outputs 0 :read-only t))
+
+(defvar *synthdefs* (make-hash-table :test 'eq)
+  "Defined synthdefs by name (a symbol).")
+
+(defun find-synthdef (name &optional (errorp t))
+  "The synthdef named NAME (a symbol, or a synthdef, returned as is)."
+  (cond ((synthdef-p name) name)
+        ((gethash name *synthdefs*))
+        (errorp (error "No synthdef named ~S is defined." name))))
+
+(defun define-synthdef (name params body)
+  "Compiles and registers synthdef NAME; the function behind DEFSYNTH."
+  (check-type name (and symbol (not null)))
+  (multiple-value-bind (ir params num-outputs) (build-graph name params body)
+    (setf (gethash name *synthdefs*)
+          (%make-synthdef :name name :ir ir :params params :num-outputs num-outputs))
+    name))
+
+(defmacro defsynth (name (&rest params) &body body)
+  "Defines synthdef NAME. PARAMS is a list of (parameter default); parameters
+are double-floats, numbered from 0 in the order written. The BODY forms are
+(OUT bus signal) or (OUT bus (LIST signal ...)), BUS a literal integer and a
+list giving consecutive channels. Signals are numbers, parameter names,
+(SAW freq), (LPF in freq q), (+ a b ...) and (* a b ...).
+
+The definition is compiled to the graph IR when the DEFSYNTH form is
+evaluated (anything else in the body is a SYNTH-COMPILE-ERROR then);
+BUILD-SYNTHDEF turns it into a library. Single-float literals are converted
+through their printed form, with a style warning. Returns NAME."
+  `(define-synthdef ',name ',params ',body))
+
+(defun synthdef-ir (name)
+  "The graph IR of synthdef NAME: a list of nodes (id op . operands) in
+topological order (see graph.lisp)."
+  (%synthdef-ir (find-synthdef name)))
+
+(defun synthdef-params (name)
+  "Synthdef NAME's parameters in index order, as a list of (name default):
+the library's parameter name (a lowercase string) and the double-float default."
+  (mapcar (lambda (p) (list (string-downcase (symbol-name (first p))) (second p)))
+          (%synthdef-params (find-synthdef name))))
+
+(defun synthdef-num-outputs (name)
+  "The number of output channels of synthdef NAME."
+  (%synthdef-num-outputs (find-synthdef name)))
+
+(defun synthdef-library-name (name)
+  "The synthdef's name in its library: the symbol name, lowercased."
+  (string-downcase (symbol-name (%synthdef-name (find-synthdef name)))))

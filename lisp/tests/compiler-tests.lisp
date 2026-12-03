@@ -1,0 +1,164 @@
+(in-package #:acousma/tests)
+
+;;; The defsynth compiler (lisp/src/compiler/). These tests read with the
+;;; default *READ-DEFAULT-FLOAT-FORMAT* (single-float), so 440.1 below is a
+;;; single float. Builds go to a scratch cache under build/, deleted afterwards.
+
+(defun ir-ops (ir op)
+  (remove op ir :key #'second :test-not #'eq))
+
+(defmacro with-scratch-synthdef-cache ((var) &body body)
+  `(let* ((,var (merge-pathnames (format nil "build/test-lisp-synthdefs-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+          (ac:*synthdef-cache-directory* ,var))
+     (unwind-protect (progn ,@body)
+       (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
+
+(defun define-test-tone ()
+  ;; The brief's definition, as written: 0.707 and 0.25 are single floats
+  ;; here, so it warns (tested in SINGLE-FLOAT-LITERAL); keep the log quiet.
+  (handler-bind ((ac:single-float-literal #'muffle-warning))
+    (define-test-tone-1)))
+
+(defun define-test-tone-1 ()
+  (ac:defsynth test-tone ((freq 220) (cutoff 1000) (q 0.707) (amp 0.25))
+    (out 0 (list (* amp (lpf (saw freq) cutoff q))
+                 (* amp (lpf (saw freq) cutoff q))))))
+
+(define-test ir-shape
+  (define-test-tone)
+  (let ((ir (ac:synthdef-ir 'test-tone)))
+    (is = 1 (length (ir-ops ir :saw)))
+    (is = 1 (length (ir-ops ir :lpf)))
+    (is = 1 (length (ir-ops ir :*)))
+    (let ((outs (ir-ops ir :out)))
+      (is = 1 (length outs))
+      ;; (id :out bus channel...)
+      (is = 0 (third (first outs)))
+      (is = 2 (length (cdddr (first outs)))))
+    ;; Topological order: every input of a computed node is defined before it.
+    (let ((seen '()))
+      (dolist (node ir)
+        (destructuring-bind (id op &rest inputs) node
+          (when (member op '(:saw :lpf :+ :*))
+            (dolist (in inputs)
+              (true (member in seen) "~S uses ~S before its definition" node in)))
+          (push id seen))))
+    ;; Parameters keep declaration order, with double-float defaults.
+    (is equal '(("freq" 220d0) ("cutoff" 1000d0) ("q" 0.707d0) ("amp" 0.25d0))
+        (mapcar (lambda (p) (list (first p) (second p))) (ac:synthdef-params 'test-tone)))
+    (is = 2 (ac:synthdef-num-outputs 'test-tone))))
+
+(define-test hash-stable
+  (define-test-tone)
+  (let ((a (ac:synthdef-hash 'test-tone 64))
+        (b (ac:synthdef-hash 'test-tone 64))
+        (c (ac:synthdef-hash 'test-tone 128)))
+    (is = 64 (length a))
+    (true (every (lambda (ch) (find ch "0123456789abcdef")) a))
+    (is string= a b)
+    (isnt string= a c)))
+
+(define-test sha-256-known-answers
+  (is string= "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      (ac::sha-256-hex ""))
+  (is string= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      (ac::sha-256-hex "abc"))
+  (is string= "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+      (ac::sha-256-hex "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")))
+
+(define-test single-float-literal
+  (let ((warning nil))
+    (handler-bind ((style-warning (lambda (c)
+                                    (setf warning c)
+                                    (muffle-warning c))))
+      (ac:defsynth single-float-tone () (out 0 (saw 440.1))))
+    (true warning)
+    (when warning
+      (true (search "*READ-DEFAULT-FLOAT-FORMAT*" (princ-to-string warning))))
+    (let ((consts (ir-ops (ac:synthdef-ir 'single-float-tone) :const)))
+      (true (find 440.1d0 consts :key #'third)))))
+
+(define-test unknown-form-errors
+  (let ((c (handler-case (progn (ac:defsynth bad () (out 0 (wobble 3))) nil)
+             (ac:synth-compile-error (e) e))))
+    (true c)
+    (when c
+      (true (search "WOBBLE" (princ-to-string c)))))
+  ;; A failed definition is not registered.
+  (fail (ac:synthdef-ir 'bad))
+  (fail (ac:defsynth bad2 () (out 0 undefined-param)) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad3 () (out 0 (saw))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad4 () (out 0 (list 1 (list 2 3)))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad5 () (out 0 (saw (list 1 2)))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad6 ((f 1)) (out f 1)) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad7 () (saw 3)) 'ac:synth-compile-error))
+
+(define-test builds-and-loads
+  (define-test-tone)
+  (with-scratch-synthdef-cache (cache)
+    (let* ((path (ac:build-synthdef 'test-tone :block-size 64))
+           (hash (ac:synthdef-hash 'test-tone 64)))
+      (true (probe-file path))
+      (true (search hash (namestring path)))
+      (true (uiop:subpathp path cache))
+      ;; A second call is a cache hit: same file, not rebuilt.
+      (let ((written (file-write-date path)))
+        (sleep 1.1)
+        (is equal path (ac:build-synthdef 'test-tone :block-size 64))
+        (is = written (file-write-date path)))
+      (with-null-server (s)
+        ;; An OK reply resolves the future with T; an ERROR reply signals.
+        (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path))
+                           :timeout 10))))))
+
+(define-test build-error-carries-odin-output
+  (define-test-tone)
+  (with-scratch-synthdef-cache (cache)
+    ;; An unknown flag makes Odin fail; the condition carries its output.
+    (let* ((ac::*extra-odin-flags* '("-definitely-not-a-flag"))
+           (c (handler-case (progn (ac:build-synthdef 'test-tone :block-size 64) nil)
+                (ac:synth-build-error (e) e))))
+      (true c)
+      (when c
+        (true (plusp (length (ac:synth-build-error-output c))))
+        (true (search "definitely-not-a-flag" (ac:synth-build-error-output c))))
+      ;; Nothing that looks cached is left behind.
+      (false (directory (merge-pathnames (format nil "*/synth.~A" (ac:shared-library-extension))
+                                         cache))))))
+
+(defun read-wav-f64 (path)
+  "The interleaved samples of a 64-bit float WAV written by the engine (56-byte header)."
+  (let* ((octets (with-open-file (s path :element-type '(unsigned-byte 8))
+                   (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                     (read-sequence v s)
+                     v)))
+         (n (floor (- (length octets) 56) 8))
+         (out (make-array n :element-type 'double-float)))
+    (dotimes (i n out)
+      (let ((u 0))
+        (dotimes (b 8)
+          (setf u (logior u (ash (aref octets (+ 56 (* 8 i) b)) (* 8 b)))))
+        (setf (aref out i) (ac::bits-double u))))))
+
+(define-test test-tone-renders
+  ;; A smoke test of the emitted process code through the engine (the exact
+  ;; comparison against a Lisp reference renderer comes later): both channels
+  ;; carry the same signal, at a plausible level for amp 0.25.
+  (define-test-tone)
+  (with-scratch-synthdef-cache (cache)
+    (let ((path (ac:build-synthdef 'test-tone :block-size 64))
+          (wav (scratch-wav "test-tone")))
+      (unwind-protect
+           (with-null-server (s)
+             (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path)) :timeout 10)
+             (ac:await (ac:send-command s :new-node 1 "test-tone" -1 0 '(0 440)))
+             (ac:await (ac:send-command s :render 4800 (uiop:native-namestring wav) :f64) :timeout 10)
+             (let* ((samples (read-wav-f64 wav))
+                    (peak (reduce #'max samples :key #'abs)))
+               (is = 9600 (length samples))
+               (true (loop for i below (length samples) by 2
+                           always (= (aref samples i) (aref samples (1+ i)))))
+               (true (< 0.05d0 peak 0.3d0) "peak ~F" peak)))
+        (uiop:delete-file-if-exists wav)))))

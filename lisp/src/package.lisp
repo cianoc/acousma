@@ -39,6 +39,15 @@
    #:boot
    #:send-command
    #:quit
+   ;; Compiler (compiler/)
+   #:*compiler-version*
+   #:*synthdef-cache-directory*
+   #:defsynth
+   #:synthdef-ir
+   #:synthdef-params
+   #:synthdef-num-outputs
+   #:synthdef-hash
+   #:build-synthdef
    ;; Conditions
    #:engine-error
    #:engine-error-kind
@@ -49,4 +58,15 @@
    #:engine-start-failed
    #:engine-start-failed-message
    #:engine-start-failed-exit-code
-   #:engine-start-failed-stderr))
+   #:engine-start-failed-stderr
+   #:synth-compile-error
+   #:synth-compile-error-name
+   #:synth-compile-error-form
+   #:synth-compile-error-message
+   #:single-float-literal
+   #:synth-build-error
+   #:synth-build-error-name
+   #:synth-build-error-command
+   #:synth-build-error-exit-code
+   #:synth-build-error-output
+   #:synth-build-error-source))

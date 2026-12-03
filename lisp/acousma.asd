@@ -13,7 +13,12 @@
                (:file "ffi")
                (:file "protocol")
                (:file "futures")
-               (:file "server"))
+               (:file "server")
+               (:file "compiler/ugens")
+               (:file "compiler/graph")
+               (:file "compiler/defsynth")
+               (:file "compiler/emit")
+               (:file "compiler/build"))
   :in-order-to ((test-op (test-op "acousma/tests"))))
 
 (defsystem "acousma/tests"
@@ -23,7 +28,8 @@
   :serial t
   :components ((:file "package")
                (:file "protocol-tests")
-               (:file "server-tests"))
+               (:file "server-tests")
+               (:file "compiler-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and the
   ;; Makefile's test-lisp, which exits nonzero on an error) sees the failure.
   :perform (test-op (o c)
