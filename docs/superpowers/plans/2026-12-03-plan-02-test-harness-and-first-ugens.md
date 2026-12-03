@@ -461,10 +461,11 @@ On a loaded M1 Max the same changes took it from about 490 ms to about 190 ms. T
 
 **Interfaces:**
 - Produces. All take double vectors and a sample rate. FFT sizes are the next power of two ≥ the needed length, zero-padded, and the result plist records `:fft-size` and `:padded t/nil` (Review Focus 3). Errors are the condition `measurement-error`, which has a message naming the minimum length.
-  - **`(impulse-response ugen-spec &key sr (n 65536))`**
+  - `*sample-rate*` (default 48000) is defined here in `acousma/measure`; Task 10's `deftest-ugen` binds it. The keyword is `:sample-rate`, as in the spec's example.
+  - **`(impulse-response ugen-spec &key (sample-rate *sample-rate*) (n 65536))`**
     - Runs a ugen's test wrapper with an `impulse` input and returns the output.
     - `ugen-spec` is `(ugen-name . param-plist)`.
-  - **`(measure-response ugen-spec &key sr (n 65536))`** → a `response` object holding the impulse response and its spectrum.
+  - **`(measure-response ugen-spec &key (sample-rate *sample-rate*) (n 65536))`** → a `response` object holding the impulse response and its spectrum.
     - `(magnitude-at r hz)` is in dB, interpolated linearly in dB between bins.
     - `(phase-at r hz)` is in radians, unwrapped.
     - `(group-delay-at r hz)` is in samples, as −dφ/dω by central difference.
@@ -480,8 +481,8 @@ On a loaded M1 Max the same changes took it from about 490 ms to about 190 ms. T
     - The dB of energy not within ±3 bins of any k·f0 (k ≥ 1) below Nyquist, relative to total energy.
     - The spec's sweep form, `(saw :freq (sweep …))`, is computed per window over a sweep in plan 3, once rate-varying wrappers exist. This plan measures fixed f0.
   - **`(stable-p signal &key (bound 1d6))`**: every sample is finite and |x| ≤ bound.
-  - **`(cost-ns-per-sample ugen-spec &key sr (frames 1048576) (repeat 5))`**: the best-of-repeat wall time from `ah_now_ns` around `ah_run`, divided by frames.
-  - **`(characteristic-frequency ugen-spec kind &key sr)`**:
+  - **`(cost-ns-per-sample ugen-spec &key (sample-rate *sample-rate*) (frames 1048576) (repeat 5))`**: the best-of-repeat wall time from `ah_now_ns` around `ah_run`, divided by frames.
+  - **`(characteristic-frequency ugen-spec kind &key (sample-rate *sample-rate*))`**:
     - `:fundamental` is the parabolic-interpolated FFT peak of the output;
     - `:cutoff` is the frequency where `magnitude-at` crosses −3.01 dB relative to its passband (DC for lowpass, Nyquist side for highpass), found by bisection on the interpolated response;
     - `:center` is the frequency of maximum magnitude.
