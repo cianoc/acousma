@@ -375,8 +375,8 @@ test_control_errors :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(msg, "1"), "message %q does not name the id", msg)
 	}
 
-	control_handle_command(&h.c, 4, Cmd_Hello{protocol_version = 1})
-	expect_error(t, &h, 4, .bad_message, 0)
+	control_handle_command(&h.c, 4, Cmd_Hello{protocol_version = PROTOCOL_VERSION + 1})
+	expect_error(t, &h, 4, .protocol_version, 0)
 	control_handle_command(&h.c, 5, Cmd_Render{until = 100, path = "x.wav"})
 	expect_error(t, &h, 5, .not_offline, 0)
 
@@ -422,4 +422,81 @@ test_bad_rt_record_counted :: proc(t: ^testing.T) {
 	rt_tick(&h.c)
 	testing.expect_value(t, h.c.bad_rt_records, 1)
 	testing.expect_value(t, h.c.engine.outputs[0][0], 0.5) // the next record still went through
+}
+
+@(test)
+test_hello :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256}})
+	defer harness_destroy(&h)
+
+	control_handle_command(&h.c, 7, Cmd_Hello{protocol_version = PROTOCOL_VERSION})
+	r, ok := last_reply(t, &h, 7)
+	if !ok {return}
+	hello, is_hello := r.(Reply_Hello_Ok)
+	if !testing.expectf(t, is_hello, "want HELLO_OK, got %v", r) {return}
+	testing.expect_value(t, hello, Reply_Hello_Ok{
+		client_id = 1, protocol_version = PROTOCOL_VERSION,
+		sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256,
+	})
+
+	control_handle_command(&h.c, 8, Cmd_Hello{protocol_version = 99})
+	if msg, eok := expect_error(t, &h, 8, .protocol_version, 0); eok {
+		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "1"), "message %q does not name both versions", msg)
+	}
+}
+
+@(test)
+test_render_updates_timing :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	offline_harness(&h)
+	defer harness_destroy(&h)
+	timing: Timing
+	h.c.timing = &timing
+
+	before := host_now_ns()
+	render_cmd(&h, 1, 10 * BS + 1, "build/test-render-timing.wav")
+	expect_ok(t, &h, 1)
+	after := host_now_ns()
+	got := timing_read(&timing)
+	testing.expect_value(t, got.seq, 2 * 11) // 11 blocks, one seqlock write each
+	testing.expect_value(t, got.sample_time, 10 * BS) // start of the last block
+	testing.expect_value(t, got.output_latency, 0)
+	testing.expect(t, before <= got.host_ns && got.host_ns <= after, "host_ns outside the render")
+}
+
+@(test)
+test_render_abort :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	offline_harness(&h)
+	defer harness_destroy(&h)
+
+	control_request_stop(&h.c)
+	testing.expect(t, control_stop_requested(&h.c))
+	render_cmd(&h, 1, 48000, "build/test-render-abort.wav")
+	if msg, ok := expect_error(t, &h, 1, .io_error, 0); ok {
+		testing.expect_value(t, msg, "render aborted")
+	}
+	// The file was closed with a valid header for the frames written (none).
+	got, _, ok := wav_read("build/test-render-abort.wav")
+	defer wav_free(got)
+	if testing.expect(t, ok, "aborted render left an invalid WAV") {
+		testing.expect_value(t, len(got[0]), 0)
+	}
+	testing.expect_value(t, h.c.engine.sample_time, 0)
+}
+
+@(test)
+test_control_rt_fields_on_own_cache_line :: proc(t: ^testing.T) {
+	testing.expect_value(t, offset_of(Control, rt) % 64, 0)
+	testing.expect_value(t, size_of(Control_Rt) % 64, 0)
 }

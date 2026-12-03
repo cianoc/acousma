@@ -1,0 +1,356 @@
+package main
+
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:strconv"
+import "core:sync"
+import "core:sys/posix"
+import "core:thread"
+import "core:time"
+import "engine:core"
+
+// acousma-engine: the engine process. A client (the Lisp library through the C
+// client library) starts it, reads one line from its stdout, and talks to it
+// through the shared region (see core/shm.odin):
+//
+//   acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64]
+//                  [--outputs 2] [--driver null|miniaudio]
+//
+// On start it creates the shm object NAME (default /acm-<pid>; never reuses an
+// existing one), binds a Unix datagram socket at /tmp/acm-<pid>.sock and prints
+// exactly one line to stdout, `READY <shm-name> <socket-path>`. All
+// diagnostics go to stderr. It serves until QUIT (replies OK, exits 0), until
+// stdin closes (the parent died or let go; exits 0) or until SIGTERM/SIGINT
+// (exits 128 + signal). In every case it unlinks the shm name and the socket
+// file before exiting. Exit status 1 means it did not start (bad flags, name
+// exists, ...); nothing is left behind.
+//
+// Threads (null driver):
+// - the main thread is the control thread. It waits in poll() on the wake
+//   socket with a 10 ms timeout, drains every pending wake byte, drains the
+//   command ring (decode, handle; malformed -> ERROR bad_message with the
+//   request id if the header is readable, else 0), then runs control_poll.
+//   The null driver has no RT thread: RENDER runs offline_render on this
+//   thread, which is then the only rt_tick caller and writes the timing record
+//   every block.
+// - the stdin watcher blocks in read() on stdin (data is discarded). On EOF or
+//   an error it requests a stop and sends a wake byte, so a long RENDER aborts
+//   at the next block (ERROR io_error "render aborted") and the poll returns
+//   at once. stdin is read only by the watcher; the control thread polls only
+//   the socket.
+//
+// Wake-up: the client sends one byte (any value) to the socket after each ring
+// write. Wake bytes carry no meaning; the command ring is the only data path.
+//
+// Replies go into the reply ring. If it is full the control thread sleeps 1 ms
+// and retries until the client drains it; a reply is dropped (with a message on
+// stderr) only once a stop has been requested, when nobody will read it.
+
+DEFAULT_SAMPLE_RATE :: 48000
+DEFAULT_BLOCK_SIZE :: 64
+DEFAULT_OUTPUTS :: 2
+MAX_BLOCK_SIZE :: 1 << 16
+MAX_OUTPUTS :: 1024
+POLL_TIMEOUT_MS :: 10
+
+Options :: struct {
+	shm_name:    string, // "" = /acm-<pid>
+	sample_rate: f64,
+	block_size:  int,
+	outputs:     int,
+	driver:      string,
+}
+
+Server :: struct {
+	control:   core.Control,
+	cmd:       ^core.Ring, // client -> engine
+	reply:     ^core.Ring, // engine -> client
+	sock:      posix.FD,
+	sock_path: string,
+	reply_buf: []u8,
+}
+
+// For the signal handler only.
+g_server: ^Server
+g_signal: i32 // atomic; the signal that asked us to stop, or 0
+
+USAGE :: "usage: acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64] [--outputs 2] [--driver null|miniaudio]\n"
+
+eprintf :: proc(format: string, args: ..any) {
+	fmt.eprintf("acousma-engine: ")
+	fmt.eprintf(format, ..args)
+	fmt.eprintln()
+}
+
+// Prints a diagnostic and returns ok = false on any bad flag.
+parse_options :: proc(args: []string) -> (o: Options, ok: bool) {
+	o = {sample_rate = DEFAULT_SAMPLE_RATE, block_size = DEFAULT_BLOCK_SIZE, outputs = DEFAULT_OUTPUTS, driver = "null"}
+	for i := 0; i < len(args); i += 1 {
+		flag := args[i]
+		switch flag {
+		case "--shm", "--sample-rate", "--block-size", "--outputs", "--driver":
+		case:
+			eprintf("unknown argument %q", flag)
+			fmt.eprint(USAGE)
+			return
+		}
+		if i + 1 >= len(args) {
+			eprintf("%s needs a value", flag)
+			fmt.eprint(USAGE)
+			return
+		}
+		i += 1
+		v := args[i]
+		switch flag {
+		case "--shm":
+			if vok, reason := core.shm_name_valid(v); !vok {
+				eprintf("bad --shm name %q: %s", v, reason)
+				return
+			}
+			o.shm_name = v
+		case "--sample-rate":
+			sr, pok := strconv.parse_f64(v)
+			if !pok || !(sr > 0) || math.is_inf(sr) {
+				eprintf("bad --sample-rate %q: must be a number > 0", v)
+				return
+			}
+			o.sample_rate = sr
+		case "--block-size":
+			bs, pok := strconv.parse_int(v, 10)
+			if !pok || bs < 1 || bs > MAX_BLOCK_SIZE || bs & (bs - 1) != 0 {
+				eprintf("bad --block-size %q: must be a power of two from 1 to %d", v, MAX_BLOCK_SIZE)
+				return
+			}
+			o.block_size = bs
+		case "--outputs":
+			n, pok := strconv.parse_int(v, 10)
+			if !pok || n < 1 || n > MAX_OUTPUTS {
+				eprintf("bad --outputs %q: must be from 1 to %d", v, MAX_OUTPUTS)
+				return
+			}
+			o.outputs = n
+		case "--driver":
+			switch v {
+			case "null":
+			case "miniaudio":
+				eprintf("driver miniaudio not available yet")
+				return
+			case:
+				eprintf("unknown --driver %q (null or miniaudio)", v)
+				return
+			}
+			o.driver = v
+		}
+	}
+	return o, true
+}
+
+main :: proc() {
+	os.exit(run())
+}
+
+run :: proc() -> int {
+	opts, ok := parse_options(os.args[1:])
+	if !ok {return 1}
+
+	pid := int(posix.getpid())
+	name := opts.shm_name if opts.shm_name != "" else fmt.aprintf("/acm-%d", pid)
+	sock_path := fmt.aprintf("/tmp/acm-%d.sock", pid)
+
+	// 1. Shared region. Created exclusively: an existing name is an error.
+	layout := core.shm_layout()
+	base, err := core.shm_create_errno(name, layout.total_size)
+	if err == .EEXIST {
+		eprintf("shared memory %s already exists (another engine, or a stale one: unlink it or pass another --shm)", name)
+		return 1
+	} else if err != .NONE {
+		eprintf("cannot create shared memory %s: %s", name, posix.strerror(err))
+		return 1
+	}
+	defer {
+		core.shm_detach(base, layout.total_size)
+		core.shm_remove(name)
+	}
+
+	s := new(Server)
+	s.sock_path = sock_path
+	s.reply_buf = make([]u8, 128 * 1024) // the longest reply: ERROR with a 65535-byte message
+	core.control_init(&s.control, {
+		engine = {sample_rate = opts.sample_rate, block_size = opts.block_size, num_outputs = opts.outputs},
+		offline = true, // null driver
+	}, reply_sink, s)
+	defer core.control_destroy(&s.control)
+
+	// Rings and timing first, header (magic) last.
+	core.shm_region_init(base, layout, opts.sample_rate, u32(opts.block_size), u32(opts.outputs), 0)
+	cmd, reply, timing, pok := core.shm_region_parts(base, layout.total_size)
+	assert(pok)
+	s.cmd, s.reply = cmd, reply
+	s.control.timing = timing
+
+	// 2. Wake socket.
+	s.sock = bind_wake_socket(sock_path)
+	if s.sock < 0 {return 1}
+	defer {
+		posix.close(s.sock)
+		remove_path(sock_path)
+	}
+
+	// 3. Signals: SIGTERM/SIGINT request a stop; SIGPIPE (stdout gone) is ignored.
+	g_server = s
+	install_signal_handlers()
+
+	// 4. READY (unbuffered write: exactly one line, then nothing on stdout).
+	if _, werr := os.write_string(os.stdout, fmt.tprintf("READY %s %s\n", name, sock_path)); werr != nil {
+		eprintf("cannot write READY to stdout: %v", werr)
+		return 1
+	}
+
+	// 5. stdin watcher (never joined: it may be blocked in read() at exit).
+	thread.create_and_start_with_poly_data(s, stdin_watcher, self_cleanup = true)
+
+	serve(s)
+
+	if sig := sync.atomic_load(&g_signal); sig != 0 {return 128 + int(sig)}
+	return 0
+}
+
+serve :: proc(s: ^Server) {
+	c := &s.control
+	msg := make([]u8, core.SHM_RING_BYTES / 2) // ring_write refuses anything longer
+	defer delete(msg)
+	for !c.quit && !core.control_stop_requested(c) {
+		pfd := posix.pollfd{fd = s.sock, events = {.IN}}
+		posix.poll(&pfd, 1, POLL_TIMEOUT_MS) // EINTR (a signal) just ends the wait
+		drain_wakes(s)
+		serve_commands(s, msg)
+		core.control_poll(c)
+		free_all(context.temp_allocator)
+	}
+}
+
+// Every wake byte pending on the (non-blocking) socket.
+drain_wakes :: proc(s: ^Server) {
+	buf: [64]u8
+	for posix.recv(s.sock, &buf, len(buf), {}) > 0 {}
+}
+
+serve_commands :: proc(s: ^Server, msg: []u8) {
+	c := &s.control
+	for !c.quit && !core.control_stop_requested(c) {
+		n, ok := core.ring_read(s.cmd, msg)
+		if !ok {
+			// n > len(msg) cannot happen (ring_write refuses records over capacity/2);
+			// such a message could never be read, so the ring is stuck for good.
+			if n > 0 {
+				eprintf("command of %d bytes exceeds the ring limit; stopping", n)
+				core.control_request_stop(c)
+			}
+			return
+		}
+		rid, command, dok := core.decode_command(msg[:n])
+		if !dok {
+			rid, _ = core.command_request_id(msg[:n]) // 0 when even the header is unreadable
+			reply_sink(c, rid, core.Reply_Error{kind = .bad_message, message = "malformed message"})
+			continue
+		}
+		core.control_handle_command(c, rid, command)
+	}
+}
+
+reply_sink :: proc(c: ^core.Control, request_id: u64, r: core.Reply) {
+	s := (^Server)(c.user)
+	n := core.encode_reply(s.reply_buf, request_id, r)
+	if n == 0 {
+		// Only an ERROR whose message exceeds the protocol's u16 string length gets here.
+		if e, is_err := r.(core.Reply_Error); is_err {
+			e.message = e.message[:min(len(e.message), 1024)]
+			n = core.encode_reply(s.reply_buf, request_id, e)
+		}
+		if n == 0 {
+			eprintf("cannot encode the reply to request %d; dropped", request_id)
+			return
+		}
+	}
+	for !core.ring_write(s.reply, s.reply_buf[:n]) {
+		if core.control_stop_requested(c) {
+			eprintf("reply ring full while stopping; reply to request %d dropped", request_id)
+			return
+		}
+		time.sleep(time.Millisecond)
+	}
+}
+
+// Returns the bound, non-blocking socket, or -1 (diagnostic printed).
+bind_wake_socket :: proc(path: string) -> posix.FD {
+	addr: posix.sockaddr_un
+	if len(path) >= len(addr.sun_path) {
+		eprintf("socket path %s is too long", path)
+		return -1
+	}
+	addr.sun_family = .UNIX
+	copy(addr.sun_path[:], path)
+	fd := posix.socket(.UNIX, .DGRAM)
+	if fd < 0 {
+		eprintf("cannot create socket: %s", posix.strerror())
+		return -1
+	}
+	// The path carries our own pid, so an existing file is a stale leftover.
+	remove_path(path)
+	if posix.bind(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
+		eprintf("cannot bind %s: %s", path, posix.strerror())
+		posix.close(fd)
+		return -1
+	}
+	flags := posix.fcntl(fd, .GETFL)
+	if flags < 0 || posix.fcntl(fd, .SETFL, flags | posix.O_NONBLOCK) < 0 {
+		eprintf("cannot make %s non-blocking: %s", path, posix.strerror())
+		posix.close(fd)
+		remove_path(path)
+		return -1
+	}
+	return fd
+}
+
+remove_path :: proc(path: string) {
+	posix.unlink(fmt.ctprintf("%s", path))
+}
+
+// Sends one wake byte to the socket at `path` (best effort, never blocks).
+send_wake :: proc(path: string) {
+	addr: posix.sockaddr_un
+	addr.sun_family = .UNIX
+	copy(addr.sun_path[:len(addr.sun_path) - 1], path)
+	fd := posix.socket(.UNIX, .DGRAM)
+	if fd < 0 {return}
+	defer posix.close(fd)
+	b := [1]u8{1}
+	posix.sendto(fd, &b, 1, {}, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr)))
+}
+
+stdin_watcher :: proc(s: ^Server) {
+	buf: [256]u8
+	for {
+		n := posix.read(posix.STDIN_FILENO, &buf[0], len(buf))
+		if n > 0 {continue} // input is ignored
+		if n < 0 && posix.errno() == .EINTR {continue}
+		break // EOF, or stdin unusable
+	}
+	core.control_request_stop(&s.control)
+	send_wake(s.sock_path)
+}
+
+signal_handler :: proc "c" (sig: posix.Signal) {
+	sync.atomic_store(&g_signal, i32(sig))
+	if g_server != nil {core.control_request_stop(&g_server.control)}
+}
+
+install_signal_handlers :: proc() {
+	act: posix.sigaction_t
+	act.sa_handler = signal_handler
+	posix.sigemptyset(&act.sa_mask)
+	posix.sigaction(.SIGTERM, &act, nil)
+	posix.sigaction(.SIGINT, &act, nil)
+	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
+}

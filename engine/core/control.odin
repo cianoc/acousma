@@ -54,6 +54,9 @@ import "engine:abi"
 // empty to non-empty. It is the spec's overflow warning for now: protocol v1
 // has no notification message to carry it (see the Task 7 report).
 //
+// HELLO: replies HELLO_OK (client_id 1, the engine config) or ERROR
+// protocol_version when the client's version differs.
+//
 // Offline render (RENDER, offline drivers only): runs synchronously inside
 // control_handle_command on the control thread, which is also the RT side's
 // thread (no RT thread exists in offline mode), so it calls rt_tick directly;
@@ -124,7 +127,23 @@ Control :: struct {
 	to_rt:                ^Ring,
 	from_rt:              ^Ring,
 
-	// RT side
+	// Test/introspection hook: called by control_poll with each reclaimed node's id, before it is freed.
+	on_reclaim:           proc(c: ^Control, node_id: u64),
+
+	// Set (atomically) by any thread or a signal handler through control_request_stop:
+	// the process is shutting down. offline_render checks it every block.
+	stop:                 bool,
+
+	// RT side, on cache lines of its own (Control_Rt is 64-aligned and its size a
+	// multiple of 64, so nothing control-written shares a line with it).
+	using rt:             Control_Rt,
+}
+
+Control_Rt :: struct #align (64) {
+	// Written once per block by whoever runs rt_tick (offline_render here; the
+	// audio callback in real-time drivers). nil = no timing record. Set before
+	// any RT thread starts; points into the shared region in the engine executable.
+	timing:               ^Timing,
 	rt_carry:             Rt_Msg,
 	rt_has_carry:         bool,
 	overflow_head:        ^Node,
@@ -132,9 +151,17 @@ Control :: struct {
 	overflow_used:        int, // atomic
 	late_reports_dropped: int, // atomic
 	bad_rt_records:       int, // atomic; control -> RT records of the wrong size (cannot happen)
+}
+#assert(offset_of(Control, rt) % 64 == 0)
+#assert(size_of(Control_Rt) % 64 == 0)
 
-	// Test/introspection hook: called by control_poll with each reclaimed node's id, before it is freed.
-	on_reclaim:           proc(c: ^Control, node_id: u64),
+// Async-signal-safe: one atomic store.
+control_request_stop :: proc "contextless" (c: ^Control) {
+	sync.atomic_store_explicit(&c.stop, true, .Release)
+}
+
+control_stop_requested :: proc "contextless" (c: ^Control) -> bool {
+	return sync.atomic_load_explicit(&c.stop, .Acquire)
 }
 
 @(private = "file")
@@ -335,8 +362,22 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 		reply_ok(c, rid)
 
 	case Cmd_Hello:
-		// HELLO is answered by the engine executable (Task 9), not here.
-		reply_error(c, rid, .bad_message, 0, fmt.aprintf("HELLO is not handled by the control core"))
+		// One client per engine in plan 1, so client_id is always 1.
+		if v.protocol_version != PROTOCOL_VERSION {
+			reply_error(c, rid, .protocol_version, 0, fmt.aprintf(
+				"protocol version mismatch: client speaks %d, engine speaks %d", v.protocol_version, PROTOCOL_VERSION,
+			))
+			return
+		}
+		ec := c.engine.cfg
+		c.reply(c, rid, Reply_Hello_Ok{
+			client_id        = 1,
+			protocol_version = PROTOCOL_VERSION,
+			sample_rate      = ec.sample_rate,
+			block_size       = u32(ec.block_size),
+			num_outputs      = u32(ec.num_outputs),
+			output_latency   = ec.output_latency,
+		})
 
 	case:
 		reply_error(c, rid, .bad_message, 0, fmt.aprintf("unsupported command"))
@@ -356,6 +397,11 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 // it); a file that failed mid-render is closed with a valid header for the frames
 // written, and stays on disk. Offline use only: the caller must be the sole
 // thread driving this Control.
+// Every block also writes the timing record (if c.timing is set): sample_time =
+// block start, host_ns = host_now_ns(), output_latency from the config. Before
+// each block it checks control_stop_requested: a stop (stdin closed, signal)
+// ends the render with io_error "render aborted", the file closed with a valid
+// header for the frames written so far.
 offline_render :: proc(c: ^Control, until: i64, path: string, format: Wav_Format) -> (kind: Error_Kind, msg: string, ok: bool) {
 	if !c.offline {
 		return .not_offline, fmt.aprintf("RENDER needs the offline (null) driver"), false
@@ -365,9 +411,14 @@ offline_render :: proc(c: ^Control, until: i64, path: string, format: Wav_Format
 	if err := wav_writer_open(&w, path, len(e.outputs), int(e.cfg.sample_rate), format); err != nil {
 		return .io_error, fmt.aprintf("cannot create %q: %s", path, os.error_string(err)), false
 	}
-	failed := false
+	failed, aborted := false, false
 	for e.sample_time < until {
+		if control_stop_requested(c) {
+			aborted = true
+			break
+		}
 		t0 := e.sample_time
+		if c.timing != nil {timing_write(c.timing, t0, host_now_ns(), e.cfg.output_latency)}
 		rt_tick(c)
 		n := int(min(i64(e.cfg.block_size), until - t0))
 		if !wav_writer_append(&w, e.outputs, 0, n) {
@@ -381,6 +432,10 @@ offline_render :: proc(c: ^Control, until: i64, path: string, format: Wav_Format
 		wav_writer_close(&w)
 		defer delete(reason)
 		return .io_error, fmt.aprintf("cannot write %q: %s", path, reason), false
+	}
+	if aborted {
+		wav_writer_close(&w)
+		return .io_error, fmt.aprintf("render aborted"), false
 	}
 	if err := wav_writer_close(&w); err != nil {
 		return .io_error, fmt.aprintf("cannot finish %q: %s", path, os.error_string(err)), false

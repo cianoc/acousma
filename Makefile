@@ -24,8 +24,8 @@ TEST_PKGS    := $(wildcard engine/abi engine/core engine/driver engine/tests)
 all: engine client
 
 engine:
-	@if [ -d engine/main ]; then mkdir -p build && $(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine; \
-	else echo "skip engine: engine/main not present yet"; fi
+	@mkdir -p build
+	$(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine
 
 client:
 	@if [ -d client ]; then mkdir -p build && $(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT); \
@@ -42,7 +42,8 @@ build/fixtures/$(1).$(EXT): $$(wildcard engine/testdata/$(1)/*.odin) $$(ENGINE_S
 endef
 $(foreach d,$(FIXTURE_DIRS),$(eval $(call FIXTURE_RULE,$(d))))
 
-test-odin: fixtures
+# engine/tests launches build/acousma-engine.
+test-odin: engine fixtures
 	@for p in $(TEST_PKGS); do \
 	  echo "== odin test $$p"; \
 	  $(ODIN) test $$p $(COLLECTION) || exit 1; \

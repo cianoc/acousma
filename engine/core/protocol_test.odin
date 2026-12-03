@@ -277,3 +277,14 @@ test_encode_too_small :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_command_request_id :: proc(t: ^testing.T) {
+	buf: [64]u8
+	n := encode_command(buf[:], 0x1122334455667788, Cmd_Hello{protocol_version = 1})
+	rid, ok := command_request_id(buf[:n - 1]) // malformed (truncated) but the header is readable
+	testing.expect(t, ok)
+	testing.expect_value(t, rid, 0x1122334455667788)
+	_, ok = command_request_id(buf[:HEADER_SIZE - 1])
+	testing.expect(t, !ok)
+}

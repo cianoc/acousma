@@ -366,6 +366,15 @@ decode_command :: proc "contextless" (bytes: []u8) -> (request_id: u64, c: Comma
 	return rid, c, true
 }
 
+// The request id of a message whose header is at least readable (>= 16 bytes),
+// whatever else is wrong with it; (0, false) otherwise. Used to address the
+// ERROR bad_message reply to a malformed command.
+command_request_id :: proc "contextless" (bytes: []u8) -> (request_id: u64, ok: bool) {
+	if len(bytes) < HEADER_SIZE {return 0, false}
+	request_id, _ = endian.get_u64(bytes[8:16], .Little)
+	return request_id, true
+}
+
 // Returns bytes written, or 0 if buf is too small (or the command is invalid).
 encode_command :: proc "contextless" (buf: []u8, request_id: u64, c: Command) -> int {
 	w := Writer{b = buf, ok = true}
