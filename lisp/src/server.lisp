@@ -224,29 +224,40 @@ not running."
       (setf (aref v i) (cffi:mem-aref buffer :uint8 i)))))
 
 (defun receiver-loop (server)
+  "Receives and dispatches replies until SHUTDOWN sets STOP. If it stops for
+any other reason (the engine exited, ac_recv rejected its arguments, or an
+error), it releases the engine, so every pending future fails with
+ENGINE-GONE instead of waiting forever."
   (let* ((capacity (* 128 1024))
          (buffer (cffi:foreign-alloc :uint8 :count capacity)))
     (unwind-protect
-         (loop
-           (when (server-stop server) (return))
-           (let ((n (%ac-recv (server-handle server) buffer capacity +recv-timeout-ms+)))
-             (cond
-               ((plusp n)
-                (handler-case (handle-reply server (decode-reply (copy-foreign-octets buffer n)))
-                  (error (e) (log-message server "dropped a reply: ~A" e))))
-               ((zerop n)
-                (unless (uiop:process-alive-p (server-process server))
-                  (release-engine server)
-                  (return)))
-               ((= n +recv-invalid+)
-                (log-message server "ac_recv rejected its arguments; receiver stopping")
-                (return))
-               (t                       ; -needed: grow; the message stays in the ring
-                (cffi:foreign-free buffer)
-                (setf buffer nil
-                      capacity (- n)
-                      buffer (cffi:foreign-alloc :uint8 :count capacity))))))
-      (when buffer (cffi:foreign-free buffer)))))
+         (handler-case
+             (loop
+               (when (server-stop server) (return))
+               (let ((n (%ac-recv (server-handle server) buffer capacity +recv-timeout-ms+)))
+                 (cond
+                   ((plusp n)
+                    (handler-case (handle-reply server (decode-reply (copy-foreign-octets buffer n)))
+                      (error (e) (log-message server "dropped a reply: ~A" e))))
+                   ((zerop n)
+                    (unless (uiop:process-alive-p (server-process server))
+                      (return)))
+                   ((= n +recv-invalid+)
+                    (log-message server "ac_recv rejected its arguments; receiver stopping")
+                    (return))
+                   (t                   ; -needed: grow; the message stays in the ring
+                    (cffi:foreign-free buffer)
+                    (setf buffer nil
+                          capacity (- n)
+                          buffer (cffi:foreign-alloc :uint8 :count capacity))))))
+           (serious-condition (e)
+             (log-message server "receiver failed: ~A" e)))
+      (when buffer (cffi:foreign-free buffer))
+      ;; SHUTDOWN joins this thread and then releases; otherwise nobody else
+      ;; would. RELEASE-ENGINE is idempotent, and this thread is no longer in
+      ;; ac_recv, so detaching here cannot race it.
+      (unless (server-stop server)
+        (ignore-errors (release-engine server))))))
 
 ;;; Boot
 
@@ -373,7 +384,9 @@ stops the receiver, releases everything and closes the streams. Idempotent."
     (setf (server-stop server) t)
     (let ((receiver (server-receiver server)))
       (when (and receiver (not (eq receiver (bt2:current-thread))))
-        (bt2:join-thread receiver)))
+        ;; JOIN-THREAD signals if the thread exited abnormally.
+        (handler-case (bt2:join-thread receiver)
+          (error (e) (log-message server "receiver thread: ~A" e)))))
     (release-engine server)
     (let ((drain (server-stderr-thread server)))
       (when drain (ignore-errors (bt2:join-thread drain))))

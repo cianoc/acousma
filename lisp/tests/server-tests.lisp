@@ -104,6 +104,75 @@
       (ac:quit s)
       (uiop:delete-file-if-exists wav))))
 
+;;; The receiver thread stopping on its own (not through QUIT) must fail
+;;; every pending future with ENGINE-GONE, as RENDER-OFFLINE awaits its RENDER
+;;; with no timeout. Each test leaves a long RENDER pending, breaks the
+;;; receiver, and checks the future fails within 1 s and QUIT still works.
+
+(defun await-engine-gone (future)
+  "(values caught elapsed-seconds) for awaiting FUTURE for up to 2 s."
+  (let ((start (get-internal-real-time))
+        (caught nil))
+    (handler-case (ac:await future :timeout 2)
+      (ac:engine-gone () (setf caught t))
+      (ac:future-timeout () nil))
+    (values caught (seconds-since start))))
+
+(define-test receiver-stop-on-invalid-recv-fails-futures
+  ;; A nil handle makes ac_recv return +RECV-INVALID+, which stops the receiver.
+  (let* ((log (make-string-output-stream))
+         (s (let ((*error-output* log)) (ac:boot :driver :null)))
+         (real (ac::server-handle s))
+         (wav (scratch-wav "recv-invalid")))
+    (unwind-protect
+         (let ((f (ac:send-command s :render 1000000000 (namestring wav) 0)))
+           (sleep 0.1)
+           (false (ac:future-done-p f))
+           (bt2:with-lock-held ((ac::server-send-lock s))
+             (setf (ac::server-handle s) (cffi:null-pointer)))
+           (multiple-value-bind (caught elapsed) (await-engine-gone f)
+             (true caught "the pending future did not fail with ENGINE-GONE")
+             (true (< elapsed 1) "engine-gone took ~,3F s" elapsed))
+           (false (ac:server-alive-p s))
+           (fail (ac:send-command s :quit) 'ac:engine-gone))
+      ;; RELEASE-ENGINE detached the stand-in handle (if it ran); the real
+      ;; one is detached here, or put back for QUIT to detach.
+      (bt2:with-lock-held ((ac::server-send-lock s))
+        (if (ac::server-released s)
+            (ac::%ac-detach real)
+            (setf (ac::server-handle s) real)))
+      (let ((start (get-internal-real-time)))
+        (finish (ac:quit s))
+        (true (< (seconds-since start) 5)))
+      (false (uiop:process-alive-p (ac:server-process s)))
+      (true (search "rejected its arguments" (get-output-stream-string log)))
+      (uiop:delete-file-if-exists wav))))
+
+(define-test receiver-error-fails-futures
+  ;; An error inside the receive loop (here from PROCESS-ALIVE-P, which the
+  ;; receiver calls on every idle poll) stops the receiver.
+  (let* ((log (make-string-output-stream))
+         (s (let ((*error-output* log)) (ac:boot :driver :null)))
+         (process (ac:server-process s))
+         (wav (scratch-wav "recv-error")))
+    (unwind-protect
+         (let ((f (ac:send-command s :render 1000000000 (namestring wav) 0)))
+           (sleep 0.1)
+           (false (ac:future-done-p f))
+           (setf (ac::server-process s) :not-a-process)
+           (multiple-value-bind (caught elapsed) (await-engine-gone f)
+             (true caught "the pending future did not fail with ENGINE-GONE")
+             (true (< elapsed 1) "engine-gone took ~,3F s" elapsed))
+           (false (ac:server-alive-p s))
+           (fail (ac:send-command s :quit) 'ac:engine-gone))
+      (setf (ac::server-process s) process)
+      (let ((start (get-internal-real-time)))
+        (finish (ac:quit s))
+        (true (< (seconds-since start) 5)))
+      (false (uiop:process-alive-p process))
+      (true (search "receiver failed" (get-output-stream-string log)))
+      (uiop:delete-file-if-exists wav))))
+
 (define-test ring-full-waits
   ;; The engine is stopped (SIGSTOP) for 0.5 s while 50,000 SET_PARAMs to an
   ;; unknown node go out, so the 1 MiB command ring fills and the sender has
