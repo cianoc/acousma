@@ -16,6 +16,7 @@ Load_Error :: enum {
 	Abi_Mismatch,
 	Struct_Too_Small,
 	Cpu_Features_Missing,
+	Missing_Proc,
 }
 
 // One per opened library. Every Loaded_Def of that library holds a reference.
@@ -40,11 +41,10 @@ host_cpu_features :: proc() -> (features: u64) {
 	when ODIN_ARCH == .arm64 {
 		return abi.CPU_NEON
 	} else when ODIN_ARCH == .amd64 {
-		if f, ok := info.cpu.features.?; ok {
-			if .sse42 in f {features |= abi.CPU_SSE42}
-			if .avx2 in f {features |= abi.CPU_AVX2}
-			if .fma in f {features |= abi.CPU_FMA}
-		}
+		f := info.cpu_features()
+		if .sse42 in f {features |= abi.CPU_SSE42}
+		if .avx2 in f {features |= abi.CPU_AVX2}
+		if .fma in f {features |= abi.CPU_FMA}
 		return
 	} else {
 		return 0
@@ -58,6 +58,63 @@ dylib_ext :: proc() -> string {
 	} else {
 		return "so"
 	}
+}
+
+// Describes descriptor `i` for messages. Reads `name` only if the declared struct covers it.
+@(private = "file")
+desc_label :: proc(d: ^abi.Synth_Desc, i: int) -> string {
+	if uintptr(d.struct_size) >= offset_of(abi.Synth_Desc, name) + size_of(cstring) && d.name != nil {
+		return fmt.tprintf("'%s'", d.name)
+	}
+	return fmt.tprintf("<unnamed #%d>", i)
+}
+
+// Checks one descriptor, reading only fields its declared struct_size covers.
+// Order: abi_version, struct_size, cpu_features, procs. The message is allocated with context.allocator.
+@(private = "file")
+validate_desc :: proc(path: string, d: ^abi.Synth_Desc, i: int, host: u64) -> (Load_Error, string) {
+	if d == nil {
+		return .No_Descriptors, fmt.aprintf("%s: descriptor %d is null", path, i)
+	}
+	size := uintptr(d.struct_size) // offset 0: always readable
+	if size < offset_of(abi.Synth_Desc, abi_version) + size_of(u32) {
+		return .Struct_Too_Small, fmt.aprintf(
+			"%s: synthdef %s: struct_size %d cannot even hold abi_version",
+			path, desc_label(d, i), size,
+		)
+	}
+	if d.abi_version != abi.SYNTH_ABI_VERSION {
+		return .Abi_Mismatch, fmt.aprintf(
+			"%s: synthdef %s: abi_version %d, engine supports %d",
+			path, desc_label(d, i), d.abi_version, abi.SYNTH_ABI_VERSION,
+		)
+	}
+	if size < size_of(abi.Synth_Desc) {
+		return .Struct_Too_Small, fmt.aprintf(
+			"%s: synthdef %s: struct_size %d, need at least %d",
+			path, desc_label(d, i), size, size_of(abi.Synth_Desc),
+		)
+	}
+	if missing := d.cpu_features & ~host; missing != 0 {
+		return .Cpu_Features_Missing, fmt.aprintf(
+			"%s: synthdef %s: needs CPU features 0x%x, host has 0x%x (missing 0x%x)",
+			path, desc_label(d, i), d.cpu_features, host, missing,
+		)
+	}
+	missing_proc := ""
+	switch {
+	case d.state_size == nil:  missing_proc = "state_size"
+	case d.shared_size == nil: missing_proc = "shared_size"
+	case d.load == nil:        missing_proc = "load"
+	case d.prepare == nil:     missing_proc = "prepare"
+	case d.start == nil:       missing_proc = "start"
+	case d.process == nil:     missing_proc = "process"
+	case d.reset == nil:       missing_proc = "reset"
+	}
+	if missing_proc != "" {
+		return .Missing_Proc, fmt.aprintf("%s: synthdef %s: required proc '%s' is nil", path, desc_label(d, i), missing_proc)
+	}
+	return .None, ""
 }
 
 // Open `path`, validate every descriptor, then load each synthdef and append it to `out`.
@@ -87,35 +144,9 @@ load_library :: proc(path: string, env: ^abi.Load_Env, out: ^[dynamic]^Loaded_De
 	// Validate everything before loading anything.
 	host := host_cpu_features()
 	for i in 0 ..< count {
-		d := descs[i]
-		if d == nil {
-			msg := fmt.aprintf("%s: descriptor %d is null", path, i)
-			posix.dlclose(handle)
-			return .Struct_Too_Small, msg
-		}
-		if d.abi_version != abi.SYNTH_ABI_VERSION {
-			msg := fmt.aprintf(
-				"%s: synthdef '%s': abi_version %d, engine supports %d",
-				path, d.name, d.abi_version, abi.SYNTH_ABI_VERSION,
-			)
-			posix.dlclose(handle) // after formatting: d.name lives in the library
-			return .Abi_Mismatch, msg
-		}
-		if int(d.struct_size) < size_of(abi.Synth_Desc) {
-			msg := fmt.aprintf(
-				"%s: synthdef '%s': struct_size %d, need at least %d",
-				path, d.name, d.struct_size, size_of(abi.Synth_Desc),
-			)
-			posix.dlclose(handle)
-			return .Struct_Too_Small, msg
-		}
-		if missing := d.cpu_features & ~host; missing != 0 {
-			msg := fmt.aprintf(
-				"%s: synthdef '%s': needs CPU features 0x%x, host has 0x%x (missing 0x%x)",
-				path, d.name, d.cpu_features, host, missing,
-			)
-			posix.dlclose(handle)
-			return .Cpu_Features_Missing, msg
+		if err, msg := validate_desc(path, descs[i], i, host); err != .None {
+			posix.dlclose(handle) // after formatting: names in msg were copied, descriptors live in the library
+			return err, msg
 		}
 	}
 

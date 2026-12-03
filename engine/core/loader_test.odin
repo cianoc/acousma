@@ -90,3 +90,31 @@ test_load_cpu_features :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(msg, "bad_cpu"))
 	testing.expect_value(t, len(out), 0)
 }
+
+@(test)
+test_load_struct_too_small :: proc(t: ^testing.T) {
+	env := test_env()
+	out: [dynamic]^Loaded_Def
+	defer delete(out)
+	path := fixture_path("bad_size")
+	err, msg := load_library(path, &env, &out)
+	defer delete(msg)
+	testing.expect_value(t, err, Load_Error.Struct_Too_Small)
+	testing.expect(t, strings.contains(msg, path))
+	testing.expect_value(t, len(out), 0)
+}
+
+@(test)
+test_load_missing_proc :: proc(t: ^testing.T) {
+	env := test_env()
+	out: [dynamic]^Loaded_Def
+	defer delete(out)
+	path := fixture_path("bad_proc")
+	err, msg := load_library(path, &env, &out)
+	defer delete(msg)
+	testing.expect_value(t, err, Load_Error.Missing_Proc)
+	testing.expect(t, strings.contains(msg, path))
+	testing.expect(t, strings.contains(msg, "bad_proc"))
+	testing.expect(t, strings.contains(msg, "reset"))
+	testing.expect_value(t, len(out), 0)
+}
