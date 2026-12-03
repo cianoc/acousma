@@ -455,7 +455,7 @@ The heart: sample-accurate start, set and free in one block-processing function,
   - Times: a real number is seconds of speaker time on the session timeline (sample time / sample rate); `(samples n)` is an exact sample time; `nil` means as soon as possible (`time = -1`).
   - `(play name &key at args) → node-id` — builds and loads the synthdef if needed (awaiting the load), allocates the id `(logior (ash 1 48) counter)`, sends NEW_NODE; `args` is a plist of parameter names and numbers.
   - `(set-param node param value &key at)`, `(free node &key at)` — unknown parameter names signal `ac:unknown-param` in Lisp before anything is sent.
-  - `(now)` → current speaker time in seconds from the timing record: `(sample_time + (host_now - host_ns) * sr / 1e9 - output_latency) / sr`.
+  - `(now)` → current speaker time in seconds from the timing record: `(sample_time + (host_now - host_ns) * sr / 1e9) / sr` (corrected after final review: output latency is applied once, by the engine).
   - `(render-offline thunk path &key (duration 1) (sample-rate 48000) (block-size 64) (format :f64))` — boots a `:null` engine, binds `*server*`, calls `thunk` (which schedules with absolute times), sends RENDER for `duration` seconds, awaits it, quits, returns `path`.
   - Test helper `(reference-test-tone frames)` in `lisp/tests/reference.lisp`: computes the expected 2-channel output of the score below in Lisp double floats with the Task 13 equations.
 - The score used by the tests (`test-tone` from Task 13): start at `(samples 100)` with `:freq 220 :cutoff 1000 :q 0.707 :amp 0.25`; set `cutoff` to 2000 at `(samples 1000)`; free at `(samples 4000)`; render 4800 frames at 48 kHz, block size 64.

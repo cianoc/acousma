@@ -210,3 +210,33 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
                                   "samples ~D-~D are not ~S (sample ~D is ~S)"
                                   from (+ from 63) want from (aref ch from)))))))
         (uiop:delete-file-if-exists path)))))
+
+;;; NOW and the scheduling conversion (spec: Time, scheduling and clocks)
+
+(define-test now-agrees-with-scheduling
+  ;; The engine renders an event at speaker time T at render position
+  ;; T - L (speaker_to_render), and that sample leaves the speakers L samples
+  ;; later, when the render clock reads T. So an event at (+ (NOW) d) must be
+  ;; heard d seconds after NOW was read: render position + L - P = d * sr,
+  ;; where P is the render position extrapolated to the moment NOW is read.
+  ;; The latency is nonzero here, so applying it twice would show.
+  (let* ((sr 48000d0)
+         (latency 480)
+         (server (ac::%make-server :sample-rate sr :output-latency latency))
+         (timing (list :seq 2 :sample-time 96000 :host-ns 5000000000 :output-latency latency))
+         (host-now (+ 5000000000 250000000)) ; 0.25 s after the record
+         (position (+ 96000 (* 0.25d0 sr)))  ; P = 108000
+         (now (ac::timing-now-seconds timing host-now sr)))
+    (dolist (d '(0 1/2 3))
+      (multiple-value-bind (wire frac) (ac::wire-time server (+ now d))
+        (declare (ignore frac))
+        (let ((render (- wire latency)))  ; the engine's speaker_to_render
+          (true (<= (abs (- (+ render latency) position (* d sr))) 1)
+                "an event at (+ (now) ~A) renders at ~D, heard ~,1F samples from now, not ~,1F"
+                d render (- (+ render latency) position) (* d sr)))))
+    ;; Before the first block (host_ns 0) NOW is the record's sample time.
+    (is = 2 (ac::timing-now-seconds (list :seq 2 :sample-time 96000 :host-ns 0 :output-latency latency)
+                                    host-now sr))
+    ;; (SAMPLES n) addresses render position n directly: the engine's
+    ;; subtraction brings the wire time back to n.
+    (is = 1234 (- (ac::wire-time server (ac:samples 1234)) latency))))

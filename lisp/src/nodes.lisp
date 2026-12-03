@@ -64,13 +64,26 @@ and the remainder as a double in [0, 1), computed exactly."
     (error 'engine-gone :pid (server-pid server)))
   server)
 
+(defun timing-now-seconds (timing host-now sample-rate)
+  "NOW's value for the engine timing record TIMING (a plist from %AC-TIMING)
+read at HOST-NOW (monotonic ns): the render position extrapolated to HOST-NOW,
+in seconds. The output latency is not subtracted: the engine applies it once,
+when it converts a scheduled speaker time T to render time T - latency, so the
+speaker time being heard is the render clock's current position."
+  (/ (+ (getf timing :sample-time)
+        (if (zerop (getf timing :host-ns))
+            0
+            (/ (* (- host-now (getf timing :host-ns)) sample-rate) 1d9)))
+     sample-rate))
+
 (defun now (&optional (server *server*))
   "The current speaker time in seconds on the session timeline, from the
-engine's timing record: (sample_time + (host_now - host_ns) * sr / 1e9 -
-output_latency) / sr. Before the engine has rendered its first block (host_ns
-is 0) there is nothing to extrapolate from, and it is (sample_time -
-output_latency) / sr. With the offline :NULL driver the record is written
-only while a RENDER runs, so the extrapolation there follows wall time."
+engine's timing record: (sample_time + (host_now - host_ns) * sr / 1e9) / sr.
+An event scheduled at (+ (NOW) d) is heard d seconds later (the engine
+renders it early by the output latency). Before the engine has rendered its
+first block (host_ns is 0) there is nothing to extrapolate from, and it is
+sample_time / sr. With the offline :NULL driver the record is written only
+while a RENDER runs, so the extrapolation there follows wall time."
   (let* ((server (current-server server))
          (timing (bt2:with-lock-held ((server-send-lock server))
                    (let ((handle (server-handle server)))
@@ -78,14 +91,7 @@ only while a RENDER runs, so the extrapolation there follows wall time."
                      (%ac-timing handle)))))
     (unless timing
       (error "Cannot read the Acousma engine's timing record."))
-    (let ((sr (server-sample-rate server))
-          (host-now (%ac-host-now-ns)))
-      (/ (- (+ (getf timing :sample-time)
-               (if (zerop (getf timing :host-ns))
-                   0
-                   (/ (* (- host-now (getf timing :host-ns)) sr) 1d9)))
-            (getf timing :output-latency))
-         sr))))
+    (timing-now-seconds timing (%ac-host-now-ns) (server-sample-rate server))))
 
 ;;; Parameters
 
