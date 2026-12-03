@@ -13,10 +13,10 @@
 ;;;;        v3 = x - ic2, v1 = a1*ic1 + a2*v3, v2 = ic2 + a2*ic1 + a3*v3,
 ;;;;        ic1 = 2*v1 - ic1, ic2 = 2*v2 - ic2, y = v2. State starts at 0.
 ;;;;
-;;;; tan is libm's (through core:c/libc), the same function SBCL's TAN calls
+;;;; tan is libm's (declared as foreign procs from libm), the same function SBCL's TAN calls
 ;;;; for a double, so the reference renderer can match bit for bit.
 
-(defparameter *compiler-version* "0.1.0"
+(defparameter *compiler-version* "0.2.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 (defparameter *ugen-arities*
@@ -60,6 +60,19 @@ digits becomes _, and a leading digit gets a s_ prefix."
         (concatenate 'string "s_" id)
         id)))
 
+;;; libm functions each op's code calls (declared by the emitter as m_<name>).
+
+(defparameter *libm-functions*
+  '((:saw "floor") (:lpf "tan"))
+  "The libm functions each ugen's emitted code uses.")
+
+(defun libm-functions-used (ir)
+  "The names of the libm functions the nodes of IR use, sorted."
+  (sort (remove-duplicates
+         (loop for node in ir append (copy-list (rest (assoc (second node) *libm-functions*))))
+         :test #'string=)
+        #'string<))
+
 ;;; Per-ugen code. N is the node id; X, FREQ and Q are Odin expressions.
 
 (defun saw-state-fields (n)
@@ -70,7 +83,7 @@ digits becomes _, and a leading digit gets a s_ prefix."
   (let ((ph (format nil "n~D_phase" n)))
     (list (format nil "n~D := (2 * ~A) - 1" n ph)
           (format nil "~A += ~A / sr" ph freq)
-          (format nil "~A -= math.floor(~A)" ph ph))))
+          (format nil "~A -= m_floor(~A)" ph ph))))
 
 (defun lpf-state-fields (n coefficients-in-state)
   (append (list (format nil "n~D_ic1" n) (format nil "n~D_ic2" n))
@@ -80,7 +93,7 @@ digits becomes _, and a leading digit gets a s_ prefix."
 (defun lpf-coefficient-code (n freq q)
   "Lines declaring lpf node N's coefficients nN_a1, nN_a2, nN_a3 (and nN_g,
 nN_k) as locals, from the Odin expressions FREQ and Q; sr is in scope."
-  (list (format nil "n~D_g := libc.tan((~A * min(~A, ~A * sr)) / sr)"
+  (list (format nil "n~D_g := m_tan((~A * min(~A, ~A * sr)) / sr)"
                 n (odin-f64 pi) freq (odin-f64 0.49d0))
         (format nil "n~D_k := 1 / ~A" n q)
         (format nil "n~D_a1 := 1 / (1 + (n~D_g * (n~D_g + n~D_k)))" n n n n)

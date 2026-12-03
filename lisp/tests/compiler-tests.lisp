@@ -220,3 +220,22 @@
                (is = 256 (length samples))
                (true (loop for i below 256 by 2 always (= 0.25d0 (aref samples i))))))
         (uiop:delete-file-if-exists wav)))))
+
+(defun emitted-test-tone-source ()
+  (define-test-tone)
+  (with-output-to-string (s)
+    (with-standard-io-syntax
+      (ac::emit-synthdef s :name "test_tone" :ir (ac:synthdef-ir 'test-tone)
+                           :num-outputs 2 :hash (make-string 64 :initial-element #\0)
+                           :block-size 64))))
+
+(define-test emitted-imports-only-abi
+  (let* ((source (emitted-test-tone-source))
+         (lines (uiop:split-string source :separator '(#\Newline)))
+         (imports (remove-if-not (lambda (l) (search "import " l)) lines)))
+    (true (find "import \"engine:abi\"" lines :test #'string=))
+    (true (find "foreign import libm \"system:m\"" lines :test #'string=))
+    (is equal '("import \"engine:abi\"" "foreign import libm \"system:m\"") imports)))
+
+(define-test abi-package-has-no-tests
+  (is equal '() (directory (merge-pathnames "engine/abi/*_test.odin" (ac:repository-root)))))

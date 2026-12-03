@@ -17,9 +17,9 @@ COLLECTION := -collection:engine=engine
 
 FIXTURE_DIRS := $(patsubst engine/testdata/%/,%,$(wildcard engine/testdata/*/))
 FIXTURE_LIBS := $(foreach d,$(FIXTURE_DIRS),build/fixtures/$(d).$(EXT))
-TEST_PKGS    := $(wildcard engine/abi engine/core engine/driver engine/tests)
+TEST_PKGS    := $(wildcard engine/core engine/driver engine/tests)
 
-.PHONY: all engine client fixtures rt-probe test-odin test-lisp test-realtime test clean
+.PHONY: all engine client fixtures rt-probe bench-build test-odin test-lisp test-realtime test clean
 
 all: engine client
 
@@ -69,6 +69,10 @@ test-realtime: engine client fixtures
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma/realtime-tests) (error (e) (format *error-output* "~&test-realtime: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
+
+# Best-of-5 clean build times of an empty library and test-tone.
+bench-build: engine client
+	tools/bench-build.sh build/bench-synthdefs
 
 test: test-odin test-lisp
 
