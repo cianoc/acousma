@@ -19,8 +19,11 @@ import "core:sync"
 // of two >= 8, so at least 8 bytes remain before the end whenever any do,
 // and the 4-byte marker always fits.
 //
-// A message whose padded size exceeds capacity - 8 can never be written
-// (ring_write returns false); neither can one with length >= 0xFFFFFFFF.
+// A message whose padded record size exceeds capacity / 2 is refused outright
+// (ring_write returns false, always), as is one with length >= 0xFFFFFFFF.
+// With that bound, a wrapping write needs at most room + need < capacity
+// bytes, so an empty ring can always accept any message ring_write allows:
+// a writer retrying on false always progresses once the reader drains.
 
 RING_WRAP :: u32(0xFFFFFFFF)
 RING_ALIGN :: 8
@@ -35,7 +38,7 @@ Ring :: struct #align (64) {
 	// data area follows
 }
 
-#assert(size_of(Ring) % 64 == 0)
+#assert(size_of(Ring) == 192)
 #assert(offset_of(Ring, tail) == 64)
 #assert(offset_of(Ring, capacity) == 128)
 
@@ -72,7 +75,7 @@ ring_write :: proc "contextless" (r: ^Ring, msg: []u8) -> bool {
 	cap := r.capacity
 	if u64(len(msg)) >= u64(RING_WRAP) {return false}
 	need := padded_size(len(msg))
-	if need > cap - 8 {return false}
+	if need > cap / 2 {return false}
 
 	head := sync.atomic_load_explicit(&r.head, .Relaxed) // we own head
 	tail := sync.atomic_load_explicit(&r.tail, .Acquire)
