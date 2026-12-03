@@ -48,6 +48,13 @@
    #:synthdef-num-outputs
    #:synthdef-hash
    #:build-synthdef
+   ;; Nodes and times (nodes.lisp), offline rendering (render.lisp)
+   #:play
+   #:set-param
+   #:free
+   #:now
+   #:samples
+   #:render-offline
    ;; Conditions
    #:engine-error
    #:engine-error-kind
@@ -69,4 +76,8 @@
    #:synth-build-error-command
    #:synth-build-error-exit-code
    #:synth-build-error-output
-   #:synth-build-error-source))
+   #:synth-build-error-source
+   #:unknown-param
+   #:unknown-param-synthdef
+   #:unknown-param-param
+   #:unknown-param-known))

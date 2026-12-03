@@ -42,24 +42,30 @@
   (error 'synth-compile-error :name *graph-name* :form form
                               :message (apply #'format nil control args)))
 
-(defun literal-double (x form)
+(defun real-to-double (x)
   "The real X as a double-float. Single floats go through their printed form,
-so 440.1 becomes 440.1d0, and are recorded for the style warning."
-  (handler-case
-      (etypecase x
-        (double-float x)
-        (single-float
-         (push x *single-floats*)
-         (if (or (sb-ext:float-infinity-p x) (sb-ext:float-nan-p x))
-             (coerce x 'double-float)
-             (let ((printed (with-standard-io-syntax
-                              (let ((*read-default-float-format* 'single-float))
-                                (prin1-to-string x)))))
-               (with-standard-io-syntax
-                 (let ((*read-default-float-format* 'double-float)
-                       (*read-eval* nil))
-                   (coerce (read-from-string printed) 'double-float))))))
-        (rational (coerce x 'double-float)))
+so 440.1 becomes 440.1d0 (not 440.1000061035156d0). Signals an
+ARITHMETIC-ERROR if X does not fit."
+  (etypecase x
+    (double-float x)
+    (single-float
+     (if (or (sb-ext:float-infinity-p x) (sb-ext:float-nan-p x))
+         (coerce x 'double-float)
+         (let ((printed (with-standard-io-syntax
+                          (let ((*read-default-float-format* 'single-float))
+                            (prin1-to-string x)))))
+           (with-standard-io-syntax
+             (let ((*read-default-float-format* 'double-float)
+                   (*read-eval* nil))
+               (coerce (read-from-string printed) 'double-float))))))
+    (rational (coerce x 'double-float))))
+
+(defun literal-double (x form)
+  "The real X as a double-float (see REAL-TO-DOUBLE). Single floats are
+recorded for the style warning."
+  (when (typep x 'single-float)
+    (push x *single-floats*))
+  (handler-case (real-to-double x)
     (arithmetic-error ()
       (compile-error form "~S does not fit in a double-float." x))))
 

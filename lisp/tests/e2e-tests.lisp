@@ -1,0 +1,178 @@
+(in-package #:acousma/tests)
+
+;;; End to end: PLAY, SET-PARAM and FREE through RENDER-OFFLINE, checked
+;;; against the Lisp reference (reference.lisp) and a committed golden file.
+;;; Synthdefs are built into a scratch cache under build/.
+
+;;; Reading WAV files (RIFF WAVE, format 3 IEEE float, 32 or 64 bits,
+;;; interleaved), as engine/core/wav.odin writes them.
+
+(defun read-u16 (octets pos) (logior (aref octets pos) (ash (aref octets (1+ pos)) 8)))
+
+(defun read-u32 (octets pos)
+  (loop for i below 4 sum (ash (aref octets (+ pos i)) (* 8 i))))
+
+(defun read-u64 (octets pos)
+  (loop for i below 8 sum (ash (aref octets (+ pos i)) (* 8 i))))
+
+(defun read-wav (path)
+  "Reads the float WAV file PATH. Returns (values channels sample-rate), where
+CHANNELS is a list of (simple-array double-float (frames)), one per channel."
+  (let ((octets (with-open-file (s path :element-type '(unsigned-byte 8))
+                  (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                    (read-sequence v s)
+                    v))))
+    (assert (and (>= (length octets) 12)
+                 (string= "RIFF" (map 'string #'code-char (subseq octets 0 4)))
+                 (string= "WAVE" (map 'string #'code-char (subseq octets 8 12))))
+            () "~A is not a RIFF WAVE file." path)
+    (let ((pos 12) tag nchannels sample-rate bits data-start data-size)
+      (loop while (<= (+ pos 8) (length octets))
+            do (let ((id (map 'string #'code-char (subseq octets pos (+ pos 4))))
+                     (size (read-u32 octets (+ pos 4))))
+                 (cond ((string= id "fmt ")
+                        (setf tag (read-u16 octets (+ pos 8))
+                              nchannels (read-u16 octets (+ pos 10))
+                              sample-rate (read-u32 octets (+ pos 12))
+                              bits (read-u16 octets (+ pos 22))))
+                       ((string= id "data")
+                        (setf data-start (+ pos 8) data-size size)))
+                 (setf pos (+ pos 8 size (logand size 1)))))
+      (assert (and (eql tag 3) (member bits '(32 64)) data-start) ()
+              "~A: expected an IEEE float WAV file (format ~S, ~S bits)." path tag bits)
+      (let* ((bytes (/ bits 8))
+             (frames (floor data-size (* bytes nchannels)))
+             (channels (loop repeat nchannels
+                             collect (make-array frames :element-type 'double-float))))
+        (dotimes (f frames)
+          (loop for c from 0
+                for channel in channels
+                for p = (+ data-start (* bytes (+ c (* f nchannels))))
+                do (setf (aref channel f)
+                         (if (= bits 64)
+                             (ac::bits-double (read-u64 octets p))
+                             (coerce (sb-kernel:make-single-float
+                                      (let ((u (read-u32 octets p)))
+                                        (if (logbitp 31 u) (- u (ash 1 32)) u)))
+                                     'double-float)))))
+        (values channels sample-rate)))))
+
+(defun max-abs-difference (a b)
+  (loop for x across a for y across b maximize (abs (- x y))))
+
+;;; The score
+
+(defun render-test-tone (path)
+  "Renders the score (see reference.lisp) to PATH (f64) and returns PATH."
+  (define-test-tone)
+  (ac:render-offline
+   (lambda ()
+     (let ((node (ac:play 'test-tone :at (ac:samples 100)
+                                     :args '(:freq 220 :cutoff 1000 :q 0.707 :amp 0.25))))
+       (ac:set-param node :cutoff 2000 :at (ac:samples 1000))
+       (ac:free node :at (ac:samples 4000))))
+   path
+   :duration (ac:samples 4800) :sample-rate 48000 :block-size 64 :format :f64))
+
+(defun repository-file (relative)
+  (merge-pathnames relative (ac:repository-root)))
+
+(defparameter *golden-file* "tests/golden/test-tone-48k-64.wav")
+
+(define-test matches-reference
+  (with-scratch-synthdef-cache (cache)
+    (let ((path (repository-file "build/test-tone.wav")))
+      (is equal path (render-test-tone path))
+      (multiple-value-bind (channels sample-rate) (read-wav path)
+        (is = 48000 sample-rate)
+        (is = 2 (length channels))
+        (multiple-value-bind (left right) (reference-test-tone 4800)
+          (loop for got in channels
+                for want in (list left right)
+                for name in '(:left :right)
+                do (is = 4800 (length got))
+                   (when (= 4800 (length got))
+                     (let ((err (max-abs-difference got want)))
+                       (format t "~&;; ~(~A~): max |engine - reference| = ~,3E~%" name err)
+                       (true (<= err 1d-9) "~A channel differs from the reference by ~,3E" name err))
+                     (true (loop for i below 100 always (= 0d0 (aref got i)))
+                           "~A: samples 0-99 are not all 0" name)
+                     (true (loop for i from 4000 below 4800 always (= 0d0 (aref got i)))
+                           "~A: samples 4000-4799 are not all 0" name)
+                     ;; The node did play.
+                     (true (> (loop for i from 100 below 4000 maximize (abs (aref got i))) 0.01d0)))))))))
+
+(define-test matches-golden
+  (let ((golden (repository-file *golden-file*)))
+    (true (probe-file golden)
+          "~A is missing. Create it from a render that passes MATCHES-REFERENCE: ~
+           run the tests (which write build/test-tone.wav), check MATCHES-REFERENCE passed, ~
+           then copy build/test-tone.wav to ~A and commit it." golden *golden-file*)
+    (when (probe-file golden)
+      (with-scratch-synthdef-cache (cache)
+        (let ((path (repository-file (format nil "build/test-lisp-golden-~D.wav"
+                                             (cffi:foreign-funcall "getpid" :int)))))
+          (unwind-protect
+               (progn
+                 (render-test-tone path)
+                 (let ((got (read-wav path))
+                       (want (read-wav golden)))
+                   (is = 2 (length got))
+                   (is = (length want) (length got))
+                   (loop for g in got
+                         for w in want
+                         do (is = (length w) (length g))
+                            (when (= (length w) (length g))
+                              (let ((err (max-abs-difference g w)))
+                                (format t "~&;; max |engine - golden| = ~,3E~%" err)
+                                (true (<= err 1d-6) "differs from the golden file by ~,3E" err))))))
+            (uiop:delete-file-if-exists path)))))))
+
+(define-test late-notification
+  (define-test-tone)
+  (with-scratch-synthdef-cache (cache)
+    (let* ((lock (bt2:make-lock :name "late test"))
+           (received '())
+           (old-hook ac:*notification-hook*)
+           (wav-1 (scratch-wav "late-1"))
+           (wav-2 (scratch-wav "late-2"))
+           (s (ac:boot :driver :null)))
+      ;; The hook runs on the receiver thread: set the global value.
+      (setf ac:*notification-hook*
+            (lambda (n) (bt2:with-lock-held (lock) (push n received))))
+      (unwind-protect
+           (progn
+             (is eq t (ac:await (ac:send-command s :render 1024 (namestring wav-1) :f64) :timeout 10))
+             (let ((node (ac:play 'test-tone :at (ac:samples 10))))
+               (is eq t (ac:await (ac:send-command s :render 2048 (namestring wav-2) :f64) :timeout 10))
+               (let ((late (loop with deadline = (+ (get-internal-real-time)
+                                                    (* 5 internal-time-units-per-second))
+                                 do (let ((l (bt2:with-lock-held (lock)
+                                               (find :late received :key #'first))))
+                                      (when l (return l)))
+                                    (when (> (get-internal-real-time) deadline) (return nil))
+                                    (sleep 0.01))))
+                 (true late "no late notification arrived")
+                 (when late
+                   (is = node (getf (rest late) :node-id))
+                   (true (>= (getf (rest late) :late-by) 1014)
+                         "late by ~S" (getf (rest late) :late-by))))))
+        (setf ac:*notification-hook* old-hook)
+        (ac:quit s)
+        (uiop:delete-file-if-exists wav-1)
+        (uiop:delete-file-if-exists wav-2)))))
+
+(define-test unknown-param
+  (define-test-tone)
+  (with-scratch-synthdef-cache (cache)
+    (with-null-server (s)
+      (let* ((node (ac:play 'test-tone))
+             (sent (ac::server-next-id s)))
+        (fail (ac:set-param node :nope 1) 'ac:unknown-param)
+        ;; Nothing was sent.
+        (is = sent (ac::server-next-id s))
+        (fail (ac:play 'test-tone :args '(:nope 1)) 'ac:unknown-param)
+        (is = sent (ac::server-next-id s))
+        ;; Known names work.
+        (finish (ac:set-param node :cutoff 500))
+        (finish (ac:free node))))))
