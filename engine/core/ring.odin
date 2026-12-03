@@ -64,6 +64,11 @@ padded_size :: #force_inline proc "contextless" (len: int) -> u64 {
 	return (u64(len) + 4 + 7) &~ 7
 }
 
+// The longest message ring_write can ever accept on this ring (when empty).
+ring_max_message :: proc "contextless" (r: ^Ring) -> int {
+	return int(r.capacity / 2) - 4 // padded_size(n) <= capacity / 2 and capacity / 2 is a multiple of 8 (capacity >= 16)
+}
+
 ring_free_space :: proc "contextless" (r: ^Ring) -> u64 {
 	head := sync.atomic_load_explicit(&r.head, .Acquire)
 	tail := sync.atomic_load_explicit(&r.tail, .Acquire)

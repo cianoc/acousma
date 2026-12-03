@@ -28,8 +28,8 @@ engine:
 	$(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine
 
 client:
-	@if [ -d client ]; then mkdir -p build && $(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT); \
-	else echo "skip client: client/ not present yet"; fi
+	@mkdir -p build
+	$(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT)
 
 fixtures: $(FIXTURE_LIBS)
 
@@ -42,8 +42,8 @@ build/fixtures/$(1).$(EXT): $$(wildcard engine/testdata/$(1)/*.odin) $$(ENGINE_S
 endef
 $(foreach d,$(FIXTURE_DIRS),$(eval $(call FIXTURE_RULE,$(d))))
 
-# engine/tests launches build/acousma-engine.
-test-odin: engine fixtures
+# engine/tests launches build/acousma-engine and loads build/libacousma_client.<ext>.
+test-odin: engine client fixtures
 	@for p in $(TEST_PKGS); do \
 	  echo "== odin test $$p"; \
 	  $(ODIN) test $$p $(COLLECTION) || exit 1; \

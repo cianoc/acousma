@@ -21,7 +21,6 @@ Engine_Proc :: struct {
 	stderr_r: ^os.File,
 }
 
-@(private = "file")
 engine_start :: proc(t: ^testing.T, args: ..string) -> (e: Engine_Proc, ok: bool) {
 	in_r, in_w, err1 := os.pipe()
 	out_r, out_w, err2 := os.pipe()
@@ -44,7 +43,6 @@ engine_start :: proc(t: ^testing.T, args: ..string) -> (e: Engine_Proc, ok: bool
 }
 
 // Reads a whole stream until EOF (the child closed it or exited).
-@(private = "file")
 read_all :: proc(f: ^os.File) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	buf: [512]u8
@@ -57,7 +55,6 @@ read_all :: proc(f: ^os.File) -> string {
 }
 
 // Reads stdout up to the first newline (or EOF).
-@(private = "file")
 read_line :: proc(f: ^os.File) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	c: [1]u8
@@ -69,7 +66,6 @@ read_line :: proc(f: ^os.File) -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
 engine_finish :: proc(t: ^testing.T, e: ^Engine_Proc, want_code: int, loc := #caller_location) -> (stderr_text: string) {
 	if e.stdin_w != nil {os.close(e.stdin_w)}
 	state, err := os.process_wait(e.p, 2 * time.Second)
