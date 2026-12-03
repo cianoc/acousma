@@ -1,0 +1,32 @@
+;;;; Acousma: the Common Lisp side. The engine is a separate process (see
+;;;; engine/main/main.odin); this system launches it and talks to it through
+;;;; the C-ABI client library (client/client.odin) over shared-memory rings.
+
+(defsystem "acousma"
+  :description "Client for the Acousma audio engine."
+  :version "0.1.0"
+  :license "Proprietary"
+  :depends-on ("cffi" "bordeaux-threads" "uiop")
+  :pathname "src/"
+  :serial t
+  :components ((:file "package")
+               (:file "ffi")
+               (:file "protocol")
+               (:file "futures")
+               (:file "server"))
+  :in-order-to ((test-op (test-op "acousma/tests"))))
+
+(defsystem "acousma/tests"
+  :description "Parachute tests for Acousma."
+  :depends-on ("acousma" "parachute")
+  :pathname "tests/"
+  :serial t
+  :components ((:file "package")
+               (:file "protocol-tests")
+               (:file "server-tests"))
+  ;; Signals an error when any test fails, so `asdf:test-system` (and the
+  ;; Makefile's test-lisp, which exits nonzero on an error) sees the failure.
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :acousma/tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "acousma/tests failed")))))

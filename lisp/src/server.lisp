@@ -1,0 +1,391 @@
+(in-package #:acousma)
+
+;;;; Server lifecycle: launch the engine process, attach to its shared region
+;;;; through the client library, send commands, and resolve their futures
+;;;; from a receiver thread.
+;;;;
+;;;; Threads and locks (the client library allows one sender and one receiver
+;;;; at a time, concurrently):
+;;;; - Senders (any Lisp thread) are serialised by SEND-LOCK, which also
+;;;;   guards the handle: it is detached only while SEND-LOCK is held.
+;;;; - The receiver thread is the only caller of ac_recv. It drains replies
+;;;;   independently of sending, as the engine stops draining commands while
+;;;;   its reply ring is full.
+;;;; - STATE-LOCK guards the pending-future table and the alive/released
+;;;;   flags. It is never held while taking SEND-LOCK.
+;;;; - The engine's stderr is copied line by line to the *ERROR-OUTPUT* of the
+;;;;   thread that called BOOT by a drain thread, so the pipe never fills.
+
+(define-condition engine-error (error)
+  ((kind :initarg :kind :reader engine-error-kind)
+   (node-id :initarg :node-id :initform 0 :reader engine-error-node-id)
+   (message :initarg :message :initform "" :reader engine-error-message))
+  (:report (lambda (c s)
+             (format s "Acousma engine error ~S~:[~; (node ~:*~D)~]: ~A"
+                     (engine-error-kind c)
+                     (let ((n (engine-error-node-id c))) (and n (plusp n) n))
+                     (engine-error-message c)))))
+
+(define-condition engine-gone (error)
+  ((pid :initarg :pid :initform nil :reader engine-gone-pid))
+  (:report (lambda (c s)
+             (format s "The Acousma engine~@[ (pid ~D)~] is gone." (engine-gone-pid c)))))
+
+(define-condition command-ring-full (error)
+  ((seconds :initarg :seconds :reader command-ring-full-seconds))
+  (:report (lambda (c s)
+             (format s "The Acousma command ring stayed full for ~A s." (command-ring-full-seconds c)))))
+
+(define-condition engine-start-failed (error)
+  ((message :initarg :message :reader engine-start-failed-message)
+   (exit-code :initarg :exit-code :initform nil :reader engine-start-failed-exit-code)
+   (stderr :initarg :stderr :initform nil :reader engine-start-failed-stderr))
+  (:report (lambda (c s)
+             (format s "The Acousma engine did not start: ~A~@[ (exit code ~D)~]~@[~%engine stderr:~%~A~]"
+                     (engine-start-failed-message c)
+                     (engine-start-failed-exit-code c)
+                     (engine-start-failed-stderr c)))))
+
+(defvar *server* nil "The server BOOT started last (NIL after QUIT).")
+
+(defun default-notification-hook (notification)
+  (format *error-output* "~&acousma: ~S~%" notification)
+  (force-output *error-output*))
+
+(defvar *notification-hook* #'default-notification-hook
+  "A function of one plist, called on the receiver thread for each
+notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
+:message m) for an ERROR that answers no request.")
+
+(defconstant +recv-timeout-ms+ 50)
+(defconstant +send-retry-seconds+ 2)
+(defconstant +ready-timeout-seconds+ 5)
+(defconstant +exit-wait-seconds+ 2)
+(defconstant +stderr-tail-lines+ 50)
+
+(defstruct (server (:constructor %make-server))
+  "A running (or finished) engine process and the client's connection to it."
+  process
+  shm-name
+  socket-path
+  (handle nil)
+  (log *error-output*)
+  (send-lock (bt2:make-lock :name "acousma send"))
+  (state-lock (bt2:make-lock :name "acousma state"))
+  (pending (make-hash-table))
+  (next-id 0 :type (unsigned-byte 64))
+  (alive t)
+  (released nil)
+  (closed nil)
+  (stop nil)
+  (receiver nil)
+  (stderr-thread nil)
+  (stderr-tail '())
+  (unmatched-replies 0)                 ; replies with no pending future (tests check 0)
+  (ring-full-retries 0)                 ; ac_send calls that found the command ring full
+  sample-rate
+  block-size
+  num-outputs
+  output-latency
+  client-id)
+
+(defmethod print-object ((s server) stream)
+  (print-unreadable-object (s stream :type t :identity t)
+    (format stream "~A ~:[dead~;alive~]" (server-shm-name s) (server-alive s))))
+
+(defun server-alive-p (server)
+  "True while the engine is running and attached."
+  (and (server-alive server) t))
+
+(defun log-message (server format-control &rest args)
+  (ignore-errors
+   (let ((s (server-log server)))
+     (format s "~&acousma: ~?~%" format-control args)
+     (force-output s))))
+
+(defun server-pid (server)
+  (ignore-errors (uiop:process-info-pid (server-process server))))
+
+;;; Shm names
+
+(defvar *shm-counter* 0)
+(defvar *shm-counter-lock* (bt2:make-lock :name "acousma shm counter"))
+
+(defun next-shm-name ()
+  "A fresh name /acm-<lisp pid>-<counter> (at most 31 characters)."
+  (format nil "/acm-~D-~D" (%getpid)
+          (bt2:with-lock-held (*shm-counter-lock*) (incf *shm-counter*))))
+
+;;; Releasing the engine's resources
+
+(defun release-engine (server)
+  "Called once the engine has exited (or been killed): marks the server dead,
+removes the shm name and socket file the engine may have left behind, fails
+every pending future with ENGINE-GONE and detaches. Idempotent."
+  (let ((pending '()))
+    (bt2:with-lock-held ((server-state-lock server))
+      (when (server-released server)
+        (return-from release-engine nil))
+      (setf (server-alive server) nil
+            (server-released server) t)
+      (maphash (lambda (id f) (declare (ignore id)) (push f pending)) (server-pending server))
+      (clrhash (server-pending server)))
+    ;; Ruling 15: a killed engine cannot unlink its names; nobody else will.
+    (ignore-errors (%shm-unlink (server-shm-name server)))
+    (when (server-socket-path server)
+      (ignore-errors (uiop:delete-file-if-exists (server-socket-path server))))
+    (let ((pid (server-pid server)))
+      (dolist (f pending)
+        (fail f (make-condition 'engine-gone :pid pid))))
+    (bt2:with-lock-held ((server-send-lock server))
+      (when (server-handle server)
+        (%ac-detach (server-handle server))
+        (setf (server-handle server) nil)))
+    t))
+
+;;; Sending
+
+(defun unregister (server id)
+  (bt2:with-lock-held ((server-state-lock server))
+    (remhash id (server-pending server))))
+
+(defun send-command (server type &rest fields)
+  "Encodes and sends a command (see ENCODE-COMMAND for TYPE and FIELDS) and
+returns its future. While the command ring is full, retries every 1 ms for up
+to 2 s, then signals COMMAND-RING-FULL. Signals ENGINE-GONE if the engine is
+not running."
+  (bt2:with-lock-held ((server-send-lock server))
+    (let* ((id (incf (server-next-id server)))
+           (octets (apply #'encode-command type id fields))
+           (future (make-future id))
+           (deadline (+ (get-internal-real-time)
+                        (* +send-retry-seconds+ internal-time-units-per-second))))
+      ;; Registered before sending: the reply may arrive before ac_send returns.
+      (bt2:with-lock-held ((server-state-lock server))
+        (unless (server-alive server)
+          (error 'engine-gone :pid (server-pid server)))
+        (setf (gethash id (server-pending server)) future))
+      (loop
+        (let ((handle (server-handle server)))
+          (unless (and handle (server-alive server))
+            (unregister server id)
+            (error 'engine-gone :pid (server-pid server)))
+          (case (%ac-send handle octets)
+            (1 (return future))
+            (0 (incf (server-ring-full-retries server))
+               (when (> (get-internal-real-time) deadline)
+                 (unregister server id)
+                 (error 'command-ring-full :seconds +send-retry-seconds+))
+               (sleep 0.001))
+            (t (unregister server id)
+             (error "ac_send failed for request ~D (~D bytes)." id (length octets)))))))))
+
+;;; Receiving
+
+(defun notify (server notification)
+  (handler-case (funcall *notification-hook* notification)
+    (error (e) (log-message server "notification hook failed on ~S: ~A" notification e))))
+
+(defun handle-reply (server reply)
+  (let ((type (getf reply :type))
+        (id (getf reply :request-id)))
+    (if (eq type :late)
+        (notify server (list :late :node-id (getf reply :node-id) :late-by (getf reply :late-by)))
+        (let ((future (bt2:with-lock-held ((server-state-lock server))
+                        (let ((f (gethash id (server-pending server))))
+                          (when f (remhash id (server-pending server)))
+                          f))))
+          (cond
+            ((and (null future) (eq type :error) (zerop id))
+             (notify server (list :error :kind (getf reply :kind) :node-id (getf reply :node-id)
+                                         :message (getf reply :message))))
+            ((null future)
+             (bt2:with-lock-held ((server-state-lock server))
+               (incf (server-unmatched-replies server)))
+             (log-message server "reply for no pending request: ~S" reply))
+            ((eq type :ok) (fulfil future t))
+            ((eq type :hello-ok) (fulfil future (cddddr reply)))
+            ((eq type :error)
+             (fail future (make-condition 'engine-error :kind (getf reply :kind)
+                                                        :node-id (getf reply :node-id)
+                                                        :message (getf reply :message)))))))))
+
+(defun copy-foreign-octets (buffer n)
+  (let ((v (make-array n :element-type '(unsigned-byte 8))))
+    (dotimes (i n v)
+      (setf (aref v i) (cffi:mem-aref buffer :uint8 i)))))
+
+(defun receiver-loop (server)
+  (let* ((capacity (* 128 1024))
+         (buffer (cffi:foreign-alloc :uint8 :count capacity)))
+    (unwind-protect
+         (loop
+           (when (server-stop server) (return))
+           (let ((n (%ac-recv (server-handle server) buffer capacity +recv-timeout-ms+)))
+             (cond
+               ((plusp n)
+                (handler-case (handle-reply server (decode-reply (copy-foreign-octets buffer n)))
+                  (error (e) (log-message server "dropped a reply: ~A" e))))
+               ((zerop n)
+                (unless (uiop:process-alive-p (server-process server))
+                  (release-engine server)
+                  (return)))
+               ((= n +recv-invalid+)
+                (log-message server "ac_recv rejected its arguments; receiver stopping")
+                (return))
+               (t                       ; -needed: grow; the message stays in the ring
+                (cffi:foreign-free buffer)
+                (setf buffer nil
+                      capacity (- n)
+                      buffer (cffi:foreign-alloc :uint8 :count capacity))))))
+      (when buffer (cffi:foreign-free buffer)))))
+
+;;; Boot
+
+(defun start-stderr-drain (server stream)
+  (setf (server-stderr-thread server)
+        (bt2:make-thread
+         (lambda ()
+           (ignore-errors
+            (loop for line = (read-line stream nil nil)
+                  while line
+                  do (bt2:with-lock-held ((server-state-lock server))
+                       (push line (server-stderr-tail server))
+                       (when (> (length (server-stderr-tail server)) +stderr-tail-lines+)
+                         (setf (server-stderr-tail server)
+                               (subseq (server-stderr-tail server) 0 +stderr-tail-lines+))))
+                     (ignore-errors
+                      (write-line line (server-log server))
+                      (force-output (server-log server))))))
+         :name "acousma engine stderr")))
+
+(defun stderr-text (server)
+  (let ((lines (bt2:with-lock-held ((server-state-lock server))
+                 (reverse (server-stderr-tail server)))))
+    (and lines (format nil "~{~A~^~%~}" lines))))
+
+(defun read-ready-line (server)
+  "The engine's READY line, or signals ENGINE-START-FAILED after
++READY-TIMEOUT-SECONDS+ or if stdout closes first."
+  (let ((f (make-future))
+        (out (uiop:process-info-output (server-process server))))
+    (bt2:make-thread
+     (lambda ()
+       (handler-case
+           (let ((line (read-line out nil nil)))
+             (if line
+                 (fulfil f line)
+                 (fail f (make-condition 'engine-start-failed :message "the engine exited before READY"))))
+         (error (e) (fail f e))))
+     :name "acousma READY reader")
+    (handler-case (await f :timeout +ready-timeout-seconds+)
+      (future-timeout ()
+        (error 'engine-start-failed
+               :message (format nil "no READY line within ~D s" +ready-timeout-seconds+))))))
+
+(defun format-number-arg (x)
+  (if (integerp x) (princ-to-string x) (format nil "~F" (float x 1d0))))
+
+(defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2))
+  "Starts an engine process, connects to it and says HELLO. Returns the
+server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. Signals
+ENGINE-START-FAILED if the engine does not start."
+  (check-type driver (member :miniaudio :null))
+  (load-client-library)
+  (let ((engine (uiop:native-namestring (engine-path)))
+        (name (next-shm-name)))
+    (unless (probe-file engine)
+      (error 'engine-start-failed
+             :message (format nil "~A not found (run `make engine`, or set ~S)" engine '*engine-path*)))
+    (let* ((process (uiop:launch-program
+                     (list engine "--shm" name
+                           "--sample-rate" (format-number-arg sample-rate)
+                           "--block-size" (format-number-arg block-size)
+                           "--outputs" (format-number-arg outputs)
+                           "--driver" (string-downcase (symbol-name driver)))
+                     :input :stream :output :stream :error-output :stream))
+           (server (%make-server :process process :shm-name name :log *error-output*))
+           (ok nil))
+      (start-stderr-drain server (uiop:process-info-error-output process))
+      (unwind-protect
+           (handler-bind
+               ((engine-start-failed
+                  (lambda (c)
+                    ;; Add the exit code and stderr, once the engine is gone.
+                    (unless (engine-start-failed-stderr c)
+                      (shutdown server)
+                      (error 'engine-start-failed
+                             :message (engine-start-failed-message c)
+                             :exit-code (ignore-errors (uiop:wait-process process))
+                             :stderr (or (stderr-text server) "(empty)"))))))
+             (let* ((line (read-ready-line server))
+                    (words (uiop:split-string line :separator " ")))
+               (unless (and (= (length words) 3)
+                            (string= (first words) "READY")
+                            (string= (second words) name))
+                 (error 'engine-start-failed :message (format nil "unexpected first line ~S" line)))
+               (setf (server-socket-path server) (third words))
+               (let ((handle (%ac-attach name (third words))))
+                 (unless handle
+                   (error 'engine-start-failed
+                          :message (format nil "ac_attach failed for ~A ~A" name (third words))))
+                 (setf (server-handle server) handle))
+               (setf (server-receiver server)
+                     (bt2:make-thread (lambda () (receiver-loop server)) :name "acousma receiver"))
+               (let ((hello (await (send-command server :hello +protocol-version+) :timeout 5)))
+                 (setf (server-client-id server) (getf hello :client-id)
+                       (server-sample-rate server) (getf hello :sample-rate)
+                       (server-block-size server) (getf hello :block-size)
+                       (server-num-outputs server) (getf hello :num-outputs)
+                       (server-output-latency server) (getf hello :output-latency)))
+               (setf ok t)))
+        (unless ok
+          (shutdown server)))
+      (setf *server* server))))
+
+;;; Quit
+
+(defun wait-for-exit (process seconds)
+  "True if PROCESS exits within SECONDS."
+  (loop with deadline = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+        do (unless (uiop:process-alive-p process) (return t))
+           (when (> (get-internal-real-time) deadline) (return nil))
+           (sleep 0.01)))
+
+(defun shutdown (server)
+  "Makes sure the engine has exited (closing its stdin, then killing it),
+stops the receiver, releases everything and closes the streams. Idempotent."
+  (let ((process (server-process server)))
+    ;; EOF on stdin asks the engine to stop (and aborts a RENDER).
+    (ignore-errors (close (uiop:process-info-input process)))
+    (unless (wait-for-exit process +exit-wait-seconds+)
+      (log-message server "engine (pid ~D) did not exit; killing it" (server-pid server))
+      (ignore-errors (uiop:terminate-process process :urgent t)))
+    (ignore-errors (uiop:wait-process process))
+    (setf (server-stop server) t)
+    (let ((receiver (server-receiver server)))
+      (when (and receiver (not (eq receiver (bt2:current-thread))))
+        (bt2:join-thread receiver)))
+    (release-engine server)
+    (let ((drain (server-stderr-thread server)))
+      (when drain (ignore-errors (bt2:join-thread drain))))
+    (ignore-errors (uiop:close-streams process))
+    nil))
+
+(defun quit (&optional (server *server*))
+  "Asks the engine to quit and waits for it to exit (killing it after 2 s),
+then detaches. Idempotent, and safe after the engine has died."
+  (when server
+    (let ((first nil))
+      (bt2:with-lock-held ((server-state-lock server))
+        (unless (server-closed server)
+          (setf (server-closed server) t
+                first t)))
+      (when first
+        (when (server-alive server)
+          (handler-case (await (send-command server :quit) :timeout 2)
+            (error (e) (log-message server "QUIT: ~A" e))))
+        (shutdown server)))
+    (when (eq *server* server)
+      (setf *server* nil)))
+  nil)

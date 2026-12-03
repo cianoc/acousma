@@ -1,0 +1,175 @@
+(in-package #:acousma/tests)
+
+;;; Wire protocol vectors. The first three are Task 4's (and
+;;; engine/core/protocol_test.odin's) vectors; the rest are built by hand from
+;;; the field tables in engine/core/protocol.odin.
+
+(defun octets (&rest bytes)
+  (make-array (length bytes) :element-type '(unsigned-byte 8) :initial-contents bytes))
+
+(defun octet-equal (a b)
+  (and (= (length a) (length b)) (every #'= a b)))
+
+(define-test protocol-vectors
+  ;; HELLO, request 1, protocol version 1.
+  (true (octet-equal (ac:encode-command 1 1 1)
+                     (octets #x14 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x01 #x00 #x00 #x00)))
+  ;; FREE_NODE, request 7, node #x0001000000000002, time 4000, frac 0.
+  (true (octet-equal (ac:encode-command 5 7 #x0001000000000002 4000 0)
+                     (octets #x28 #x00 #x00 #x00 #x05 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x02 #x00 #x00 #x00 #x00 #x00 #x01 #x00
+                             #xa0 #x0f #x00 #x00 #x00 #x00 #x00 #x00
+                             #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00)))
+  ;; NEW_NODE, request 9, node #x0001000000000001, "test-tone", time 100,
+  ;; frac 0.5, one parameter (index 0, value 220).
+  (true (octet-equal (ac:encode-command 3 9 #x0001000000000001 "test-tone" 100 0.5 '(0 220))
+                     (octets #x3f #x00 #x00 #x00 #x03 #x00 #x00 #x00 #x09 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x01 #x00 #x00 #x00 #x00 #x00 #x01 #x00
+                             #x09 #x00 #x74 #x65 #x73 #x74 #x2d #x74 #x6f #x6e #x65
+                             #x64 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x00 #x00 #x00 #x00 #x00 #x00 #xe0 #x3f
+                             #x01 #x00
+                             #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x80 #x6b #x40))))
+
+(define-test encode-load-synthdef
+  (true (octet-equal (ac:encode-command 2 3 "/a.dylib")
+                     (octets #x1a #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x08 #x00 #x2f #x61 #x2e #x64 #x79 #x6c #x69 #x62)))
+  ;; Keyword type names and pathnames work too.
+  (true (octet-equal (ac:encode-command :load-synthdef 3 #p"/a.dylib")
+                     (ac:encode-command 2 3 "/a.dylib"))))
+
+(define-test encode-new-node-no-params
+  (true (octet-equal (ac:encode-command :new-node 2 1 "x" -1 0d0 '())
+                     (octets #x2d #x00 #x00 #x00 #x03 #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x01 #x00 #x78
+                             #xff #xff #xff #xff #xff #xff #xff #xff
+                             #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x00 #x00))))
+
+(define-test encode-set-param
+  ;; request 2, node #x0001000000000001, time -1, frac 0, index 3, value 440
+  ;; (an integer: the client converts every number it sends to double-float).
+  (true (octet-equal (ac:encode-command 4 2 #x0001000000000001 -1 0 3 440)
+                     (octets #x32 #x00 #x00 #x00 #x04 #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x01 #x00 #x00 #x00 #x00 #x00 #x01 #x00
+                             #xff #xff #xff #xff #xff #xff #xff #xff
+                             #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x03 #x00
+                             #x00 #x00 #x00 #x00 #x00 #x80 #x7b #x40))))
+
+(define-test encode-render
+  ;; request 4, until 48000, "o.wav", format 1 (f64).
+  (let ((expected (octets #x20 #x00 #x00 #x00 #x06 #x00 #x00 #x00 #x04 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                          #x80 #xbb #x00 #x00 #x00 #x00 #x00 #x00
+                          #x05 #x00 #x6f #x2e #x77 #x61 #x76
+                          #x01)))
+    (true (octet-equal (ac:encode-command 6 4 48000 "o.wav" 1) expected))
+    (true (octet-equal (ac:encode-command :render 4 48000 "o.wav" :f64) expected))))
+
+(define-test encode-quit
+  (true (octet-equal (ac:encode-command 7 5)
+                     (octets #x10 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x05 #x00 #x00 #x00 #x00 #x00 #x00 #x00))))
+
+(define-test encode-rejects-bad-fields
+  (fail (ac:encode-command 1 1))                 ; missing field
+  (fail (ac:encode-command 7 1 2))               ; extra field
+  (fail (ac:encode-command 99 1))                ; unknown type
+  (fail (ac:encode-command 5 1 -2 0 0))          ; node id must be u64
+  (fail (ac:encode-command 6 1 0 "x" 2))         ; format 0 or 1
+  (fail (ac:encode-command 3 1 1 "x" 0 0 '(0)))  ; odd parameter list
+  (fail (ac:encode-command 2 1 (make-string 70000 :initial-element #\a)))) ; string > u16
+
+(define-test decode-ok
+  (is equal '(:type :ok :request-id 7)
+      (ac:decode-reply (octets #x10 #x00 #x00 #x00 #x64 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00))))
+
+(define-test decode-hello-ok
+  (let ((r (ac:decode-reply
+            (octets #x2e #x00 #x00 #x00 #x65 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                    #x01 #x00                                       ; client_id 1
+                    #x01 #x00 #x00 #x00                             ; protocol_version 1
+                    #x00 #x00 #x00 #x00 #x00 #x70 #xe7 #x40         ; sample_rate 48000.0
+                    #x40 #x00 #x00 #x00                             ; block_size 64
+                    #x02 #x00 #x00 #x00                             ; num_outputs 2
+                    #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00))))     ; output_latency 256
+    (is eq :hello-ok (getf r :type))
+    (is = 1 (getf r :request-id))
+    (is = 1 (getf r :client-id))
+    (is = 1 (getf r :protocol-version))
+    (is eql 48000d0 (getf r :sample-rate))
+    (is = 64 (getf r :block-size))
+    (is = 2 (getf r :num-outputs))
+    (is = 256 (getf r :output-latency))))
+
+(define-test decode-error
+  (let ((r (ac:decode-reply
+            (octets #x28 #x00 #x00 #x00 #x66 #x00 #x00 #x00 #x09 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                    #x05 #x00
+                    #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                    #x0c #x00 #x6e #x6f #x20 #x73 #x75 #x63 #x68 #x20 #x6e #x6f #x64 #x65))))
+    (is equal '(:type :error :request-id 9 :kind :unknown-node :node-id 3 :message "no such node") r)))
+
+(define-test decode-late
+  (is equal '(:type :late :request-id 0 :node-id #x0001000000000002 :late-by 37)
+      (ac:decode-reply
+       (octets #x20 #x00 #x00 #x00 #x67 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+               #x02 #x00 #x00 #x00 #x00 #x00 #x01 #x00
+               #x25 #x00 #x00 #x00 #x00 #x00 #x00 #x00))))
+
+(define-test decode-is-strict
+  (let ((ok (octets #x10 #x00 #x00 #x00 #x64 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00)))
+    (fail (ac:decode-reply (subseq ok 0 15)) 'ac:malformed-message)                   ; short header
+    (fail (ac:decode-reply (concatenate '(vector (unsigned-byte 8)) ok (octets 0)))   ; size /= length
+        'ac:malformed-message))
+  ;; OK with a trailing byte that the size field does cover.
+  (fail (ac:decode-reply (octets #x11 #x00 #x00 #x00 #x64 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
+      'ac:malformed-message)
+  ;; LATE missing its last byte (size patched to match).
+  (fail (ac:decode-reply (octets #x1f #x00 #x00 #x00 #x67 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                                 #x02 #x00 #x00 #x00 #x00 #x00 #x01 #x00
+                                 #x25 #x00 #x00 #x00 #x00 #x00 #x00))
+      'ac:malformed-message)
+  ;; ERROR with kind 9 (out of range).
+  (fail (ac:decode-reply (octets #x1c #x00 #x00 #x00 #x66 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                                 #x09 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
+      'ac:malformed-message)
+  ;; Unknown reply type.
+  (fail (ac:decode-reply (octets #x10 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
+      'ac:malformed-message))
+
+;;; Futures
+
+(define-test future-fulfil-await
+  (let ((f (ac:make-future)))
+    (false (ac:future-done-p f))
+    (ac:fulfil f 42)
+    (true (ac:future-done-p f))
+    (is = 42 (ac:await f :timeout 0))
+    ;; The first resolution wins.
+    (ac:fulfil f 43)
+    (is = 42 (ac:await f))))
+
+(define-test future-fail-await
+  (let ((f (ac:make-future)))
+    (ac:fail f (make-condition 'ac:engine-error :kind :unknown-node :node-id 3 :message "no such node"))
+    (fail (ac:await f) 'ac:engine-error)
+    (handler-case (ac:await f)
+      (ac:engine-error (e)
+        (is eq :unknown-node (ac:engine-error-kind e))
+        (is = 3 (ac:engine-error-node-id e))
+        (is equal "no such node" (ac:engine-error-message e))))))
+
+(define-test future-await-timeout
+  (let ((f (ac:make-future))
+        (start (get-internal-real-time)))
+    (fail (ac:await f :timeout 0.1) 'ac:future-timeout)
+    (let ((elapsed (/ (- (get-internal-real-time) start) internal-time-units-per-second)))
+      (true (<= 0.09 elapsed 1)))))
+
+(define-test future-resolved-from-another-thread
+  (let ((f (ac:make-future)))
+    (bt2:make-thread (lambda () (sleep 0.05) (ac:fulfil f :done)))
+    (is eq :done (ac:await f :timeout 2))))

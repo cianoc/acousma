@@ -54,9 +54,14 @@ test-odin: engine client fixtures
 	  $(ODIN) test $$p $(COLLECTION) || exit 1; \
 	done
 
-test-lisp:
-	@if [ -d lisp ]; then echo "test-lisp: not implemented yet"; \
-	else echo "skip test-lisp: lisp/ not present yet"; fi
+# Loads lisp/acousma.asd and runs (asdf:test-system :acousma); any failure or
+# error exits nonzero. The tests launch build/acousma-engine and load the client library.
+SBCL ?= sbcl
+test-lisp: engine client fixtures
+	$(SBCL) --noinform --non-interactive \
+	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
+	  --eval '(handler-case (asdf:test-system :acousma) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(uiop:quit 0)'
 
 test: test-odin test-lisp
 
