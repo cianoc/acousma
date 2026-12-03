@@ -23,36 +23,52 @@
       (out 0 (list (* amp (lpf (saw freq) cutoff q))
                    (* amp (lpf (saw freq) cutoff q)))))))
 
+;;; Real-time scheduling needs the engine rendering before the clock is read.
+(defun wait-until-rendering ()
+  (sleep 0.3))
+
 (define-test realtime-clock-advances
-  (ac:boot :driver :miniaudio)
-  (progn
+  (let ((ok nil))
     (unwind-protect
-         (let ((t0 (ac:now)))
-           (sleep 1)
-           (let ((dt (- (ac:now) t0)))
-             (true (<= 0.98 dt 1.02) "now advanced by ~,4F s over 1 s" dt)))
-      (ac:quit))))
+         (progn
+           (ac:boot :driver :miniaudio)
+           (wait-until-rendering)
+           (let ((t0 (ac:now)))
+             (sleep 1)
+             (let ((dt (- (ac:now) t0)))
+               (setf ok t)
+               (true (<= 0.98 dt 1.02) "now advanced by ~,4F s over 1 s" dt))))
+      (ac:quit))
+    (true ok)))
 
 (define-test realtime-play
   (define-test-tone)
   (with-scratch-synthdef-cache (cache)
-    (let* ((lock (bt2:make-lock :name "realtime test"))
-           (received '())
-           (old-hook ac:*notification-hook*))
-      (ac:boot :driver :miniaudio)
-      ;; The hook runs on the receiver thread: set the global value.
-      (setf ac:*notification-hook*
-            (lambda (n) (bt2:with-lock-held (lock) (push n received))))
+    (let ((lock (bt2:make-lock :name "realtime test"))
+          (received '())
+          (old-hook ac:*notification-hook*))
       (unwind-protect
-           (let ((start (ac:now)))
-             (format t "~&Playing test-tone for 1 s now...~%")
-             (force-output)
-             (let ((node (ac:play 'test-tone :at (+ start 0.2))))
-               (ac:free node :at (+ start 1.2)))
-             ;; Wait for the free to pass, with margin for late reports.
-             (loop while (< (ac:now) (+ start 1.7)) do (sleep 0.05))
-             (let ((late (bt2:with-lock-held (lock)
-                           (remove :late received :key #'first :test-not #'eq))))
-               (false late "late notifications: ~S" late)))
+           (progn
+             (ac:boot :driver :miniaudio)
+             ;; The hook runs on the receiver thread: set the global value.
+             (setf ac:*notification-hook*
+                   (lambda (n) (bt2:with-lock-held (lock) (push n received))))
+             (wait-until-rendering)
+             ;; Build and load the synthdef (no node, so no sound) before
+             ;; timing: the first PLAY would otherwise spend its 0.2 s lead
+             ;; building, and arrive late.
+             (let ((server ac::*server*))
+               (bt2:with-lock-held ((ac::server-load-lock server))
+                 (ac::ensure-synthdef-loaded server (ac::find-synthdef 'test-tone))))
+             (let ((start (ac:now)))
+               (format t "~&Playing test-tone for 1 s now...~%")
+               (force-output)
+               (let ((node (ac:play 'test-tone :at (+ start 0.2))))
+                 (ac:free node :at (+ start 1.2)))
+               ;; Wait for the free to pass, with margin for late reports.
+               (loop while (< (ac:now) (+ start 1.7)) do (sleep 0.05))
+               (let ((late (bt2:with-lock-held (lock)
+                             (remove :late received :key #'first :test-not #'eq))))
+                 (false late "late notifications: ~S" late))))
         (setf ac:*notification-hook* old-hook)
         (ac:quit)))))

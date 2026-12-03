@@ -28,7 +28,9 @@ From the repository root, in an SBCL REPL:
     (asdf:load-system :acousma)
     (acousma:defsynth test-tone ((freq 220) (cutoff 1000) (q 0.707) (amp 0.25))
       (out 0 (list (* amp (lpf (saw freq) cutoff q)) (* amp (lpf (saw freq) cutoff q)))))
-    (acousma:boot) (acousma:play 'test-tone :args '(:freq 330))
+    (acousma:boot)
+    (acousma:play 'test-tone :args '(:freq 330))   ; you should hear a tone
+    (sleep 2)
     (acousma:quit)
 
 `boot` uses the real-time `:miniaudio` driver by default; pass
