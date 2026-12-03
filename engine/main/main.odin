@@ -9,6 +9,7 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 import "engine:core"
+import "engine:driver"
 
 // acousma-engine: the engine process. A client (the Lisp library through the C
 // client library) starts it, reads one line from its stdout, and talks to it
@@ -39,6 +40,15 @@ import "engine:core"
 //   at the next block (ERROR io_error "render aborted") and the poll returns
 //   at once. stdin is read only by the watcher; the control thread polls only
 //   the socket.
+//
+// Threads (miniaudio driver): the same, plus the audio device's callback, which
+// is the RT thread (driver/miniaudio.odin): it runs rt_tick through the block
+// adapter and writes the timing record every block, concurrently with the
+// control thread. The Control is created with offline = false (RENDER replies
+// ERROR not_offline) and with the device's output latency, which HELLO_OK and
+// the shared header report. The device is opened before the Control is
+// created, started just before READY, and on every exit path stopped before
+// the Control is destroyed and closed before the shared region is unlinked.
 //
 // Wake-up: the client sends one byte (any value) to the socket after each ring
 // write. Wake bytes carry no meaning; the command ring is the only data path.
@@ -134,8 +144,6 @@ parse_options :: proc(args: []string) -> (o: Options, ok: bool) {
 			switch v {
 			case "null":
 			case "miniaudio":
-				eprintf("driver miniaudio not available yet")
-				return
 			case:
 				eprintf("unknown --driver %q (null or miniaudio)", v)
 				return
@@ -173,17 +181,34 @@ run :: proc() -> int {
 		core.shm_remove(name)
 	}
 
+	// The device first: its buffer sets the output latency the Control needs.
+	// Defers run in reverse order, so it is closed before the region goes.
+	output_latency: i64 = 0
+	ma_driver: ^driver.Miniaudio_Driver
+	if opts.driver == "miniaudio" {
+		ma_driver = new(driver.Miniaudio_Driver)
+		if !driver.miniaudio_open(ma_driver, opts.sample_rate, opts.block_size, opts.outputs) {
+			free(ma_driver)
+			return 1
+		}
+		output_latency = ma_driver.output_latency
+	}
+	defer if ma_driver != nil {
+		driver.miniaudio_close(ma_driver)
+		free(ma_driver)
+	}
+
 	s := new(Server)
 	s.sock_path = sock_path
 	s.reply_buf = make([]u8, 128 * 1024) // the longest reply: ERROR with a 65535-byte message
 	core.control_init(&s.control, {
-		engine = {sample_rate = opts.sample_rate, block_size = opts.block_size, num_outputs = opts.outputs},
-		offline = true, // null driver
+		engine = {sample_rate = opts.sample_rate, block_size = opts.block_size, num_outputs = opts.outputs, output_latency = output_latency},
+		offline = opts.driver == "null", // only the null driver renders offline
 	}, reply_sink, s)
 	defer core.control_destroy(&s.control)
 
 	// Rings and timing first, header (magic) last.
-	core.shm_region_init(base, layout, opts.sample_rate, u32(opts.block_size), u32(opts.outputs), 0)
+	core.shm_region_init(base, layout, opts.sample_rate, u32(opts.block_size), u32(opts.outputs), output_latency)
 	cmd, reply, timing, pok := core.shm_region_parts(base, layout.total_size)
 	assert(pok)
 	s.cmd, s.reply = cmd, reply
@@ -201,13 +226,20 @@ run :: proc() -> int {
 	g_server = s
 	install_signal_handlers()
 
-	// 4. READY (unbuffered write: exactly one line, then nothing on stdout).
+	// 4. The RT thread (miniaudio): starts rendering into the timing record now.
+	// Stopped first on the way out (this defer runs before control_destroy).
+	if ma_driver != nil {
+		if !driver.miniaudio_start(ma_driver, &s.control) {return 1}
+	}
+	defer if ma_driver != nil {driver.miniaudio_stop(ma_driver)}
+
+	// 5. READY (unbuffered write: exactly one line, then nothing on stdout).
 	if _, werr := os.write_string(os.stdout, fmt.tprintf("READY %s %s\n", name, sock_path)); werr != nil {
 		eprintf("cannot write READY to stdout: %v", werr)
 		return 1
 	}
 
-	// 5. stdin watcher (never joined: it may be blocked in read() at exit).
+	// 6. stdin watcher (never joined: it may be blocked in read() at exit).
 	thread.create_and_start_with_poly_data(s, stdin_watcher, self_cleanup = true)
 
 	serve(s)

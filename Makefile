@@ -19,7 +19,7 @@ FIXTURE_DIRS := $(patsubst engine/testdata/%/,%,$(wildcard engine/testdata/*/))
 FIXTURE_LIBS := $(foreach d,$(FIXTURE_DIRS),build/fixtures/$(d).$(EXT))
 TEST_PKGS    := $(wildcard engine/abi engine/core engine/driver engine/tests)
 
-.PHONY: all engine client fixtures test-odin test-lisp test clean
+.PHONY: all engine client fixtures rt-probe test-odin test-lisp test clean
 
 all: engine client
 
@@ -32,6 +32,11 @@ client:
 	$(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT)
 
 fixtures: $(FIXTURE_LIBS)
+
+# Manual real-time check (not run by test-odin): build/rt-probe <shm-name> <socket-path>.
+rt-probe:
+	@mkdir -p build
+	$(ODIN) build engine/tests/rt_probe $(COLLECTION) -out:build/rt-probe
 
 # Each fixture rebuilds when its own sources, the engine packages it may import, or the flags file change.
 ENGINE_SRCS := $(wildcard engine/abi/*.odin engine/core/*.odin)

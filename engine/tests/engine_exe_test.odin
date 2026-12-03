@@ -251,7 +251,8 @@ test_engine_exe_bad_flags :: proc(t: ^testing.T) {
 		{"--block-size", "100"},
 		{"--sample-rate", "0"},
 		{"--outputs", "0"},
-		{"--driver", "miniaudio"},
+		// Accepted as a driver, but refused before any device is opened (tests never open the audio device).
+		{"--driver", "miniaudio", "--outputs", "300"},
 		{"--driver", "nope"},
 		{"--shm", "no-slash"},
 		{"--shm", "/12345678901234567890123456789012"},
@@ -266,7 +267,11 @@ test_engine_exe_bad_flags :: proc(t: ^testing.T) {
 		msg := engine_finish(t, &e, 1)
 		testing.expectf(t, len(msg) > 0, "%v: no diagnostic on stderr", args)
 		if len(args) > 1 && args[1] == "miniaudio" {
-			testing.expect(t, strings.contains(msg, "driver miniaudio not available yet"))
+			when ODIN_OS == .Darwin {
+				testing.expectf(t, strings.contains(msg, "at most 254 channels"), "%v: stderr %q", args, msg)
+			} else {
+				testing.expectf(t, strings.contains(msg, "not built for this platform"), "%v: stderr %q", args, msg)
+			}
 		}
 	}
 }
