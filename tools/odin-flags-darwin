@@ -1,0 +1,20 @@
+# Odin flags for synthdef shared libraries on macOS (arm64, Odin dev-2026-12, ld-prime).
+# One flag per line; lines starting with # are comments (read by the Makefile and the Lisp compiler).
+# Fixture build time (make fixtures, clean rebuild, best of 3): 0.18 s wall (0.23 / 0.19 / 0.18).
+# Informational: -linker:lld is refused on this machine (clang: invalid linker name '-fuse-ld=lld'); not used.
+#
+# Flag search (each added cumulatively to -build-mode:dll -o:speed, checked with engine/tests/spike_test.odin):
+#   -no-thread-local            builds, spike passes: KEPT
+#   -default-to-nil-allocator   builds, spike passes: KEPT
+#   -no-crt                     REJECTED. Odin demands -no-thread-local and -default-to-nil-allocator alongside it;
+#                               with those it builds, but dlopen(RTLD_NOW) fails:
+#                               "missing LC_LOAD_DYLIB (must link with at least libSystem.dylib)".
+#                               (Adding -extra-linker-flags:-lSystem makes it load, but that defeats the purpose.)
+#                               # -no-crt unsupported on darwin
+#   -extra-linker-flags:-Wl,-bind_at_load   builds with no warning or output from ld-prime, spike passes: KEPT
+#                               (written without quotes so the file works both in make and when exec'd from Lisp)
+-build-mode:dll
+-o:speed
+-no-thread-local
+-default-to-nil-allocator
+-extra-linker-flags:-Wl,-bind_at_load
