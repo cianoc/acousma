@@ -52,9 +52,12 @@ import "engine:abi"
 //   Pending node, accumulated until it starts); overflow is dropped and counted
 //   in node.events_dropped and e.events_dropped.
 // - Garbage: Done nodes leave the node list into garbage_out (capacity
-//   max_nodes) for the control thread to drain. If garbage_out is full the node
-//   stays in the list as Done (ignored for lookup and processing) and is
-//   retried next block. Task 7 adds an overflow list via Node.garbage_next.
+//   max_nodes). rt_tick (control.odin) empties garbage_out after every block
+//   into the RT -> control ring or its intrusive overflow list
+//   (Node.garbage_next), and at most max_nodes nodes are linked, so under
+//   rt_tick garbage_out never fills and no Done node is left linked. For direct
+//   engine use without rt_tick: if garbage_out is full the node stays in the
+//   list as Done (ignored for lookup and processing) and is retried next block.
 // - Posting fails (returns false, counted in posts_dropped) if the heap is
 //   full, or for a Start if the node list is full or the node is not Pending.
 // - Output mixing: each node writes into its own zeroed scratch buffers; the

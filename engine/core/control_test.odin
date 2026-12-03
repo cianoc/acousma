@@ -1,0 +1,380 @@
+package core
+
+import "core:mem"
+import "core:strings"
+import "core:testing"
+
+// Single-threaded tests of the control/RT split: each test calls
+// control_handle_command, rt_tick and control_poll in turn. Every test runs
+// under its own tracking allocator and fails on leaks or bad frees.
+
+Captured :: struct {
+	request_id: u64,
+	reply:      Reply,
+}
+
+Harness :: struct {
+	c:       Control,
+	replies: [dynamic]Captured,
+}
+
+// Copies every reply (error messages are freed by the control side after the sink returns).
+capture_sink :: proc(c: ^Control, request_id: u64, reply: Reply) {
+	h := (^Harness)(c.user)
+	r := reply
+	if e, ok := r.(Reply_Error); ok {
+		e.message = strings.clone(e.message)
+		r = e
+	}
+	append(&h.replies, Captured{request_id, r})
+}
+
+harness_init :: proc(h: ^Harness, cfg: Control_Config = {}) {
+	cfg := cfg
+	if cfg.engine == {} {
+		cfg.engine = {sample_rate = 48000, block_size = BS, num_outputs = 2}
+	}
+	control_init(&h.c, cfg, capture_sink, h)
+}
+
+harness_destroy :: proc(h: ^Harness) {
+	control_destroy(&h.c)
+	clear_replies(h)
+	delete(h.replies)
+}
+
+clear_replies :: proc(h: ^Harness) {
+	for r in h.replies {
+		if e, ok := r.reply.(Reply_Error); ok {delete(e.message)}
+	}
+	clear(&h.replies)
+}
+
+// The last reply, which must have request id `rid`.
+last_reply :: proc(t: ^testing.T, h: ^Harness, rid: u64, loc := #caller_location) -> (r: Reply, ok: bool) {
+	if !testing.expect(t, len(h.replies) > 0, "no reply", loc = loc) {return}
+	c := h.replies[len(h.replies) - 1]
+	testing.expect_value(t, c.request_id, rid, loc = loc)
+	return c.reply, true
+}
+
+expect_ok :: proc(t: ^testing.T, h: ^Harness, rid: u64, loc := #caller_location) -> bool {
+	r := last_reply(t, h, rid, loc) or_return
+	_, is_ok := r.(Reply_Ok)
+	return testing.expectf(t, is_ok, "want OK, got %v", r, loc = loc)
+}
+
+expect_error :: proc(t: ^testing.T, h: ^Harness, rid: u64, kind: Error_Kind, node_id: u64, loc := #caller_location) -> (msg: string, ok: bool) {
+	r := last_reply(t, h, rid, loc) or_return
+	e, is_err := r.(Reply_Error)
+	if !testing.expectf(t, is_err, "want ERROR %v, got %v", kind, r, loc = loc) {return}
+	testing.expect_value(t, e.kind, kind, loc = loc)
+	testing.expect_value(t, e.node_id, node_id, loc = loc)
+	return e.message, true
+}
+
+track_begin :: proc(tr: ^mem.Tracking_Allocator) -> mem.Allocator {
+	mem.tracking_allocator_init(tr, context.allocator)
+	return mem.tracking_allocator(tr)
+}
+
+track_end :: proc(t: ^testing.T, tr: ^mem.Tracking_Allocator) {
+	for _, entry in tr.allocation_map {
+		testing.expectf(t, false, "leak: %v bytes at %v", entry.size, entry.location)
+	}
+	for b in tr.bad_free_array {
+		testing.expectf(t, false, "bad free: %p at %v", b.memory, b.location)
+	}
+	mem.tracking_allocator_destroy(tr)
+}
+
+load_fixture :: proc(t: ^testing.T, h: ^Harness, loc := #caller_location) -> bool {
+	control_handle_command(&h.c, 1, Cmd_Load_Synthdef{path = fixture_path("fixture")})
+	return expect_ok(t, h, 1, loc)
+}
+
+new_node :: proc(h: ^Harness, rid: u64, id: u64, def: string, time: i64 = -1) {
+	control_handle_command(&h.c, rid, Cmd_New_Node{node_id = id, def_name = def, time = time})
+}
+
+// ---------------------------------------------------------------- brief tests
+
+@(test)
+test_new_node_unknown_def :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	new_node(&h, 2, 5, "nope")
+	msg, ok := expect_error(t, &h, 2, .unknown_synthdef, 5)
+	if ok {testing.expectf(t, strings.contains(msg, "nope"), "message %q does not name the def", msg)}
+	testing.expect_value(t, len(h.c.nodes), 0)
+}
+
+@(test)
+test_set_unknown_node :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	control_handle_command(&h.c, 3, Cmd_Set_Param{node_id = 99, time = -1, index = 0, value = 1})
+	expect_error(t, &h, 3, .unknown_node, 99)
+	control_handle_command(&h.c, 4, Cmd_Free_Node{node_id = 99, time = -1})
+	expect_error(t, &h, 4, .unknown_node, 99)
+}
+
+@(test)
+test_bad_param_index :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	new_node(&h, 2, 1, "fixture_level")
+	expect_ok(t, &h, 2)
+	control_handle_command(&h.c, 3, Cmd_Set_Param{node_id = 1, time = -1, index = 7, value = 1})
+	expect_error(t, &h, 3, .bad_param, 1)
+
+	// NEW_NODE with an out-of-range parameter index is refused before anything is allocated.
+	raw: [NEW_NODE_PARAM_SIZE]u8
+	put_new_node_param(raw[:], 0, 7, 0.1)
+	control_handle_command(&h.c, 4, Cmd_New_Node{node_id = 2, def_name = "fixture_level", time = -1, count = 1, params_raw = raw[:]})
+	expect_error(t, &h, 4, .bad_param, 2)
+	testing.expect_value(t, len(h.c.nodes), 1)
+}
+
+@(test)
+test_garbage_overflow :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2}, from_rt_ring_bytes = 2 * FROM_RT_RECORD_BYTES})
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	for i in 1 ..= 10 {new_node(&h, u64(i + 1), u64(i), "fixture_ramp")}
+	testing.expect_value(t, len(h.c.nodes), 10)
+	rt_tick(&h.c) // all start
+	for i in 1 ..= 10 {control_handle_command(&h.c, u64(100 + i), Cmd_Free_Node{node_id = u64(i), time = -1})}
+	rt_tick(&h.c) // all 10 done in this block: 2 fit in the ring, 8 go onto the overflow list
+	testing.expect_value(t, h.c.engine.num_nodes, 0)
+	testing.expect_value(t, h.c.overflow_used, 1)
+	testing.expect(t, h.c.overflow_head != nil)
+	rt_tick(&h.c) // still no poll: the list stays, same episode
+	testing.expect_value(t, h.c.overflow_used, 1)
+	testing.expect_value(t, len(h.c.nodes), 10)
+
+	for _ in 0 ..< 20 {
+		control_poll(&h.c)
+		if len(h.c.nodes) == 0 {break}
+		rt_tick(&h.c)
+	}
+	testing.expect_value(t, len(h.c.nodes), 0)
+	testing.expect_value(t, h.c.nodes_reclaimed, 10) // each exactly once; a double free shows as a bad free
+	testing.expect(t, h.c.overflow_head == nil && h.c.overflow_tail == nil)
+	testing.expect_value(t, h.c.overflow_used, 1)
+}
+
+@(test)
+test_latency_conversion :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2, output_latency = 256}})
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	new_node(&h, 2, 1, "fixture_ramp", time = 1000)
+	expect_ok(t, &h, 2)
+	n := h.c.nodes[1]
+	testing.expect_value(t, n.start_time, 744)
+	out: [dynamic]f64
+	defer delete(out)
+	for _ in 0 ..< 13 { // render 0..831
+		rt_tick(&h.c)
+		append(&out, ..h.c.engine.outputs[0])
+	}
+	for i in 0 ..< len(out) {
+		want := i < 744 ? 0 : f64(i)
+		if !testing.expectf(t, out[i] == want, "render sample %d: got %v, want %v", i, out[i], want) {break}
+	}
+
+	// Speaker time -1 is ASAP, not render time -257.
+	new_node(&h, 3, 2, "fixture_ramp", time = -1)
+	testing.expect_value(t, h.c.nodes[2].start_time, RT_ASAP)
+}
+
+// ---------------------------------------------------------------- further tests
+
+@(test)
+test_new_node_roundtrip :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	new_node(&h, 2, 1, "fixture_level")
+	expect_ok(t, &h, 2)
+	rt_tick(&h.c)
+	for v, i in h.c.engine.outputs[0] {
+		if !testing.expectf(t, v == 0.5, "sample %d: got %v, want 0.5", i, v) {break}
+	}
+
+	control_handle_command(&h.c, 3, Cmd_Set_Param{node_id = 1, time = -1, index = 0, value = 0.25})
+	expect_ok(t, &h, 3)
+	rt_tick(&h.c)
+	testing.expect_value(t, h.c.engine.outputs[0][0], 0.25)
+	control_poll(&h.c)
+	testing.expect_value(t, len(h.replies), 3) // no LATE for ASAP messages
+}
+
+@(test)
+test_free_node_reclaims :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	cycle :: proc(t: ^testing.T, h: ^Harness, id: u64) {
+		new_node(h, 10 + id, id, "fixture_level")
+		expect_ok(t, h, 10 + id)
+		testing.expect(t, id in h.c.nodes)
+		rt_tick(&h.c)
+		control_handle_command(&h.c, 20 + id, Cmd_Free_Node{node_id = id, time = -1})
+		expect_ok(t, h, 20 + id)
+		rt_tick(&h.c) // node done -> garbage report in the ring
+		testing.expect(t, id in h.c.nodes) // not reclaimed until the control side polls
+		control_poll(&h.c)
+		testing.expect(t, id not_in h.c.nodes)
+	}
+
+	cycle(t, &h, 1) // warm-up: the node table's map storage is allocated here
+	live := len(tr.allocation_map)
+	cycle(t, &h, 2)
+	testing.expect_value(t, len(tr.allocation_map), live) // the node's memory was freed by control_poll
+	testing.expect_value(t, h.c.nodes_reclaimed, 2)
+	control_handle_command(&h.c, 30, Cmd_Set_Param{node_id = 2, time = -1, index = 0, value = 1})
+	expect_error(t, &h, 30, .unknown_node, 2)
+}
+
+@(test)
+test_late_new_node_reply :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	for _ in 0 ..< 10 {rt_tick(&h.c)} // render time 640
+	new_node(&h, 2, 4, "fixture_ramp", time = 100)
+	expect_ok(t, &h, 2)
+	rt_tick(&h.c)
+	control_poll(&h.c)
+	r, ok := last_reply(t, &h, 0)
+	if !ok {return}
+	l, is_late := r.(Reply_Late)
+	if testing.expectf(t, is_late, "want LATE, got %v", r) {
+		testing.expect_value(t, l.node_id, 4)
+		testing.expect_value(t, l.late_by, 540)
+	}
+}
+
+@(test)
+test_to_rt_carry :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2, max_pending = 4}})
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	// Start + 10 sets; the pending heap holds 4 per block, the rest wait in the ring and the carry.
+	new_node(&h, 2, 1, "fixture_level")
+	for i in 1 ..= 10 {
+		control_handle_command(&h.c, u64(10 + i), Cmd_Set_Param{node_id = 1, time = -1, index = 0, value = f64(i) / 10})
+		expect_ok(t, &h, u64(10 + i))
+	}
+	want := [3]f64{0.3, 0.7, 1.0} // last value applied in each block
+	for w, b in want {
+		rt_tick(&h.c)
+		testing.expectf(t, h.c.engine.outputs[0][BS - 1] == w, "block %d: got %v, want %v", b, h.c.engine.outputs[0][BS - 1], w)
+	}
+	testing.expect(t, !h.c.rt_has_carry)
+	testing.expect_value(t, h.c.engine.posts_dropped, 0)
+	testing.expect_value(t, h.c.engine.queue_len, 0)
+}
+
+@(test)
+test_control_errors :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	path := fixture_path("does_not_exist")
+	control_handle_command(&h.c, 1, Cmd_Load_Synthdef{path = path})
+	if msg, ok := expect_error(t, &h, 1, .load_failed, 0); ok {
+		testing.expectf(t, strings.contains(msg, path), "message %q does not name the file", msg)
+	}
+	if !load_fixture(t, &h) {return}
+
+	new_node(&h, 2, 1, "fixture_ramp")
+	expect_ok(t, &h, 2)
+	new_node(&h, 3, 1, "fixture_level")
+	if msg, ok := expect_error(t, &h, 3, .bad_message, 1); ok {
+		testing.expectf(t, strings.contains(msg, "1"), "message %q does not name the id", msg)
+	}
+
+	control_handle_command(&h.c, 4, Cmd_Hello{protocol_version = 1})
+	expect_error(t, &h, 4, .bad_message, 0)
+	control_handle_command(&h.c, 5, Cmd_Render{until = 100, path = "x.wav"})
+	expect_error(t, &h, 5, .not_offline, 0)
+
+	testing.expect(t, !h.c.quit)
+	control_handle_command(&h.c, 6, Cmd_Quit{})
+	expect_ok(t, &h, 6)
+	testing.expect(t, h.c.quit)
+}
+
+@(test)
+test_reload_replaces_names :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	new_node(&h, 2, 1, "fixture_level")
+	old := h.c.nodes[1].def
+	if !load_fixture(t, &h) {return}
+	testing.expect(t, h.c.defs["fixture_level"] != old)
+	new_node(&h, 3, 2, "fixture_level")
+	testing.expect(t, h.c.nodes[2].def == h.c.defs["fixture_level"])
+	rt_tick(&h.c) // the old def stays alive for node 1
+	testing.expect_value(t, h.c.engine.outputs[0][0], 1.0) // 0.5 + 0.5
+}

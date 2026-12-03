@@ -1,0 +1,419 @@
+package core
+
+import "core:fmt"
+import "core:mem"
+import "core:sync"
+import "engine:abi"
+
+// Control/RT split. The control side (commands, allocation, dlopen, replies)
+// sits in front of the engine core; the RT side (rt_tick) only drains a ring,
+// renders a block and pushes reports back. Only ring traffic crosses between
+// the two sides, so Task 9 can run them on separate threads.
+//
+// Control side (may allocate; one thread): control_init, control_destroy,
+// control_handle_command, control_poll.
+// RT side (contextless; never allocates, locks, waits, makes system calls or
+// touches the loader): rt_tick.
+//
+// Ownership
+// - Control owns `engine` but touches only its immutable cfg (and output
+//   latency) after init; everything else in it is RT-owned. The exceptions are
+//   control_init and control_destroy, which run while no RT thread is active.
+// - The node table (`nodes`) is the authority: a node enters it when NEW_NODE
+//   creates it and leaves it only in control_poll, when the RT side has
+//   returned it as garbage. Every node that is anywhere (ring, carry, pending
+//   heap, node list, garbage overflow list, report ring) is in the table, so
+//   control_destroy frees exactly the table.
+// - Field groups below marked "RT side" are written only by rt_tick. Counters
+//   the control side may read (overflow_used, late_reports_dropped) are
+//   updated atomically.
+//
+// Control -> RT ring: fixed-size records, each the raw bytes of one Rt_Msg
+// (in-process, so the ^Node in Rt_Start is fine). If the ring is full when a
+// command posts, the message goes to a control-side backlog (`to_rt_backlog`,
+// allocated) which control_poll and later commands flush first; nothing is
+// dropped and the control side never waits. rt_tick drains the ring into
+// rt_post; when the pending heap is full (or rt_post refuses) it keeps that one
+// message in `rt_carry` and stops draining until the next tick, so nothing is
+// lost and order is kept.
+//
+// RT -> control ring: fixed-size Rt_Report records (FROM_RT_RECORD_BYTES each
+// including the ring's length prefix): garbage (a ^Node) or late reports
+// (node_id, late_by). Each tick, in order:
+//   1. the garbage overflow list is drained into the ring (head first);
+//   2. new garbage from garbage_out is written to the ring, or, if the list is
+//      non-empty or the ring is full, appended at the list's tail through
+//      Node.garbage_next (intrusive: no memory). garbage_out is emptied every
+//      tick, so it can never fill (capacity max_nodes) and Done nodes are
+//      never left linked for a retry;
+//   3. late reports from late_out are written; if the ring is full they are
+//      dropped and counted in late_reports_dropped (notifications, not memory).
+// overflow_used counts overflow episodes: +1 each time the list goes from
+// empty to non-empty. It is the spec's overflow warning for now: protocol v1
+// has no notification message to carry it (see the Task 7 report).
+//
+// Times: protocol times are speaker time. -1 maps to RT_ASAP; any other time t
+// becomes render time t - output_latency.
+//
+// Replies: every command gets exactly one reply through `reply`, synchronously
+// from control_handle_command. Reply_Error.message is allocated by the control
+// side and freed right after the sink returns: a sink that keeps it must copy
+// it. LATE replies (request_id 0) are sent from control_poll.
+
+DEFAULT_TO_RT_RING_BYTES :: 1 << 16
+DEFAULT_FROM_RT_RING_BYTES :: 1 << 16
+
+Rt_Report_Kind :: enum u64 {
+	Garbage = 1,
+	Late    = 2,
+}
+
+Rt_Report :: struct {
+	kind:     Rt_Report_Kind,
+	using _: struct #raw_union {
+		node: ^Node, // Garbage
+		late: Late, // Late
+	},
+}
+#assert(size_of(Rt_Report) == 24)
+
+// Bytes one report occupies in the RT -> control ring (4-byte length + payload, 8-aligned).
+FROM_RT_RECORD_BYTES :: (size_of(Rt_Report) + 4 + 7) &~ 7
+#assert(FROM_RT_RECORD_BYTES == 32)
+TO_RT_RECORD_BYTES :: (size_of(Rt_Msg) + 4 + 7) &~ 7
+
+// Ring sizes are bytes, powers of two (0 = default). Each ring must hold at least two records.
+Control_Config :: struct {
+	engine:             Engine_Config,
+	to_rt_ring_bytes:   u64,
+	from_rt_ring_bytes: u64,
+	offline:            bool, // the active driver renders offline (RENDER allowed; Task 8)
+}
+
+// Called synchronously for every reply. Reply_Error.message is only valid during the call.
+Reply_Sink :: #type proc(c: ^Control, request_id: u64, reply: Reply)
+
+Control :: struct {
+	engine:               Engine,
+	load_env:             abi.Load_Env,
+	offline:              bool,
+	quit:                 bool,
+
+	// Control side
+	defs:                 map[string]^Loaded_Def, // name -> latest def with that name (keys point into library rodata)
+	all_defs:             [dynamic]^Loaded_Def, // every def ever loaded, replaced ones included (no unloading in plan 1)
+	libs:                 [dynamic]rawptr, // ^Loaded_Lib bookkeeping, one per successful load
+	nodes:                map[u64]^Node,
+	to_rt_backlog:        [dynamic]Rt_Msg,
+	nodes_reclaimed:      int,
+	reply:                Reply_Sink,
+	user:                 rawptr,
+
+	// Rings (one allocation each, 64-aligned)
+	to_rt:                ^Ring,
+	from_rt:              ^Ring,
+
+	// RT side
+	rt_carry:             Rt_Msg,
+	rt_has_carry:         bool,
+	overflow_head:        ^Node,
+	overflow_tail:        ^Node,
+	overflow_used:        int, // atomic
+	late_reports_dropped: int, // atomic
+}
+
+@(private = "file")
+alloc_ring :: proc(bytes: u64, record: u64) -> ^Ring {
+	assert(bytes >= 2 * record, "ring must hold at least two records")
+	p, _ := mem.alloc(ring_bytes_needed(bytes), 64)
+	r := (^Ring)(p)
+	ring_init(r, bytes)
+	return r
+}
+
+control_init :: proc(c: ^Control, cfg: Control_Config, reply: Reply_Sink, user: rawptr = nil) {
+	c^ = {}
+	engine_init(&c.engine, cfg.engine)
+	ec := c.engine.cfg
+	c.load_env = {
+		struct_size = size_of(abi.Load_Env),
+		sample_rate = ec.sample_rate,
+		block_size  = ec.block_size,
+	}
+	c.offline = cfg.offline
+	c.reply = reply
+	c.user = user
+	to_bytes := cfg.to_rt_ring_bytes if cfg.to_rt_ring_bytes != 0 else DEFAULT_TO_RT_RING_BYTES
+	from_bytes := cfg.from_rt_ring_bytes if cfg.from_rt_ring_bytes != 0 else DEFAULT_FROM_RT_RING_BYTES
+	c.to_rt = alloc_ring(to_bytes, TO_RT_RECORD_BYTES)
+	c.from_rt = alloc_ring(from_bytes, FROM_RT_RECORD_BYTES)
+}
+
+// Run only when no RT thread is active. Frees every node in the table (wherever
+// it is), every def and the libraries' bookkeeping (libraries are never closed).
+control_destroy :: proc(c: ^Control) {
+	// Every node the engine still links is also in the table; free each once, here.
+	c.engine.num_nodes = 0
+	c.engine.garbage_count = 0
+	engine_destroy(&c.engine)
+	for _, n in c.nodes {engine_free_node(n)}
+	delete(c.nodes)
+	for d in c.all_defs {
+		free(d.shared)
+		free(d)
+	}
+	delete(c.all_defs)
+	for l in c.libs {free(l)}
+	delete(c.libs)
+	delete(c.defs)
+	delete(c.to_rt_backlog)
+	free(c.to_rt)
+	free(c.from_rt)
+	c^ = {}
+}
+
+// ---------------------------------------------------------------- control side
+
+@(private = "file")
+reply_ok :: proc(c: ^Control, rid: u64) {
+	c.reply(c, rid, Reply_Ok{})
+}
+
+// `message` is allocated by the caller (fmt.aprintf) and freed here after the sink returns.
+@(private = "file")
+reply_error :: proc(c: ^Control, rid: u64, kind: Error_Kind, node_id: u64, message: string) {
+	c.reply(c, rid, Reply_Error{kind = kind, node_id = node_id, message = message})
+	delete(message)
+}
+
+// -1 (ASAP) -> RT_ASAP; otherwise speaker time -> render time.
+speaker_to_render :: proc "contextless" (c: ^Control, time: i64) -> i64 {
+	if time == -1 {return RT_ASAP}
+	return time - c.engine.cfg.output_latency
+}
+
+@(private = "file")
+write_rt_msg :: proc(c: ^Control, m: Rt_Msg) -> bool {
+	m := m
+	return ring_write(c.to_rt, mem.ptr_to_bytes(&m))
+}
+
+// Flushes the backlog in order, as far as the ring allows.
+@(private = "file")
+flush_backlog :: proc(c: ^Control) {
+	sent := 0
+	for m in c.to_rt_backlog {
+		if !write_rt_msg(c, m) {break}
+		sent += 1
+	}
+	if sent > 0 {remove_range(&c.to_rt_backlog, 0, sent)}
+}
+
+// Never drops and never waits: a full ring queues the message on the control side.
+@(private = "file")
+post_to_rt :: proc(c: ^Control, m: Rt_Msg) {
+	flush_backlog(c)
+	if len(c.to_rt_backlog) > 0 || !write_rt_msg(c, m) {
+		append(&c.to_rt_backlog, m)
+	}
+}
+
+control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
+	rid := request_id
+	switch v in cmd {
+	case Cmd_Load_Synthdef:
+		first := len(c.all_defs)
+		err, msg := load_library(v.path, &c.load_env, &c.all_defs)
+		if err != .None {
+			reply_error(c, rid, .load_failed, 0, msg)
+			return
+		}
+		delete(msg)
+		if len(c.all_defs) > first {append(&c.libs, c.all_defs[first].lib)}
+		// Later loads replace the name mapping; older defs stay alive for their nodes.
+		for d in c.all_defs[first:] {c.defs[string(d.desc.name)] = d}
+		reply_ok(c, rid)
+
+	case Cmd_New_Node:
+		if v.node_id in c.nodes {
+			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf("node %d already exists", v.node_id))
+			return
+		}
+		def, found := c.defs[v.def_name]
+		if !found {
+			reply_error(c, rid, .unknown_synthdef, v.node_id, fmt.aprintf("unknown synthdef '%s'", v.def_name))
+			return
+		}
+		d := def.desc
+		for i in 0 ..< int(v.count) {
+			index, _ := new_node_param(v, i)
+			if int(index) >= d.num_params {
+				reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf(
+					"synthdef '%s' has %d parameters; index %d is out of range", v.def_name, d.num_params, index,
+				))
+				return
+			}
+		}
+		// Bounding the table by max_nodes keeps the RT node list from ever refusing a Start
+		// (the table holds every node the RT side still links).
+		if len(c.nodes) >= c.engine.cfg.max_nodes {
+			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf("node limit reached (max_nodes %d)", c.engine.cfg.max_nodes))
+			return
+		}
+		params := make([]Param_Value, int(v.count))
+		defer delete(params)
+		for i in 0 ..< int(v.count) {
+			index, value := new_node_param(v, i)
+			params[i] = {index, value}
+		}
+		n := engine_make_node(&c.engine, def, v.node_id, params, speaker_to_render(c, v.time), v.frac)
+		c.nodes[v.node_id] = n
+		post_to_rt(c, Rt_Start{node = n})
+		reply_ok(c, rid)
+
+	case Cmd_Set_Param:
+		n, found := c.nodes[v.node_id]
+		if !found {
+			reply_error(c, rid, .unknown_node, v.node_id, fmt.aprintf("unknown node %d", v.node_id))
+			return
+		}
+		if np := n.def.desc.num_params; int(v.index) >= np {
+			reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf(
+				"node %d (synthdef '%s') has %d parameters; index %d is out of range",
+				v.node_id, n.def.desc.name, np, v.index,
+			))
+			return
+		}
+		post_to_rt(c, Rt_Set{node_id = v.node_id, time = speaker_to_render(c, v.time), frac = v.frac, index = v.index, value = v.value})
+		reply_ok(c, rid)
+
+	case Cmd_Free_Node:
+		if v.node_id not_in c.nodes {
+			reply_error(c, rid, .unknown_node, v.node_id, fmt.aprintf("unknown node %d", v.node_id))
+			return
+		}
+		post_to_rt(c, Rt_Free{node_id = v.node_id, time = speaker_to_render(c, v.time), frac = v.frac})
+		reply_ok(c, rid)
+
+	case Cmd_Render:
+		if !c.offline {
+			reply_error(c, rid, .not_offline, 0, fmt.aprintf("RENDER needs the offline (null) driver"))
+			return
+		}
+		// TODO(Task 8): offline render loop (core proc driving rt_tick; Ruling 2).
+		reply_error(c, rid, .bad_message, 0, fmt.aprintf("RENDER is not implemented yet"))
+
+	case Cmd_Quit:
+		c.quit = true
+		reply_ok(c, rid)
+
+	case Cmd_Hello:
+		// HELLO is answered by the engine executable (Task 9), not here.
+		reply_error(c, rid, .bad_message, 0, fmt.aprintf("HELLO is not handled by the control core"))
+
+	case:
+		reply_error(c, rid, .bad_message, 0, fmt.aprintf("unsupported command"))
+	}
+}
+
+// Control side, called whenever convenient (Task 9: on wake-up and on a timeout).
+// Flushes the control -> RT backlog, then drains the RT -> control ring: garbage
+// nodes are removed from the table and their memory freed (nothing in the
+// synthdef is called); late reports become LATE replies (request_id 0).
+control_poll :: proc(c: ^Control) {
+	flush_backlog(c)
+	r: Rt_Report
+	for {
+		n, ok := ring_read(c.from_rt, mem.ptr_to_bytes(&r))
+		if !ok {break}
+		assert(n == size_of(Rt_Report))
+		switch r.kind {
+		case .Garbage:
+			node := r.node
+			if cur, found := c.nodes[node.id]; found && cur == node {
+				delete_key(&c.nodes, node.id)
+			}
+			engine_free_node(node)
+			c.nodes_reclaimed += 1
+		case .Late:
+			c.reply(c, 0, Reply_Late{node_id = r.late.node_id, late_by = r.late.late_by})
+		}
+	}
+}
+
+// ---------------------------------------------------------------- RT side
+
+@(private = "file")
+write_report :: #force_inline proc "contextless" (c: ^Control, r: Rt_Report) -> bool {
+	r := r
+	return ring_write(c.from_rt, mem.ptr_to_bytes(&r))
+}
+
+@(private = "file")
+overflow_append :: proc "contextless" (c: ^Control, n: ^Node) {
+	n.garbage_next = nil
+	if c.overflow_tail == nil {
+		c.overflow_head = n
+		sync.atomic_add_explicit(&c.overflow_used, 1, .Relaxed)
+	} else {
+		c.overflow_tail.garbage_next = n
+	}
+	c.overflow_tail = n
+}
+
+// Moves one Rt_Msg into the pending heap. False means "keep it and stop draining".
+@(private = "file")
+rt_try_post :: #force_inline proc "contextless" (e: ^Engine, m: Rt_Msg) -> bool {
+	if e.queue_len == len(e.queue) {return false} // heap full: don't count it as a dropped post
+	return rt_post(e, m)
+}
+
+// The RT thread's per-block entry. Renders one block into c.engine.outputs.
+rt_tick :: proc "contextless" (c: ^Control) {
+	e := &c.engine
+
+	// 1. Control -> RT: carry first, then the ring, until the heap refuses.
+	draining := true
+	if c.rt_has_carry {
+		if rt_try_post(e, c.rt_carry) {
+			c.rt_has_carry = false
+		} else {
+			draining = false
+		}
+	}
+	for draining {
+		m: Rt_Msg
+		n, ok := ring_read(c.to_rt, mem.ptr_to_bytes(&m))
+		if !ok {break}
+		if n != size_of(Rt_Msg) {continue} // cannot happen: only control_* writes this ring
+		if !rt_try_post(e, m) {
+			c.rt_carry = m
+			c.rt_has_carry = true
+			break
+		}
+	}
+
+	// 2.
+	rt_process_block(e)
+
+	// 3. RT -> control: overflow list first, then new garbage, then late reports.
+	for c.overflow_head != nil {
+		n := c.overflow_head
+		if !write_report(c, {kind = .Garbage, node = n}) {break}
+		c.overflow_head = n.garbage_next
+		n.garbage_next = nil
+		if c.overflow_head == nil {c.overflow_tail = nil}
+	}
+	for n in e.garbage_out[:e.garbage_count] {
+		if c.overflow_head != nil || !write_report(c, {kind = .Garbage, node = n}) {
+			overflow_append(c, n)
+		}
+	}
+	e.garbage_count = 0
+	for l in e.late_out[:e.late_count] {
+		if !write_report(c, {kind = .Late, late = l}) {
+			sync.atomic_add_explicit(&c.late_reports_dropped, 1, .Relaxed)
+		}
+	}
+	e.late_count = 0
+}
