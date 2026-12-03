@@ -113,6 +113,35 @@
         (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path))
                            :timeout 10))))))
 
+(define-test concurrent-builds-of-one-synthdef
+  ;; Six threads of one process build the same fresh synthdef at once: their
+  ;; scratch files must not collide, and both get the one complete library.
+  (define-test-tone)
+  (with-scratch-synthdef-cache (cache)
+    (let* ((go (bt2:make-semaphore :name "test start"))
+           (threads
+             (loop repeat 6
+                   collect (bt2:make-thread
+                            (lambda ()
+                              (let ((ac:*synthdef-cache-directory* cache))
+                                (bt2:wait-on-semaphore go)
+                                (handler-case (ac:build-synthdef 'test-tone :block-size 64)
+                                  (error (e) e))))
+                            :name "test build")))
+           (results (progn (bt2:signal-semaphore go :count 6)
+                           (mapcar #'bt2:join-thread threads))))
+      (true (every #'pathnamep results) "a build failed: ~{~A~^; ~}"
+            (remove-if #'pathnamep results))
+      (when (every #'pathnamep results)
+        (true (every (lambda (p) (equal p (first results))) results))
+        (true (probe-file (first results)))
+        (with-null-server (s)
+          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring (first results)))
+                             :timeout 10))))
+      ;; No scratch file is left behind.
+      (is equal '() (remove-if (lambda (p) (member (pathname-name p) '("synth") :test #'string=))
+                               (directory (merge-pathnames "*/*.*" cache)))))))
+
 (define-test build-error-carries-odin-output
   (define-test-tone)
   (with-scratch-synthdef-cache (cache)

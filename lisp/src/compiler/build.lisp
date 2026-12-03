@@ -191,9 +191,17 @@ ABI version, the Odin version, the flags file, the block size and the target."
   (let ((nice (find-if #'probe-file '("/usr/bin/nice" "/bin/nice"))))
     (and nice (list nice "-n" "10"))))
 
+(defvar *scratch-counter* (list 0)
+  "Its CAR numbers scratch files, so two threads of one process never share one.")
+
+(defun scratch-suffix ()
+  "<pid>-<n>, fresh on every call: unique among this process's threads, and
+the pid keeps it apart from other processes sharing the cache."
+  (format nil "~D-~D" (%getpid) (sb-ext:atomic-incf (car *scratch-counter*))))
+
 (defun write-file-atomically (path string)
   "Writes STRING to PATH through a temporary file renamed into place."
-  (let ((tmp (make-pathname :type (format nil "~A.tmp-~D" (pathname-type path) (%getpid))
+  (let ((tmp (make-pathname :type (format nil "~A.tmp-~A" (pathname-type path) (scratch-suffix))
                             :defaults path)))
     (with-open-file (s tmp :direction :output :if-exists :supersede :external-format :utf-8)
       (write-string string s))
@@ -217,7 +225,7 @@ Odin's output. The library appears under its final name only once complete."
       (return-from build-synthdef library))
     (ensure-directories-exist dir)
     (let ((source (merge-pathnames "synth.odin" dir))
-          (scratch (merge-pathnames (format nil "build-~D.~A" (%getpid) ext) dir)))
+          (scratch (merge-pathnames (format nil "build-~A.~A" (scratch-suffix) ext) dir)))
       (write-file-atomically
        source
        (with-output-to-string (s)
