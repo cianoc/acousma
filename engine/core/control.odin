@@ -1,5 +1,6 @@
 package core
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:sync"
@@ -103,6 +104,10 @@ Control :: struct {
 	defs:                 map[string]^Loaded_Def, // name -> latest def with that name (keys point into library rodata)
 	all_defs:             [dynamic]^Loaded_Def, // every def ever loaded, replaced ones included (no unloading in plan 1)
 	libs:                 [dynamic]rawptr, // ^Loaded_Lib bookkeeping, one per successful load
+	// Node ids are client-allocated. Once a node is reclaimed its id may be used
+	// again, and Set/Free messages still queued for the old node (pending heap,
+	// ring, carry) would then apply to the new one. The Lisp client allocates ids
+	// from a counter and never reuses them, so this is accepted for plan 1.
 	nodes:                map[u64]^Node,
 	to_rt_backlog:        [dynamic]Rt_Msg,
 	nodes_reclaimed:      int,
@@ -120,6 +125,10 @@ Control :: struct {
 	overflow_tail:        ^Node,
 	overflow_used:        int, // atomic
 	late_reports_dropped: int, // atomic
+	bad_rt_records:       int, // atomic; control -> RT records of the wrong size (cannot happen)
+
+	// Test/introspection hook: called by control_poll with each reclaimed node's id, before it is freed.
+	on_reclaim:           proc(c: ^Control, node_id: u64),
 }
 
 @(private = "file")
@@ -333,6 +342,7 @@ control_poll :: proc(c: ^Control) {
 			if cur, found := c.nodes[node.id]; found && cur == node {
 				delete_key(&c.nodes, node.id)
 			}
+			if c.on_reclaim != nil {c.on_reclaim(c, node.id)}
 			engine_free_node(node)
 			c.nodes_reclaimed += 1
 		case .Late:
@@ -384,8 +394,15 @@ rt_tick :: proc "contextless" (c: ^Control) {
 	for draining {
 		m: Rt_Msg
 		n, ok := ring_read(c.to_rt, mem.ptr_to_bytes(&m))
-		if !ok {break}
-		if n != size_of(Rt_Msg) {continue} // cannot happen: only control_* writes this ring
+		if !ok && n == 0 {break}
+		if n != size_of(Rt_Msg) {
+			// Cannot happen: only control_* writes this ring, always size_of(Rt_Msg).
+			// A shorter record is skipped; a longer one cannot be read and stays (draining stops).
+			sync.atomic_add_explicit(&c.bad_rt_records, 1, .Relaxed)
+			when ODIN_DEBUG {intrinsics.debug_trap()}
+			if !ok {break}
+			continue
+		}
 		if !rt_try_post(e, m) {
 			c.rt_carry = m
 			c.rt_has_carry = true
@@ -397,14 +414,24 @@ rt_tick :: proc "contextless" (c: ^Control) {
 	rt_process_block(e)
 
 	// 3. RT -> control: overflow list first, then new garbage, then late reports.
+	// Rule: no node field may be touched after its garbage report is written.
+	// Once the report is published (release), the control thread may free the
+	// node at any moment, so everything a node needs is read or written first,
+	// and a failed write (nothing published) is the only path that touches it again.
 	for c.overflow_head != nil {
 		n := c.overflow_head
-		if !write_report(c, {kind = .Garbage, node = n}) {break}
-		c.overflow_head = n.garbage_next
+		next := n.garbage_next
 		n.garbage_next = nil
-		if c.overflow_head == nil {c.overflow_tail = nil}
+		if !write_report(c, {kind = .Garbage, node = n}) {
+			n.garbage_next = next // not published: still ours
+			break
+		}
+		// n is the control side's now: do not touch it.
+		c.overflow_head = next
+		if next == nil {c.overflow_tail = nil}
 	}
 	for n in e.garbage_out[:e.garbage_count] {
+		// garbage_next is nil here (never on a list); a failed write publishes nothing.
 		if c.overflow_head != nil || !write_report(c, {kind = .Garbage, node = n}) {
 			overflow_append(c, n)
 		}

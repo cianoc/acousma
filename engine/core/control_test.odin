@@ -14,8 +14,13 @@ Captured :: struct {
 }
 
 Harness :: struct {
-	c:       Control,
-	replies: [dynamic]Captured,
+	c:         Control,
+	replies:   [dynamic]Captured,
+	reclaimed: [dynamic]u64, // node ids in reclaim order
+}
+
+record_reclaim :: proc(c: ^Control, node_id: u64) {
+	append(&(^Harness)(c.user).reclaimed, node_id)
 }
 
 // Copies every reply (error messages are freed by the control side after the sink returns).
@@ -35,12 +40,14 @@ harness_init :: proc(h: ^Harness, cfg: Control_Config = {}) {
 		cfg.engine = {sample_rate = 48000, block_size = BS, num_outputs = 2}
 	}
 	control_init(&h.c, cfg, capture_sink, h)
+	h.c.on_reclaim = record_reclaim
 }
 
 harness_destroy :: proc(h: ^Harness) {
 	control_destroy(&h.c)
 	clear_replies(h)
 	delete(h.replies)
+	delete(h.reclaimed)
 }
 
 clear_replies :: proc(h: ^Harness) {
@@ -163,27 +170,47 @@ test_garbage_overflow :: proc(t: ^testing.T) {
 	defer harness_destroy(&h)
 	if !load_fixture(t, &h) {return}
 
-	for i in 1 ..= 10 {new_node(&h, u64(i + 1), u64(i), "fixture_ramp")}
-	testing.expect_value(t, len(h.c.nodes), 10)
-	rt_tick(&h.c) // all start
-	for i in 1 ..= 10 {control_handle_command(&h.c, u64(100 + i), Cmd_Free_Node{node_id = u64(i), time = -1})}
-	rt_tick(&h.c) // all 10 done in this block: 2 fit in the ring, 8 go onto the overflow list
+	// Burst 1: nodes 1..10.
+	burst(t, &h, 1)
+	testing.expect_value(t, h.c.overflow_used, 1)
+	// Burst 2, separate: a new overflow episode.
+	burst(t, &h, 11)
+	testing.expect_value(t, h.c.overflow_used, 2)
+	testing.expect_value(t, h.c.nodes_reclaimed, 20) // each exactly once; a double free shows as a bad free
 	testing.expect_value(t, h.c.engine.num_nodes, 0)
-	testing.expect_value(t, h.c.overflow_used, 1)
-	testing.expect(t, h.c.overflow_head != nil)
+}
+
+// Starts nodes first..first+9, frees all 10 in one block (ring holds 2, 8 overflow),
+// ticks once more without polling, then polls and ticks until all are reclaimed in FIFO order.
+@(private = "file")
+burst :: proc(t: ^testing.T, h: ^Harness, first: u64, loc := #caller_location) {
+	episodes := h.c.overflow_used
+	clear(&h.reclaimed)
+	for i in first ..< first + 10 {new_node(h, 1000 + i, i, "fixture_ramp")}
+	testing.expect_value(t, len(h.c.nodes), 10, loc = loc)
+	rt_tick(&h.c) // all start
+	for i in first ..< first + 10 {control_handle_command(&h.c, 2000 + i, Cmd_Free_Node{node_id = i, time = -1})}
+	rt_tick(&h.c) // all 10 done in this block: 2 fit in the ring, 8 go onto the overflow list
+	testing.expect_value(t, h.c.engine.num_nodes, 0, loc = loc)
+	testing.expect_value(t, h.c.overflow_used, episodes + 1, loc = loc)
+	testing.expect(t, h.c.overflow_head != nil, loc = loc)
 	rt_tick(&h.c) // still no poll: the list stays, same episode
-	testing.expect_value(t, h.c.overflow_used, 1)
-	testing.expect_value(t, len(h.c.nodes), 10)
+	testing.expect_value(t, h.c.overflow_used, episodes + 1, loc = loc)
+	testing.expect_value(t, len(h.c.nodes), 10, loc = loc)
 
 	for _ in 0 ..< 20 {
 		control_poll(&h.c)
 		if len(h.c.nodes) == 0 {break}
 		rt_tick(&h.c)
 	}
-	testing.expect_value(t, len(h.c.nodes), 0)
-	testing.expect_value(t, h.c.nodes_reclaimed, 10) // each exactly once; a double free shows as a bad free
-	testing.expect(t, h.c.overflow_head == nil && h.c.overflow_tail == nil)
-	testing.expect_value(t, h.c.overflow_used, 1)
+	testing.expect_value(t, len(h.c.nodes), 0, loc = loc)
+	testing.expect(t, h.c.overflow_head == nil && h.c.overflow_tail == nil, loc = loc)
+	testing.expect_value(t, h.c.overflow_used, episodes + 1, loc = loc)
+	if testing.expect_value(t, len(h.reclaimed), 10, loc = loc) {
+		for id, k in h.reclaimed {
+			if !testing.expectf(t, id == first + u64(k), "reclaim %d: got node %d, want %d", k, id, first + u64(k), loc = loc) {break}
+		}
+	}
 }
 
 @(test)
@@ -377,4 +404,22 @@ test_reload_replaces_names :: proc(t: ^testing.T) {
 	testing.expect(t, h.c.nodes[2].def == h.c.defs["fixture_level"])
 	rt_tick(&h.c) // the old def stays alive for node 1
 	testing.expect_value(t, h.c.engine.outputs[0][0], 1.0) // 0.5 + 0.5
+}
+
+@(test)
+test_bad_rt_record_counted :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	junk := [3]u8{1, 2, 3}
+	testing.expect(t, ring_write(h.c.to_rt, junk[:]))
+	new_node(&h, 2, 1, "fixture_level") // queued behind the bad record
+	rt_tick(&h.c)
+	testing.expect_value(t, h.c.bad_rt_records, 1)
+	testing.expect_value(t, h.c.engine.outputs[0][0], 0.5) // the next record still went through
 }
