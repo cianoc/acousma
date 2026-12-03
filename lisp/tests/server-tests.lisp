@@ -137,3 +137,79 @@
       (is = n (hash-table-count ids))
       ;; No reply arrived for an id without a pending future (a duplicate).
       (is = 0 (ac::server-unmatched-replies s)))))
+
+;;; Saved images (global constraint: the release form is one Lisp image per
+;;; platform). The client library must not be recorded in a saved core.
+
+(defun copy-client-library (name)
+  "A copy of the built client library at a scratch path under build/."
+  (let ((copy (merge-pathnames (format nil "build/test-lisp-~A-~D.~A" name (cffi:foreign-funcall "getpid" :int)
+                                       (ac:shared-library-extension))
+                               (ac:repository-root))))
+    (uiop:copy-file (merge-pathnames (format nil "build/libacousma_client.~A" (ac:shared-library-extension))
+                                     (ac:repository-root))
+                    copy)
+    copy))
+
+(defun shared-object-loaded-p (path)
+  (let ((name (uiop:native-namestring path)))
+    (find name sb-alien::*shared-objects* :key #'sb-alien::shared-object-namestring :test #'string=)))
+
+(define-test save-hook-clears-client-library
+  (let ((copy (copy-client-library "hook")))
+    (unwind-protect
+         (progn
+           (ac:load-client-library)
+           (true (shared-object-loaded-p (ac::client-library-path)))
+           (ac::client-library-save-hook)
+           (false ac::*client-library*)
+           (false ac::*ac-send*)
+           (false (shared-object-loaded-p (ac::client-library-path)))
+           ;; The next load honours the current *client-library-path*.
+           (let ((ac:*client-library-path* copy))
+             (ac:load-client-library)
+             (true (shared-object-loaded-p copy))
+             (true ac::*ac-send*)
+             (ac::client-library-save-hook)
+             (false (shared-object-loaded-p copy)))
+           ;; Saving with a connected engine is refused.
+           (let ((s (ac:boot :driver :null)))
+             (unwind-protect (fail (ac::client-library-save-hook))
+               (ac:quit s))))
+      (ac:load-client-library)
+      (uiop:delete-file-if-exists copy))))
+
+(defun run-sbcl (args)
+  "Runs a child SBCL; returns (values output exit-code)."
+  (multiple-value-bind (out err code)
+      (uiop:run-program (cons (uiop:native-namestring sb-ext:*runtime-pathname*) args)
+                        :output :string :error-output :string :ignore-error-status t)
+    (values (concatenate 'string out err) code)))
+
+(define-test saved-image-boots-again
+  ;; A child loads the client library from a scratch copy, boots and quits an
+  ;; engine, and saves a core. The copy is then deleted, and the saved core
+  ;; must start and boot again from the default library path.
+  (let* ((copy (copy-client-library "image"))
+         (core (merge-pathnames (format nil "build/test-lisp-image-~D.core" (cffi:foreign-funcall "getpid" :int))
+                                (ac:repository-root)))
+         (asd (merge-pathnames "lisp/acousma.asd" (ac:repository-root))))
+    (unwind-protect
+         (progn
+           (multiple-value-bind (out code)
+               (run-sbcl (list "--noinform" "--non-interactive"
+                               "--eval" (format nil "(asdf:load-asd ~S)" (uiop:native-namestring asd))
+                               "--eval" "(asdf:load-system :acousma)"
+                               "--eval" (format nil "(setf acousma:*client-library-path* ~S)" (uiop:native-namestring copy))
+                               "--eval" "(progn (acousma:boot :driver :null) (acousma:quit))"
+                               "--eval" "(setf acousma:*client-library-path* nil)"
+                               "--eval" (format nil "(sb-ext:save-lisp-and-die ~S)" (uiop:native-namestring core))))
+             (is = 0 code "saving failed:~%~A" out))
+           (uiop:delete-file-if-exists copy)
+           (multiple-value-bind (out code)
+               (run-sbcl (list "--core" (uiop:native-namestring core) "--noinform" "--non-interactive" "--no-userinit"
+                               "--eval" "(progn (acousma:boot :driver :null) (format t \"BOOTED ~A~%\" (acousma:server-sample-rate acousma:*server*)) (acousma:quit))"))
+             (is = 0 code "the saved core failed:~%~A" out)
+             (true (search "BOOTED 48000.0" out) "no BOOTED line:~%~A" out)))
+      (uiop:delete-file-if-exists copy)
+      (uiop:delete-file-if-exists core))))

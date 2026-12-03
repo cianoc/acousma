@@ -4,8 +4,9 @@
 ;;;;
 ;;;; Nothing here touches the file system or the dynamic loader at compile or
 ;;;; load time: path defaults are resolved when used, and the library is
-;;;; loaded by LOAD-CLIENT-LIBRARY, which BOOT calls. A saved Lisp image
-;;;; therefore works, and so does setting the variables after loading.
+;;;; loaded by LOAD-CLIENT-LIBRARY, which BOOT calls. It is loaded with
+;;;; :DONT-SAVE and unloaded by a save hook, so a saved Lisp image works,
+;;;; and so does setting the variables after loading.
 ;;;;
 ;;;; The foreign functions are called through pointers looked up by
 ;;;; LOAD-CLIENT-LIBRARY (not DEFCFUN, which would make SBCL warn about an
@@ -43,8 +44,9 @@
       (merge-pathnames (format nil "build/libacousma_client.~A" (shared-library-extension))
                        (repository-root))))
 
-;;; Function pointers, set by LOAD-CLIENT-LIBRARY.
-(defvar *client-library* nil)
+;;; State set by LOAD-CLIENT-LIBRARY and cleared by CLIENT-LIBRARY-SAVE-HOOK.
+(defvar *client-library* nil
+  "The native namestring of the loaded client library, or NIL.")
 (defvar *ac-attach* nil)
 (defvar *ac-detach* nil)
 (defvar *ac-send* nil)
@@ -52,28 +54,59 @@
 (defvar *ac-timing* nil)
 (defvar *ac-host-now-ns* nil)
 
+(defun clear-client-library ()
+  (setf *client-library* nil
+        *ac-attach* nil *ac-detach* nil *ac-send* nil
+        *ac-recv* nil *ac-timing* nil *ac-host-now-ns* nil))
+
 (defun load-client-library ()
-  "Loads the client library from *CLIENT-LIBRARY-PATH* (once) and looks up its
-exports. Called by BOOT; safe to call any number of times."
-  (unless (and *client-library* (cffi:foreign-library-loaded-p *client-library*))
-    (let ((path (uiop:native-namestring (client-library-path))))
+  "Loads the client library from *CLIENT-LIBRARY-PATH* and looks up its
+exports; returns the library's namestring. Called by BOOT; safe to call any
+number of times. If *CLIENT-LIBRARY-PATH* now names another file, the old
+library is unloaded and the new one loaded.
+
+The library is loaded with :DONT-SAVE, so a saved image never records the
+build machine's path (SBCL would try to reopen it at startup), and
+CLIENT-LIBRARY-SAVE-HOOK clears the state before saving: the restarted image
+loads the library afresh, from the then current path, at the next BOOT."
+  (let ((path (uiop:native-namestring (client-library-path))))
+    (unless (equal path *client-library*)
       (unless (probe-file path)
         (error "Acousma client library ~A not found (run `make client`, or set ~S)."
                path '*client-library-path*))
-      (setf *client-library* (cffi:load-foreign-library path))))
-  ;; Looked up every time: after an image restart the addresses change.
-  (flet ((sym (name)
-           (let ((p (cffi:foreign-symbol-pointer name)))
-             (when (or (null p) (cffi:null-pointer-p p))
-               (error "Acousma client library has no symbol ~A." name))
-             p)))
-    (setf *ac-attach* (sym "ac_attach")
-          *ac-detach* (sym "ac_detach")
-          *ac-send* (sym "ac_send")
-          *ac-recv* (sym "ac_recv")
-          *ac-timing* (sym "ac_timing")
-          *ac-host-now-ns* (sym "ac_host_now_ns")))
-  *client-library*)
+      (unload-client-library)
+      (sb-alien:load-shared-object path :dont-save t)
+      (setf *client-library* path))
+    (flet ((sym (name)
+             (let ((p (cffi:foreign-symbol-pointer name)))
+               (when (or (null p) (cffi:null-pointer-p p))
+                 (error "Acousma client library ~A has no symbol ~A." path name))
+               p)))
+      (setf *ac-attach* (sym "ac_attach")
+            *ac-detach* (sym "ac_detach")
+            *ac-send* (sym "ac_send")
+            *ac-recv* (sym "ac_recv")
+            *ac-timing* (sym "ac_timing")
+            *ac-host-now-ns* (sym "ac_host_now_ns")))
+    path))
+
+(defun unload-client-library ()
+  "Unloads the client library, if loaded, and forgets its exports."
+  (when *client-library*
+    (sb-alien:unload-shared-object *client-library*))
+  (clear-client-library))
+
+(defvar *server*)                       ; defined in server.lisp
+
+(defun client-library-save-hook ()
+  "On SB-EXT:*SAVE-HOOKS* (run by SAVE-LISP-AND-DIE, and so by UIOP:DUMP-IMAGE):
+refuses to save while an engine is connected, then unloads the client library
+so the saved image holds no foreign state."
+  (when (and (boundp '*server*) *server* (funcall 'server-alive-p *server*))
+    (error "Acousma: call ~S before saving the image (an engine is running)." 'quit))
+  (unload-client-library))
+
+(pushnew 'client-library-save-hook sb-ext:*save-hooks*)
 
 ;;; Thin wrappers. See client/client.odin for the contract of each.
 
