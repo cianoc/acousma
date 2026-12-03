@@ -1,0 +1,102 @@
+// Synthdef ABI v1, shared by the engine and every synthdef library.
+// Natural alignment, no #packed. Every struct that crosses the boundary starts
+// with its size and is only ever appended to.
+package abi
+
+SYNTH_ABI_VERSION :: 1
+
+// CPU feature bits for Synth_Desc.cpu_features.
+CPU_NEON  :: u64(1) << 0
+CPU_SSE42 :: u64(1) << 1
+CPU_AVX2  :: u64(1) << 2
+CPU_FMA   :: u64(1) << 3
+
+// Port modes. Outputs: sum / replace. Inputs: 0 = normal, 1 = in-feedback.
+PORT_SUM     :: 0
+PORT_REPLACE :: 1
+
+// Event types. Types >= 0x8000 are for extensions and user-defined ugens.
+EVENT_PARAM :: 1 // payload: value f64 right after the header; header.port = parameter index; header.size = 32
+
+// Opaque placeholder; completed in a later plan.
+Buffer_Table :: struct {}
+
+Param_Desc :: struct {
+	name:          cstring,
+	default_value: f64,
+	min, max:      f64,
+	// more metadata in later plans; append only
+}
+
+Load_Env :: struct {
+	struct_size: u32,
+	sample_rate: f64,
+	block_size:  int,
+}
+
+Start_Args :: struct {
+	struct_size: u32,
+	count:       int,
+	indices:     [^]u16,
+	values:      [^]f64,
+}
+
+Synth_Desc :: struct {
+	struct_size:   u32, // size_of(Synth_Desc) when built; fields are only ever appended
+	abi_version:   u32,
+	name:          cstring,
+	hash:          [32]u8, // content hash from the Lisp compiler
+	cpu_features:  u64, // CPU features the code needs; checked before loading
+	state_size:    proc "c" (sample_rate: f64) -> int, // bytes per instance at this rate
+	state_align:   int, // fixed at build time (power of two); independent of rate
+	num_params:    int,
+	params:        [^]Param_Desc,
+	num_in, num_out: int, // audio channels (each its own buffer)
+	num_in_ports, num_out_ports: int,
+	in_ports, out_ports: [^]Port_Desc, // how those channels map onto buses
+	latency:       int, // samples
+	shared_size:   proc "c" (sample_rate: f64) -> int, // read-only data built once per synthdef
+	load:          proc "c" (shared: rawptr, env: ^Load_Env), // once per synthdef
+	prepare:       proc "c" (state: rawptr, shared: rawptr), // per instance, ignores arguments
+	start:         proc "c" (state: rawptr, shared: rawptr, args: ^Start_Args), // per instance, uses arguments; bounded
+	process:       proc "c" (state: rawptr, shared: rawptr, ctx: ^Process_Ctx),
+	reset:         proc "c" (state: rawptr), // for pooled reuse
+}
+
+Port_Desc :: struct { // a run of consecutive channels read from or written to one bus
+	channels:  int,
+	bus_param: int, // index of the bus parameter that picks the bus, or -1 for a fixed bus
+	bus:       int, // the fixed bus (or the parameter's default)
+	mode:      u8, // outputs: 0 = sum, 1 = replace; inputs: 0 = normal, 1 = in-feedback
+}
+
+Process_Ctx :: struct {
+	struct_size: u32, // grows append-only; older synthdefs read only the fields they know
+	frames:      int, // frames to process in this call, from start
+	start:       int, // first frame to process; > 0 only in a node's first block
+	start_frac:  f64, // sub-sample part of the start time (first block only)
+	sample_time: i64, // engine sample counter at frame 0 of this block
+	inputs:      [^][^]f64,
+	outputs:     [^][^]f64, // planar, 64-byte aligned
+	events:      [^]u8,
+	num_events:  int, // sorted by offset; packed, each starting with an Event_Header whose size gives the next
+	buffers:     ^Buffer_Table, // refcounted handles
+	services:    ^Engine_Services,
+	flags:       u32, // state at block start: gate open, releasing, first block, offline render
+}
+
+Event_Header :: struct { // 24 bytes; a typed payload follows
+	size:    u16, // whole event in bytes, so readers can skip types they don't know
+	type:    u16,
+	flags:   u16,
+	port:    u16, // channel, parameter slot or port, depending on type
+	offset:  i32, // frame within this block
+	frac:    f32, // sub-sample part, in [0, 1)
+	node_id: u64, // target or source node, 0 if none
+}
+
+Engine_Services :: struct {
+	struct_size:   u32, // append-only: new functions go at the end
+	version:       u32,
+	get_extension: proc "c" (id: cstring) -> rawptr, // capability query; nil if absent
+}
