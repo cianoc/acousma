@@ -85,7 +85,11 @@ driver, no wall clock): (S + L) / sr, the render position, not extrapolated."
 engine's timing record (see TIMING-NOW-SECONDS): the render sample being
 heard now plus the output latency. An event scheduled at (+ (NOW) d) is heard
 d seconds later. With the offline :NULL driver there is no wall clock: NOW is
-the render position, and it advances only by rendering. Reads the record
+the render position, and it advances only by rendering. On a real device
+NOW follows the jitter of the callback time the engine stamps from, so it is
+monotonic only offline; and L is nominal: the true render-to-speaker delay of
+a block is count + D (count, the frames ahead of it in its callback, is up
+to the callback size - 1). Reads the record
 under SERVER-TIMING-LOCK, so it never waits for a sender (a full command
 ring holds SERVER-SEND-LOCK)."
   (let* ((server (current-server server))

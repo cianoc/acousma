@@ -26,8 +26,8 @@ import "engine:core"
 // After device_init the device's internal period and period count give the
 // device latency D = period × periods (the adapter's device_latency_frames, used
 // to stamp host_ns; Task 11 queries CoreAudio instead) and the output latency
-// L = D + FIFO depth + block (device_output_latency), which main passes to the Control (HELLO_OK) and the shared header before READY. A
-// device that runs at another rate (miniaudio then resamples) or with a period
+// L = D + FIFO depth + block (device_output_latency), which main passes to the
+// Control (HELLO_OK) and the shared header before READY. A device that runs at another rate (miniaudio then resamples) or with a period
 // that is not a multiple of the block size gets a warning on stderr with the
 // resulting worst-case load; one informational line names the device and its
 // parameters.

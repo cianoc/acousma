@@ -269,6 +269,7 @@ test_device_latency_and_load :: proc(t: ^testing.T) {
 
 // A fake clock: one distinct, known time per callback. Calling it twice within
 // one callback is a bug (the adapter reads the clock once at callback entry).
+// A global, so exactly one test may use it (tests run on several threads).
 @(private = "file")
 Fake_Clock :: struct {
 	now:   u64, // what the next read returns
@@ -347,11 +348,13 @@ test_adapter_stamps_once_per_callback :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.n, (100 + 37 + 256 + BS - 1) / BS)
 }
 
-// control_render writes the stamp the adapter computes (sample_time = block
-// start, host_ns = H, output_latency from the config).
+// control_render writes the stamp it is given (sample_time = block start,
+// host_ns = H, output_latency from the config). The stamp maths is covered by
+// test_adapter_stamps_once_per_callback, the only user of the fake clock.
 @(test)
 test_control_render_writes_stamp :: proc(t: ^testing.T) {
 	BS :: 64
+	KNOWN_H :: u64(1_011_333_333)
 	rc: Reply_Check
 	c: core.Control
 	if !ramp_control(t, &c, &rc, BS) {
@@ -361,18 +364,14 @@ test_control_render_writes_stamp :: proc(t: ^testing.T) {
 	defer core.control_destroy(&c)
 	tm: core.Timing
 	c.timing = &tm
-	a: Adapter
-	adapter_init(&a, 2, BS, 48000)
-	defer adapter_destroy(&a)
-	a.clock = fake_clock_read
-	a.device_latency_frames = 480
 
-	buf: [2 * 100]f32
-	fake_clock = {now = 1_000_000_000}
-	adapter_pull(&a, buf[:], 100, control_render, &c)
+	control_render(&c, KNOWN_H)
 	got := core.timing_read(&tm)
-	// Two blocks rendered (0 and 64); the record holds the second: S - C = 64.
-	testing.expect_value(t, got.sample_time, 64)
-	testing.expect_value(t, got.host_ns, u64(1_000_000_000 + (64 + 480) * 1_000_000_000 / 48000))
+	testing.expect_value(t, got.sample_time, 0)
+	testing.expect_value(t, got.host_ns, KNOWN_H)
+	control_render(&c, KNOWN_H + 1)
+	got = core.timing_read(&tm)
+	testing.expect_value(t, got.sample_time, BS)
+	testing.expect_value(t, got.host_ns, KNOWN_H + 1)
 	testing.expect_value(t, got.output_latency, c.engine.cfg.output_latency)
 }
