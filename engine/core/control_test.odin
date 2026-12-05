@@ -615,15 +615,15 @@ test_render_updates_timing :: proc(t: ^testing.T) {
 	timing: Timing
 	h.c.timing = &timing
 
-	before := host_now_ns()
 	render_cmd(&h, 1, 10 * BS + 1, "build/test-render-timing.wav")
 	expect_ok(t, &h, 1)
-	after := host_now_ns()
 	got := timing_read(&timing)
-	testing.expect_value(t, got.seq, 2 * 11) // 11 blocks, one seqlock write each
-	testing.expect_value(t, got.sample_time, 10 * BS) // start of the last block
+	// 11 blocks, one seqlock write each, and one when the render ends.
+	testing.expect_value(t, got.seq, 2 * 12)
+	// The render position the next block starts at: offline time advances only by rendering.
+	testing.expect_value(t, got.sample_time, 11 * BS)
 	testing.expect_value(t, got.output_latency, 0)
-	testing.expect(t, before <= got.host_ns && got.host_ns <= after, "host_ns outside the render")
+	testing.expect_value(t, got.host_ns, 0) // no wall clock offline
 }
 
 @(test)

@@ -32,7 +32,7 @@ test_miniaudio_callback_matches_direct :: proc(t: ^testing.T) {
 	d.control = &ca
 	tm: core.Timing
 	d.control.timing = &tm
-	adapter_init(&d.adapter, 2, BS)
+	adapter_init(&d.adapter, 2, BS, 48000)
 	defer adapter_destroy(&d.adapter)
 
 	dev: ma.device

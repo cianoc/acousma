@@ -24,8 +24,9 @@ import "engine:core"
 //   protects the speakers from a runaway synthdef).
 //
 // After device_init the device's internal period and period count give the
-// output latency (device_output_latency: period × periods + block_size), which
-// main passes to the Control (HELLO_OK) and the shared header before READY. A
+// device latency D = period × periods (the adapter's device_latency_frames, used
+// to stamp host_ns; Task 11 queries CoreAudio instead) and the output latency
+// L = D + FIFO depth + block (device_output_latency), which main passes to the Control (HELLO_OK) and the shared header before READY. A
 // device that runs at another rate (miniaudio then resamples) or with a period
 // that is not a multiple of the block size gets a warning on stderr with the
 // resulting worst-case load; one informational line names the device and its
@@ -81,17 +82,19 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 		return false
 	}
 	d.opened = true
-	adapter_init(&d.adapter, channels, block_size)
+	adapter_init(&d.adapter, channels, block_size, sample_rate)
 
 	pb := &d.device.playback
 	period := int(pb.internalPeriodSizeInFrames)
 	periods := int(pb.internalPeriods)
-	d.output_latency = device_output_latency(period, periods, block_size)
+	d.adapter.device_latency_frames = period * periods
+	d.output_latency = device_output_latency(d.adapter.device_latency_frames, block_size)
 
 	name := string(cstring(&pb.name[0]))
 	eprintf(
-		"miniaudio: device %q, %d Hz, %d ch, period %d frames x %d periods, block %d, output latency %d samples (%.1f ms)",
+		"miniaudio: device %q, %d Hz, %d ch, period %d frames x %d periods, block %d, device latency %d samples (%.1f ms), output latency %d samples (%.1f ms)",
 		name, pb.internalSampleRate, pb.internalChannels, period, periods, block_size,
+		d.adapter.device_latency_frames, 1000 * f64(d.adapter.device_latency_frames) / sample_rate,
 		d.output_latency, 1000 * f64(d.output_latency) / sample_rate,
 	)
 	if pb.internalSampleRate != rate {

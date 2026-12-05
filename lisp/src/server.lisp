@@ -71,6 +71,9 @@ notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
   (handle nil)
   (log *error-output*)
   (send-lock (bt2:make-lock :name "acousma send"))
+  ;; Guards the handle for NOW's timing reads, so NOW never waits behind a
+  ;; sender. Lock order: send-lock, then timing-lock.
+  (timing-lock (bt2:make-lock :name "acousma timing"))
   (state-lock (bt2:make-lock :name "acousma state"))
   (pending (make-hash-table))
   (next-id 0 :type (unsigned-byte 64))
@@ -146,9 +149,10 @@ every pending future with ENGINE-GONE and detaches. Idempotent."
       (dolist (f pending)
         (fail f (make-condition 'engine-gone :pid pid))))
     (bt2:with-lock-held ((server-send-lock server))
-      (when (server-handle server)
-        (%ac-detach (server-handle server))
-        (setf (server-handle server) nil)))
+      (bt2:with-lock-held ((server-timing-lock server))
+        (when (server-handle server)
+          (%ac-detach (server-handle server))
+          (setf (server-handle server) nil))))
     t))
 
 ;;; Sending

@@ -1,5 +1,6 @@
 package driver
 
+import "base:runtime"
 import "core:mem"
 import "core:testing"
 import "engine:core"
@@ -65,7 +66,7 @@ counter_destroy :: proc(k: ^Counter) {
 	delete(k.block)
 }
 
-counter_render :: proc "contextless" (user: rawptr) -> [][]f64 {
+counter_render :: proc "contextless" (user: rawptr, host_ns: u64) -> [][]f64 {
 	k := (^Counter)(user)
 	k.calls += 1
 	for i in 0 ..< len(k.block[0]) {
@@ -98,7 +99,7 @@ test_adapter_matches_direct :: proc(t: ^testing.T) {
 	defer core.control_destroy(&cd)
 
 	a: Adapter
-	adapter_init(&a, 2, BS)
+	adapter_init(&a, 2, BS, 48000)
 	defer adapter_destroy(&a)
 
 	got := make([]f32, TOTAL * 2)
@@ -132,7 +133,7 @@ test_adapter_oversize_request :: proc(t: ^testing.T) {
 	counter_init(&k, BS)
 	defer counter_destroy(&k)
 	a: Adapter
-	adapter_init(&a, 2, BS)
+	adapter_init(&a, 2, BS, 48000)
 	defer adapter_destroy(&a)
 	testing.expect_value(t, a.max_callback_frames, DEFAULT_MAX_CALLBACK_FRAMES)
 
@@ -172,7 +173,7 @@ test_adapter_multiples_and_small :: proc(t: ^testing.T) {
 	counter_init(&k, BS)
 	defer counter_destroy(&k)
 	a: Adapter
-	adapter_init(&a, 2, BS)
+	adapter_init(&a, 2, BS, 48000)
 	defer adapter_destroy(&a)
 
 	buf: [2 * 256]f32
@@ -200,7 +201,7 @@ test_adapter_zero_frames :: proc(t: ^testing.T) {
 	counter_init(&k, 64)
 	defer counter_destroy(&k)
 	a: Adapter
-	adapter_init(&a, 2, 64)
+	adapter_init(&a, 2, 64, 48000)
 	defer adapter_destroy(&a)
 
 	out: [8]f32
@@ -228,7 +229,7 @@ test_adapter_pull_no_allocation :: proc(t: ^testing.T) {
 	tm: core.Timing
 	c.timing = &tm
 	a: Adapter
-	adapter_init(&a, 2, BS)
+	adapter_init(&a, 2, BS, 48000)
 	defer adapter_destroy(&a)
 	out := make([]f32, 2 * (a.max_callback_frames + 10))
 	defer delete(out)
@@ -249,8 +250,9 @@ test_adapter_pull_no_allocation :: proc(t: ^testing.T) {
 
 @(test)
 test_device_latency_and_load :: proc(t: ^testing.T) {
-	testing.expect_value(t, device_output_latency(256, 3, 64), i64(256 * 3 + 64))
-	testing.expect_value(t, device_output_latency(512, 1, 128), i64(640))
+	// L = D + FIFO depth (block - 1, the most the FIFO holds between callbacks) + block.
+	testing.expect_value(t, device_output_latency(256 * 3, 64), i64(256 * 3 + 63 + 64))
+	testing.expect_value(t, device_output_latency(512, 128), i64(512 + 127 + 128))
 
 	blocks, load := worst_case_load(256, 64)
 	testing.expect_value(t, blocks, 4)
@@ -261,4 +263,116 @@ test_device_latency_and_load :: proc(t: ^testing.T) {
 	blocks, load = worst_case_load(32, 64) // half-block callbacks: every other one renders a block
 	testing.expect_value(t, blocks, 1)
 	testing.expect_value(t, load, 2.0)
+}
+
+// ---------------------------------------------------------------- host_ns stamping
+
+// A fake clock: one distinct, known time per callback. Calling it twice within
+// one callback is a bug (the adapter reads the clock once at callback entry).
+@(private = "file")
+Fake_Clock :: struct {
+	now:   u64, // what the next read returns
+	reads: int, // reads since the test last reset it
+}
+
+@(private = "file")
+fake_clock: Fake_Clock
+
+@(private = "file")
+fake_clock_read :: proc "contextless" () -> u64 {
+	fake_clock.reads += 1
+	if fake_clock.reads > 1 {
+		context = runtime.default_context()
+		panic("the adapter read the clock twice in one callback")
+	}
+	return fake_clock.now
+}
+
+// A Counter that records (S, H) for every block it renders.
+@(private = "file")
+Stamp :: struct {
+	s, h: u64,
+}
+
+@(private = "file")
+Stamp_Recorder :: struct {
+	k:      Counter,
+	stamps: [64]Stamp,
+	n:      int,
+}
+
+@(private = "file")
+stamp_render :: proc "contextless" (user: rawptr, host_ns: u64) -> [][]f64 {
+	r := (^Stamp_Recorder)(user)
+	r.stamps[r.n] = {u64(r.k.next), host_ns}
+	r.n += 1
+	return counter_render(&r.k, host_ns)
+}
+
+@(test)
+test_adapter_stamps_once_per_callback :: proc(t: ^testing.T) {
+	BS :: 64
+	SR :: 48000
+	D :: 500
+	sizes := [?]int{100, 37, 256} // none a multiple of the block
+	t_cbs := [?]u64{5_000_000_000, 5_002_083_333, 5_002_854_166}
+
+	r: Stamp_Recorder
+	counter_init(&r.k, BS)
+	defer counter_destroy(&r.k)
+	a: Adapter
+	adapter_init(&a, 2, BS, SR)
+	defer adapter_destroy(&a)
+	a.clock = fake_clock_read
+	a.device_latency_frames = D
+
+	buf: [2 * 256]f32
+	consumed := 0 // C: frames handed to the device before the callback
+	for n, i in sizes {
+		fake_clock = {now = t_cbs[i]}
+		first := r.n
+		testing.expect_value(t, a.frames_consumed, i64(consumed))
+		adapter_pull(&a, buf[:2 * n], n, stamp_render, &r)
+		testing.expect_value(t, fake_clock.reads, 1)
+		// C is the render index of the first frame this callback returns.
+		testing.expect_value(t, buf[0], f32(consumed))
+		for j in first ..< r.n {
+			st := r.stamps[j]
+			want := f64(t_cbs[i]) + (f64(st.s) - f64(consumed) + D) * 1e9 / SR
+			testing.expectf(t, abs(f64(st.h) - want) <= 1, "callback %d block S=%d: H=%d want %.1f", i, st.s, st.h, want)
+		}
+		consumed += n
+	}
+	testing.expect_value(t, a.frames_consumed, i64(100 + 37 + 256))
+	testing.expect_value(t, r.n, (100 + 37 + 256 + BS - 1) / BS)
+}
+
+// control_render writes the stamp the adapter computes (sample_time = block
+// start, host_ns = H, output_latency from the config).
+@(test)
+test_control_render_writes_stamp :: proc(t: ^testing.T) {
+	BS :: 64
+	rc: Reply_Check
+	c: core.Control
+	if !ramp_control(t, &c, &rc, BS) {
+		core.control_destroy(&c)
+		return
+	}
+	defer core.control_destroy(&c)
+	tm: core.Timing
+	c.timing = &tm
+	a: Adapter
+	adapter_init(&a, 2, BS, 48000)
+	defer adapter_destroy(&a)
+	a.clock = fake_clock_read
+	a.device_latency_frames = 480
+
+	buf: [2 * 100]f32
+	fake_clock = {now = 1_000_000_000}
+	adapter_pull(&a, buf[:], 100, control_render, &c)
+	got := core.timing_read(&tm)
+	// Two blocks rendered (0 and 64); the record holds the second: S - C = 64.
+	testing.expect_value(t, got.sample_time, 64)
+	testing.expect_value(t, got.host_ns, u64(1_000_000_000 + (64 + 480) * 1_000_000_000 / 48000))
+	testing.expect_value(t, got.output_latency, c.engine.cfg.output_latency)
 }

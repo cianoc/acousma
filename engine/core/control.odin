@@ -479,7 +479,10 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 // written, and stays on disk. Offline use only: the caller must be the sole
 // thread driving this Control.
 // Every block also writes the timing record (if c.timing is set): sample_time =
-// block start, host_ns = host_now_ns(), output_latency from the config. Before
+// block start, host_ns = 0 (offline there is no wall clock), output_latency
+// from the config; and once more when the render ends, with sample_time = the
+// position the next block starts at, so a client's (now) is the render position
+// after the render. Offline time advances only by rendering. Before
 // each block it checks control_stop_requested: a stop (stdin closed, signal)
 // ends the render with io_error "render aborted", the file closed with a valid
 // header for the frames written so far.
@@ -499,7 +502,7 @@ offline_render :: proc(c: ^Control, until: i64, path: string, format: Wav_Format
 			break
 		}
 		t0 := e.sample_time
-		if c.timing != nil {timing_write(c.timing, t0, host_now_ns(), e.cfg.output_latency)}
+		if c.timing != nil {timing_write(c.timing, t0, 0, e.cfg.output_latency)}
 		rt_tick(c)
 		n := int(min(i64(e.cfg.block_size), until - t0))
 		if !wav_writer_append(&w, e.outputs, 0, n) {
@@ -508,6 +511,7 @@ offline_render :: proc(c: ^Control, until: i64, path: string, format: Wav_Format
 		}
 		control_poll(c)
 	}
+	if c.timing != nil {timing_write(c.timing, e.sample_time, 0, e.cfg.output_latency)}
 	if failed {
 		reason := wav_writer_error_string(&w)
 		wav_writer_close(&w)

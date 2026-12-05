@@ -23,13 +23,34 @@ import "engine:core"
 // overrun count reports).
 //
 // RT side: adapter_pull and control_render are contextless and never allocate,
-// lock, wait or make system calls. adapter_init / adapter_destroy are control side.
+// lock, wait or make system calls, beyond one clock read at callback entry.
+// adapter_init / adapter_destroy are control side.
+//
+// Timing (host_ns is physical: when a block reaches the speakers). C is the
+// number of frames of audio the adapter has handed to the device before this
+// callback (frames_consumed), which is the render index of the first frame this
+// callback returns. At callback entry the adapter reads `clock` once (t_cb).
+// The device plays that first frame device_latency_frames (D) later, so a block
+// starting at render sample S, rendered during this callback, reaches the
+// speakers at
+//
+//     H = t_cb + (S - C + D) * 1e9 / sample_rate
+//
+// S - C is the FIFO's frame count when the block is rendered (the frames ahead
+// of it in this callback), so the adapter needs no absolute sample index. H is
+// passed to the render proc, which writes it to the timing record. Zero-filled
+// overrun frames are not counted in C: they delay the audio, and the next
+// callback's first frame is still the next render frame.
 
 DEFAULT_MAX_CALLBACK_FRAMES :: 4096
 
 // Renders one engine block and returns it: num_outputs planar channels of
 // block_size frames. Called on the RT thread.
-Render_Proc :: #type proc "contextless" (user: rawptr) -> [][]f64
+// host_ns is H for that block (see above).
+Render_Proc :: #type proc "contextless" (user: rawptr, host_ns: u64) -> [][]f64
+
+// The adapter's clock: monotonic host nanoseconds. Tests replace it.
+Clock_Proc :: #type proc "contextless" () -> u64
 
 Adapter :: struct {
 	channels:            int,
@@ -39,13 +60,21 @@ Adapter :: struct {
 	capacity:            int, // frames: max_callback_frames + block_size
 	count:               int, // frames held, at the front of fifo (RT side)
 	overruns:            int, // atomic: requests larger than max_callback_frames
+
+	// Timing (see above). Set by the driver before the device starts.
+	sample_rate:           f64,
+	device_latency_frames: int, // D: frames from callback entry until its first frame is heard
+	clock:                 Clock_Proc, // core.host_now_ns unless a test fakes it
+	frames_consumed:       i64, // C: audio frames handed to the device so far (RT side)
 }
 
-adapter_init :: proc(a: ^Adapter, channels, block_size: int, max_callback_frames := DEFAULT_MAX_CALLBACK_FRAMES) {
-	assert(channels > 0 && block_size > 0 && max_callback_frames > 0)
+adapter_init :: proc(a: ^Adapter, channels, block_size: int, sample_rate: f64, max_callback_frames := DEFAULT_MAX_CALLBACK_FRAMES) {
+	assert(channels > 0 && block_size > 0 && max_callback_frames > 0 && sample_rate > 0)
 	a^ = {}
 	a.channels = channels
 	a.block_size = block_size
+	a.sample_rate = sample_rate
+	a.clock = core.host_now_ns
 	a.max_callback_frames = max_callback_frames
 	a.capacity = max_callback_frames + block_size
 	a.fifo = make([]f32, a.capacity * channels)
@@ -74,9 +103,14 @@ adapter_pull :: proc "contextless" (a: ^Adapter, out: []f32, frames: int, render
 		sync.atomic_add_explicit(&a.overruns, 1, .Relaxed)
 	}
 
+	t_cb := a.clock() // the one clock read of this callback
+	ns_per_frame := 1e9 / a.sample_rate
+
 	// Render until the request can be served (stays within capacity: see above).
 	for a.count < audio {
-		block := render(user)
+		// S - C = a.count: the frames of this callback ahead of this block.
+		host_ns := t_cb + u64(f64(a.count + a.device_latency_frames) * ns_per_frame + 0.5)
+		block := render(user, host_ns)
 		dst := a.fifo[a.count * ch:][:a.block_size * ch]
 		nch := min(ch, len(block))
 		for k in 0 ..< nch {
@@ -92,6 +126,7 @@ adapter_pull :: proc "contextless" (a: ^Adapter, out: []f32, frames: int, render
 	n := audio * ch
 	copy(out[:n], a.fifo[:n])
 	a.count -= audio
+	a.frames_consumed += i64(audio)
 	if a.count > 0 {
 		// Overlapping move (fewer than block_size frames): copy handles overlap.
 		copy(a.fifo[:a.count * ch], a.fifo[n:][:a.count * ch])
@@ -103,21 +138,22 @@ adapter_pull :: proc "contextless" (a: ^Adapter, out: []f32, frames: int, render
 
 // The render proc of the real-time drivers: one engine block, as the null
 // driver's offline_render does it. Writes the timing record (sample_time =
-// block start, host_ns = now, output_latency from the config) if the Control
-// has one, runs rt_tick and returns the engine's planar output. user = ^core.Control.
-control_render :: proc "contextless" (user: rawptr) -> [][]f64 {
+// block start, host_ns = H from the adapter, output_latency from the config) if
+// the Control has one, runs rt_tick and returns the engine's planar output.
+// user = ^core.Control.
+control_render :: proc "contextless" (user: rawptr, host_ns: u64) -> [][]f64 {
 	c := (^core.Control)(user)
 	e := &c.engine
-	if c.timing != nil {core.timing_write(c.timing, e.sample_time, core.host_now_ns(), e.cfg.output_latency)}
+	if c.timing != nil {core.timing_write(c.timing, e.sample_time, host_ns, e.cfg.output_latency)}
 	core.rt_tick(c)
 	return e.outputs
 }
 
-// The output latency a real-time driver reports, in samples: the device's
-// buffer (internal period × periods) plus the adapter's worst case (up to one
-// block rendered ahead and held in the FIFO).
-device_output_latency :: proc "contextless" (period_frames, periods, block_size: int) -> i64 {
-	return i64(period_frames * periods + block_size)
+// The output latency L a real-time driver reports, in samples, for scheduling:
+// the device latency D plus the FIFO depth (block_size - 1, the most frames the
+// FIFO holds between callbacks) plus one block.
+device_output_latency :: proc "contextless" (device_latency_frames, block_size: int) -> i64 {
+	return i64(device_latency_frames + (block_size - 1) + block_size)
 }
 
 // The heaviest callback of `period` frames renders `blocks` engine blocks;

@@ -53,10 +53,15 @@ Shm_Header :: struct {
 #assert(size_of(Shm_Header) == 56)
 
 // The engine's clock position, written once per block by the thread that runs
-// rt_tick (seqlock: seq is odd while a write is in progress). sample_time is
-// the render sample at the start of the block, host_ns the host_now_ns() when
-// that block was rendered, output_latency in samples. All fields are accessed
-// atomically; read it with timing_read.
+// rt_tick (seqlock: seq is odd while a write is in progress). All fields are
+// accessed atomically; read it with timing_read.
+// - sample_time S is the render sample at the start of a block.
+// - host_ns H is physical: the monotonic host time at which render sample S
+//   reaches the speakers, as well as the engine can measure it. It is 0 when
+//   there is no wall clock (null driver).
+// - output_latency L, in samples, is for scheduling only. It is the constant
+//   offset the engine applies to scheduled times: an event at speaker time T is
+//   rendered at sample T − L. L = device latency + FIFO depth + block.
 Timing :: struct {
 	seq:            u64,
 	sample_time:    i64,

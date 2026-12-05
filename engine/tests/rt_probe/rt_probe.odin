@@ -105,13 +105,14 @@ run :: proc() -> int {
 		fmt.printfln("        host_ns delta %.3f s: %.1f samples/s by the engine's own stamps",
 			f64(dt_ns) / 1e9, f64(b.sample_time - a.sample_time) * 1e9 / f64(dt_ns))
 	} else {
-		fmt.printfln("        host_ns did not advance (no block rendered between the reads: idle null driver?)")
+		fmt.printfln("        host_ns did not advance (no block rendered between the reads, or the null driver: host_ns is 0 offline)")
 	}
 	if b.host_ns == 0 {
-		fmt.printfln("        output latency in the timing record: %d samples; no block rendered yet", b.output_latency)
+		fmt.printfln("        output latency in the timing record: %d samples; host_ns 0 (no block rendered yet, or no wall clock)", b.output_latency)
 	} else {
-		fmt.printfln("        output latency in the timing record: %d samples; last block stamped %.1f ms ago",
-			b.output_latency, f64(i64(host_now()) - i64(b.host_ns)) / 1e6)
+		// host_ns is when the last block reaches the speakers: usually in the future.
+		fmt.printfln("        output latency in the timing record: %d samples; the last block reaches the speakers in %.1f ms",
+			b.output_latency, f64(i64(b.host_ns) - i64(host_now())) / 1e6)
 	}
 	return 0
 }

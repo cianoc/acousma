@@ -66,26 +66,30 @@ and the remainder as a double in [0, 1), computed exactly."
 
 (defun timing-now-seconds (timing host-now sample-rate)
   "NOW's value for the engine timing record TIMING (a plist from %AC-TIMING)
-read at HOST-NOW (monotonic ns): the render position extrapolated to HOST-NOW,
-in seconds. The output latency is not subtracted: the engine applies it once,
-when it converts a scheduled speaker time T to render time T - latency, so the
-speaker time being heard is the render clock's current position."
-  (/ (+ (getf timing :sample-time)
-        (if (zerop (getf timing :host-ns))
-            0
-            (/ (* (- host-now (getf timing :host-ns)) sample-rate) 1d9)))
-     sample-rate))
+read at HOST-NOW (monotonic ns), in seconds of speaker time. The record says
+render sample S reaches the speakers at host time H, and L is the output
+latency the engine subtracts from scheduled times. With H nonzero:
+(S + L + (HOST-NOW - H) * sr / 1e9) / sr, the render sample being heard now
+plus L, which is the speaker time it was scheduled for. With H = 0 (the null
+driver, no wall clock): (S + L) / sr, the render position, not extrapolated."
+  (let ((s (getf timing :sample-time))
+        (h (getf timing :host-ns))
+        (l (getf timing :output-latency)))
+    (/ (+ s l (if (zerop h)
+                  0
+                  (/ (* (- host-now h) sample-rate) 1d9)))
+       sample-rate)))
 
 (defun now (&optional (server *server*))
   "The current speaker time in seconds on the session timeline, from the
-engine's timing record: (sample_time + (host_now - host_ns) * sr / 1e9) / sr.
-An event scheduled at (+ (NOW) d) is heard d seconds later (the engine
-renders it early by the output latency). Before the engine has rendered its
-first block (host_ns is 0) there is nothing to extrapolate from, and it is
-sample_time / sr. With the offline :NULL driver the record is written only
-while a RENDER runs, so the extrapolation there follows wall time."
+engine's timing record (see TIMING-NOW-SECONDS): the render sample being
+heard now plus the output latency. An event scheduled at (+ (NOW) d) is heard
+d seconds later. With the offline :NULL driver there is no wall clock: NOW is
+the render position, and it advances only by rendering. Reads the record
+under SERVER-TIMING-LOCK, so it never waits for a sender (a full command
+ring holds SERVER-SEND-LOCK)."
   (let* ((server (current-server server))
-         (timing (bt2:with-lock-held ((server-send-lock server))
+         (timing (bt2:with-lock-held ((server-timing-lock server))
                    (let ((handle (server-handle server)))
                      (unless handle (error 'engine-gone :pid (server-pid server)))
                      (%ac-timing handle)))))

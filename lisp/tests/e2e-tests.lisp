@@ -298,30 +298,112 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
 
 ;;; NOW and the scheduling conversion (spec: Time, scheduling and clocks)
 
+(define-test timing-now-seconds-conventions
+  ;; NOW = (S + L + (host-now - H) * sr / 1e9) / sr: the render sample being
+  ;; heard now, plus L, the speaker time it was scheduled for. H is when
+  ;; sample S reaches the speakers.
+  (let ((timing (list :seq 2 :sample-time 96000 :host-ns 1000000000 :output-latency 480)))
+    (is = (/ (+ 96000 480 480) 48000d0)
+        (ac::timing-now-seconds timing (+ 1000000000 10000000) 48000d0)))
+  ;; H = 0 (the null driver: no wall clock): the render position plus L,
+  ;; whatever the host time.
+  (let ((timing (list :seq 2 :sample-time 96000 :host-ns 0 :output-latency 480)))
+    (dolist (host-now '(0 1000000000 123456789012345))
+      (is = (/ (+ 96000 480) 48000d0) (ac::timing-now-seconds timing host-now 48000d0)))))
+
 (define-test now-agrees-with-scheduling
   ;; The engine renders an event at speaker time T at render position
-  ;; T - L (speaker_to_render), and that sample leaves the speakers L samples
-  ;; later, when the render clock reads T. So an event at (+ (NOW) d) must be
-  ;; heard d seconds after NOW was read: render position + L - P = d * sr,
-  ;; where P is the render position extrapolated to the moment NOW is read.
-  ;; The latency is nonzero here, so applying it twice would show.
+  ;; T - L (speaker_to_render). Render sample R reaches the speakers at
+  ;; H + (R - S) / sr. So an event at (+ (NOW) d) must be heard d seconds
+  ;; after NOW was read: R - P = d * sr, where P is the render sample being
+  ;; heard when NOW is read. The latency is nonzero here, so applying it
+  ;; twice (or not at all) would show.
   (let* ((sr 48000d0)
          (latency 480)
          (server (ac::%make-server :sample-rate sr :output-latency latency))
          (timing (list :seq 2 :sample-time 96000 :host-ns 5000000000 :output-latency latency))
-         (host-now (+ 5000000000 250000000)) ; 0.25 s after the record
+         (host-now (+ 5000000000 250000000)) ; 0.25 s after S reached the speakers
          (position (+ 96000 (* 0.25d0 sr)))  ; P = 108000
          (now (ac::timing-now-seconds timing host-now sr)))
     (dolist (d '(0 1/2 3))
       (multiple-value-bind (wire frac) (ac::wire-time server (+ now d))
         (declare (ignore frac))
         (let ((render (- wire latency)))  ; the engine's speaker_to_render
-          (true (<= (abs (- (+ render latency) position (* d sr))) 1)
+          (true (<= (abs (- render position (* d sr))) 1)
                 "an event at (+ (now) ~A) renders at ~D, heard ~,1F samples from now, not ~,1F"
-                d render (- (+ render latency) position) (* d sr)))))
-    ;; Before the first block (host_ns 0) NOW is the record's sample time.
-    (is = 2 (ac::timing-now-seconds (list :seq 2 :sample-time 96000 :host-ns 0 :output-latency latency)
-                                    host-now sr))
+                d render (- render position) (* d sr)))))
+    ;; With no wall clock (host_ns 0) NOW is the record's sample time plus L.
+    (is = (/ (+ 96000 480) 48000d0)
+        (ac::timing-now-seconds (list :seq 2 :sample-time 96000 :host-ns 0 :output-latency latency)
+                                host-now sr))
     ;; (SAMPLES n) addresses render position n directly: the engine's
     ;; subtraction brings the wire time back to n.
     (is = 1234 (- (ac::wire-time server (ac:samples 1234)) latency))))
+
+(define-test now-never-decreases
+  ;; Offline (:NULL) time advances only by rendering: one thread renders 10
+  ;; times 4096 frames with 200 ms pauses while another reads (NOW) at least
+  ;; 100,000 times. NOW never decreases, does not move during a pause (no
+  ;; wall-clock extrapolation) and ends at exactly 40960 / 48000.
+  (with-null-server (s)
+    (let* ((wav (scratch-wav "now-monotonic"))
+           (done nil)
+           (pause-errors '())
+           (renderer
+             (bt2:make-thread
+              (lambda ()
+                (unwind-protect
+                     (dotimes (i 10)
+                       (ac:await (ac:send-command s :render (* 4096 (1+ i)) (uiop:native-namestring wav) :f32)
+                                 :timeout 10)
+                       (let ((before (ac:now s)))
+                         (sleep 0.2)
+                         (let ((after (ac:now s)))
+                           (unless (and (= before after) (= before (/ (* 4096 (1+ i)) 48000d0)))
+                             (push (list i before after) pause-errors)))))
+                  (setf done t)))
+              :name "test renderer"))
+           (reads 0)
+           (decreases 0)
+           (previous (ac:now s)))
+      (unwind-protect
+           (loop until (and done (>= reads 100000))
+                 do (let ((v (ac:now s)))
+                      (incf reads)
+                      (when (< v previous) (incf decreases))
+                      (setf previous v)))
+        (bt2:join-thread renderer)
+        (uiop:delete-file-if-exists wav))
+      (is = 0 decreases)
+      (true (null pause-errors) "NOW moved or was wrong during a pause: ~S" (reverse pause-errors))
+      (is = (/ 40960 48000d0) (ac:now s)))))
+
+(define-test now-not-blocked-by-full-ring
+  ;; NOW reads the timing record under its own lock: while one thread waits
+  ;; for room in a full command ring (engine stopped), NOW on another thread
+  ;; returns at once.
+  (with-null-server (s)
+    (let* ((pid (uiop:process-info-pid (ac:server-process s)))
+           (sender nil)
+           (elapsed nil))
+      (sb-unix:unix-kill pid sb-unix:sigstop)
+      (unwind-protect
+           (progn
+             (setf sender
+                   (bt2:make-thread
+                    (lambda ()
+                      (ignore-errors
+                       (loop repeat 100000
+                             do (ac:send-command s :set-param #x0001000000000063 -1 0 0 1))))
+                    :name "test ring filler"))
+             ;; Wait until the sender is blocked on the full ring.
+             (loop repeat 2000
+                   until (plusp (ac::server-ring-full-retries s))
+                   do (sleep 0.001))
+             (true (plusp (ac::server-ring-full-retries s)) "the command ring never filled")
+             (let ((start (get-internal-real-time)))
+               (ac:now s)
+               (setf elapsed (seconds-since start))))
+        (sb-unix:unix-kill pid sb-unix:sigcont)
+        (when sender (bt2:join-thread sender)))
+      (true (< elapsed 0.01) "(now) took ~,4F s while the ring was full" elapsed))))
