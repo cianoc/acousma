@@ -60,6 +60,16 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
 (defun max-abs-difference (a b)
   (loop for x across a for y across b maximize (abs (- x y))))
 
+(defun bit-mismatches (got want)
+  "(values count first) of the samples of GOT and WANT whose bit patterns
+differ; FIRST is (index got want)."
+  (let ((count 0) (first nil))
+    (loop for x across got for y across want for i from 0
+          unless (= (ac::double-bits x) (ac::double-bits y))
+            do (incf count)
+               (unless first (setf first (list i x y))))
+    (values count first)))
+
 ;;; The score
 
 (defun render-test-tone (path)
@@ -92,9 +102,13 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
                 for name in '(:left :right)
                 do (is = 4800 (length got))
                    (when (= 4800 (length got))
-                     (let ((err (max-abs-difference got want)))
-                       (format t "~&;; ~(~A~): max |engine - reference| = ~,3E~%" name err)
-                       (true (<= err 1d-9) "~A channel differs from the reference by ~,3E" name err))
+                     ;; The reference follows the emitted operation order and
+                     ;; the same libm (ugens.lisp): bit for bit.
+                     (multiple-value-bind (count first) (bit-mismatches got want)
+                       (format t "~&;; ~(~A~): max |engine - reference| = ~,3E~%"
+                               name (max-abs-difference got want))
+                       (is = 0 count "~A channel: ~D samples differ from the reference, first ~S"
+                           name count first))
                      (true (loop for i below 100 always (= 0d0 (aref got i)))
                            "~A: samples 0-99 are not all 0" name)
                      (true (loop for i from 4000 below 4800 always (= 0d0 (aref got i)))
@@ -123,9 +137,10 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
                          for w in want
                          do (is = (length w) (length g))
                             (when (= (length w) (length g))
-                              (let ((err (max-abs-difference g w)))
-                                (format t "~&;; max |engine - golden| = ~,3E~%" err)
-                                (true (<= err 1d-6) "differs from the golden file by ~,3E" err))))))
+                              (multiple-value-bind (count first) (bit-mismatches g w)
+                                (format t "~&;; max |engine - golden| = ~,3E~%" (max-abs-difference g w))
+                                (is = 0 count "~D samples differ from the golden file, first ~S"
+                                    count first))))))
             (uiop:delete-file-if-exists path)))))))
 
 (define-test late-notification
@@ -263,10 +278,10 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
                                                     (1000 2000 "tone-b after tone-a is freed")
                                                     (2000 3000 "new tone-a + second tone-b")
                                                     (3000 3200 "silence"))
-                         do (let ((err (loop for i from from below below
-                                             maximize (abs (- (aref ch i) (aref want i))))))
-                              (true (<= err 1d-9) "~A [~D, ~D): differs from the reference by ~,3E"
-                                    what from below err)))
+                         do (multiple-value-bind (count first)
+                                (bit-mismatches (subseq ch from below) (subseq want from below))
+                              (is = 0 count "~A [~D, ~D): ~D samples differ from the reference, first ~S"
+                                  what from below count first)))
                    ;; The windows are not silent where nodes play.
                    (true (> (loop for i from 1000 below 2000 maximize (abs (aref ch i))) 0.1d0))))))
         (uiop:delete-file-if-exists path)))))

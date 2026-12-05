@@ -19,7 +19,7 @@ find_def :: proc(lib: rawptr, name: string) -> i32 {
 
 @(test)
 test_harness_runs_fixture :: proc(t: ^testing.T) {
-	lib := ah_open(fixture_path(), 48000)
+	lib := ah_open(fixture_path(), 48000, 64)
 	testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error())
 	if lib == nil {return}
 	defer ah_close(lib)
@@ -58,7 +58,7 @@ test_harness_runs_fixture :: proc(t: ^testing.T) {
 
 @(test)
 test_harness_start_offset :: proc(t: ^testing.T) {
-	lib := ah_open(fixture_path(), 48000)
+	lib := ah_open(fixture_path(), 48000, 64)
 	testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error())
 	if lib == nil {return}
 	defer ah_close(lib)
@@ -86,9 +86,9 @@ test_harness_start_offset :: proc(t: ^testing.T) {
 
 @(test)
 test_harness_errors :: proc(t: ^testing.T) {
-	testing.expect(t, ah_open("build/fixtures/does-not-exist.dylib", 48000) == nil)
+	testing.expect(t, ah_open("build/fixtures/does-not-exist.dylib", 48000, 64) == nil)
 	testing.expect(t, len(string(ah_last_error())) > 0)
-	lib := ah_open(fixture_path(), 48000)
+	lib := ah_open(fixture_path(), 48000, 64)
 	if lib == nil {return}
 	defer ah_close(lib)
 	testing.expect(t, ah_new(lib, 5) == nil)
@@ -108,6 +108,21 @@ test_harness_errors :: proc(t: ^testing.T) {
 	param := [2]u16{0, 0}
 	val := [2]f64{1, 2}
 	testing.expect(t, ah_run(inst, 64, 64, nil, raw_data(outs[:]), 2, raw_data(pos[:]), raw_data(param[:]), raw_data(val[:]), nil) < 0)
+}
+
+@(test)
+test_harness_block_size :: proc(t: ^testing.T) {
+	// The block size given to ah_open is the Load_Env.block_size descriptors are loaded with.
+	lib := ah_open(fixture_path(), 48000, 128)
+	testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error())
+	if lib == nil {return}
+	defer ah_close(lib)
+	testing.expect_value(t, ah_block_size(lib), 128)
+	testing.expect_value(t, ah_block_size(nil), 0)
+	// It must be a power of two.
+	testing.expect(t, ah_open(fixture_path(), 48000, 48) == nil)
+	testing.expect(t, ah_open(fixture_path(), 48000, 0) == nil)
+	testing.expect(t, ah_open(fixture_path(), 48000, -64) == nil)
 }
 
 @(test)

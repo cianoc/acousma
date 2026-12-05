@@ -34,7 +34,7 @@
   "Export name -> foreign pointer, for the loaded harness library.")
 
 (defparameter +harness-exports+
-  '("ah_open" "ah_close" "ah_num_defs" "ah_def_info" "ah_new" "ah_start" "ah_run"
+  '("ah_open" "ah_block_size" "ah_close" "ah_num_defs" "ah_def_info" "ah_new" "ah_start" "ah_run"
     "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"))
 
 (defun load-harness-library ()
@@ -149,15 +149,18 @@ compiler-built libraries the hex content hash); PARAMS is a list of
 (defun open-synthdef-library (path &key (sample-rate 48000) block-size)
   "Opens the synthdef library at PATH in the harness: every synthdef's
 shared data is built and `load` called at SAMPLE-RATE. BLOCK-SIZE, required,
-is the block size the library was built for (BUILD-SYNTHDEF's :BLOCK-SIZE); it
-is recorded, and RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
-  (unless (typep block-size '(integer 1))
-    (harness-error "open-synthdef-library: :block-size is required (the block size ~A was built for), got ~S."
+is the block size the library was built for (BUILD-SYNTHDEF's :BLOCK-SIZE), a
+power of two: `load` is given it in Load_Env.block_size, it is recorded, and
+RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
+  (unless (and (typep block-size '(integer 1 #.(1- (expt 2 31))))
+               (zerop (logand block-size (1- block-size))))
+    (harness-error "open-synthdef-library: :block-size is required, a power of two (the block size ~A was built for), got ~S."
                    path block-size))
   (unless (and (realp sample-rate) (plusp sample-rate))
     (harness-error "open-synthdef-library: sample rate ~S is not a positive number." sample-rate))
   (let* ((native (uiop:native-namestring (merge-pathnames path)))
-         (pointer (ah-call "ah_open" :string native :double (coerce sample-rate 'double-float) :pointer)))
+         (pointer (ah-call "ah_open" :string native :double (coerce sample-rate 'double-float)
+                                       :int32 block-size :pointer)))
     (when (cffi:null-pointer-p pointer)
       (harness-error "open-synthdef-library: ~A" (last-error)))
     (handler-bind ((error (lambda (e) (declare (ignore e)) (ah-call "ah_close" :pointer pointer :void))))
@@ -174,6 +177,11 @@ is recorded, and RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
       (setf (library-pointer lib) nil)
       (ah-call "ah_close" :pointer p :void)))
   nil)
+
+(defun library-load-block-size (lib)
+  "The Load_Env.block_size LIB's synthdefs were loaded with, read back from
+the harness."
+  (ah-call "ah_block_size" :pointer (live-pointer lib) :int32))
 
 ;;; Running
 
@@ -209,6 +217,19 @@ foreign pointer ARRAY."
         for i from 0
         do (setf (cffi:mem-aref array :pointer i) (sb-sys:vector-sap v))))
 
+(defun arg-double (value param)
+  "VALUE, a parameter value, as a double by the path PLAY uses
+(ACOUSMA::REAL-TO-DOUBLE): a single float becomes the double of its printed
+decimal, so 0.707 gives 0.707d0."
+  (unless (realp value)
+    (harness-error "run-synthdef: ~S ~S is not a real." param value))
+  (handler-case (ac::real-to-double value)
+    (arithmetic-error ()
+      (harness-error "run-synthdef: ~S ~S does not fit in a double-float." param value))))
+
+(defconstant +largest-single-below-one+ (- 1f0 single-float-negative-epsilon)
+  "0.99999994f0: event fracs that round to 1.0 as single floats are clamped to it.")
+
 (defun run-synthdef (lib &key (def 0) frames inputs args events (start-offset 0)
                            (block-size (library-block-size lib)))
   "Runs synthdef DEF (an index) of LIB for FRAMES frames and returns its
@@ -218,8 +239,11 @@ channel; the second value is the wall time of `ah_run` in nanoseconds (by
 
 INPUTS is a list of vectors, one per input channel, at least FRAMES long
 (NIL: silence). ARGS is a plist of parameter names (keywords) and values,
-passed to `start`. EVENTS is a list of (position param value [frac]), position
-in samples from the start of the run, param a keyword. START-OFFSET (a real;
+passed to `start` (a single float as the double of its decimal, as PLAY
+converts it: :q 0.707 gives 0.707d0). EVENTS is a list of (position param value [frac]), position
+in samples from the start of the run, below FRAMES (an event at or after
+FRAMES signals HARNESS-ERROR), param a keyword, frac a real in [0, 1) (one that
+rounds up to 1.0 as a single float is taken as the largest single below 1). START-OFFSET (a real;
 its fractional part becomes the start frac) is when the instance starts: its
 output is zero before. BLOCK-SIZE must be the one the library was built for;
 any other signals HARNESS-ERROR before any foreign call."
@@ -248,14 +272,20 @@ any other signals HARNESS-ERROR before any foreign call."
          (out-vectors (loop repeat num-out
                             collect (make-array frames :element-type 'double-float :initial-element 0d0)))
          (arg-list (loop for (k v) on args by #'cddr
-                         collect (cons (param-index info k) (coerce v 'double-float))))
+                         collect (cons (param-index info k) (arg-double v k))))
          (event-list (stable-sort
                       (mapcar (lambda (e)
                                 (destructuring-bind (pos param value &optional (frac 0)) e
                                   (unless (typep pos '(integer 0))
                                     (harness-error "run-synthdef: event ~S: position must be a non-negative integer." e))
+                                  (unless (< pos frames)
+                                    (harness-error "run-synthdef: event ~S: position ~D is not below :frames ~D."
+                                                   e pos frames))
+                                  (unless (and (realp frac) (<= 0 frac) (< frac 1))
+                                    (harness-error "run-synthdef: event ~S: frac must be a real in [0, 1)." e))
                                   (list pos (param-index info param)
-                                        (coerce value 'double-float) (coerce frac 'single-float))))
+                                        (arg-double value param)
+                                        (min (coerce frac 'single-float) +largest-single-below-one+))))
                               events)
                       #'< :key #'first))
          (nargs (length arg-list))

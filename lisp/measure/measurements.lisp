@@ -89,13 +89,11 @@ part of the build; it is given when the library is opened."
           path))))
 
 (defun spec-double (x)
-  "X as a double. A single float becomes the double of its shortest decimal
-form, so 0.707 (read as a single float) means 0.707d0, not 0.70700001...."
-  (if (typep x 'single-float)
-      (let ((*read-default-float-format* 'double-float)
-            (*read-eval* nil))
-        (coerce (read-from-string (with-standard-io-syntax (prin1-to-string x))) 'double-float))
-      (coerce x 'double-float)))
+  "X as a double, by the path PLAY and RUN-SYNTHDEF use
+(ACOUSMA::REAL-TO-DOUBLE): a single float becomes the double of its shortest
+decimal form, so 0.707 (read as a single float) means 0.707d0, not
+0.70700001...."
+  (ac::real-to-double x))
 
 (defun ugen-spec (spec &optional (who 'ugen-spec))
   "Parses the ugen spec SPEC, (ugen-name :param value ...), e.g. (lpf :freq
@@ -379,28 +377,116 @@ PREVIOUS model."
       (setf (aref row (1+ (* 2 harmonics))) d))
     row))
 
+;;; The design of the harmonic fit: at centred times tc = t - (n-1)/2,
+;;; t = 0 .. n-1, the columns 1, cos k w tc, sin k w tc (k = 1 .. K) and, when
+;;; refining f0, d(tc) = sum_k k tc (b_k cos k w tc - a_k sin k w tc), the
+;;; derivative with respect to w of the previous model (a_k, b_k its cos and
+;;; sin coefficients). Every Gram entry is a sum over the symmetric tc of a
+;;; product of these, which reduces by product-to-sum to three closed forms
+;;; in alpha = s w (s an integer from 0 to 2K), with x = alpha/2:
+;;;   D(alpha) = sum cos(alpha tc)       = sin(n x) / sin(x)         (Dirichlet)
+;;;   T(alpha) = sum tc sin(alpha tc)    = -dD/dalpha
+;;;   U(alpha) = sum tc^2 cos(alpha tc)  = -d2D/dalpha2
+;;; (sums of odd functions of tc vanish). So the Gram matrix costs O(K^2)
+;;; instead of O(n K^2); the projections X^T A cost O(n K).
+
+(defun dirichlet-sums (s omega n)
+  "(values D T U) at alpha = S OMEGA over N centred samples (see above).
+S = 0 is the exact limit; 0 < S OMEGA < 2 pi otherwise."
+  (declare (type fixnum s n) (type double-float omega))
+  (if (zerop s)
+      (values (float n 1d0) 0d0 (/ (* n (- (* (float n 1d0) n) 1)) 12d0))
+      (let* ((x (/ (* s omega) 2))
+             (sx (sin x)) (cx (cos x))
+             (snx (sin (* n x))) (cnx (cos (* n x)))
+             (f (/ snx sx))
+             (f1 (/ (- (* n cnx sx) (* snx cx)) (* sx sx)))   ; df/dx
+             (f2 (- (* (- 1 (* (float n 1d0) n)) f) (/ (* 2 cx f1) sx)))) ; d2f/dx2
+        (values f (* -0.5d0 f1) (* -0.25d0 f2)))))
+
+(defun harmonic-gram (n omega harmonics previous)
+  "The Gram matrix (M x M, row-major, full) of the harmonic design (see
+above) over N samples, by the closed forms of DIRICHLET-SUMS: O(HARMONICS^2)."
+  (declare (type fixnum n harmonics) (type double-float omega))
+  (let* ((m (+ 1 (* 2 harmonics) (if previous 1 0)))
+         (gram (make-array (* m m) :element-type 'double-float :initial-element 0d0))
+         (top (* 2 harmonics))
+         (dd (make-array (1+ top) :element-type 'double-float))
+         (tt (make-array (1+ top) :element-type 'double-float))
+         (uu (make-array (1+ top) :element-type 'double-float)))
+    (dotimes (s (1+ top))
+      (multiple-value-bind (d tsum u) (dirichlet-sums s omega n)
+        (setf (aref dd s) d (aref tt s) tsum (aref uu s) u)))
+    (labels ((ci (k) (- (* 2 k) 1))
+             (si (k) (* 2 k))
+             (put (i j v) (setf (aref gram (+ (* i m) j)) v
+                                (aref gram (+ (* j m) i)) v))
+             (tsigned (s) (if (minusp s) (- (aref tt (- s))) (aref tt s))))
+      (put 0 0 (float n 1d0))
+      (loop for k from 1 to harmonics
+            do (put 0 (ci k) (aref dd k))
+               (loop for j from 1 to k
+                     do (let ((minus (aref dd (- k j))) (plus (aref dd (+ k j))))
+                          (put (ci j) (ci k) (* 0.5d0 (+ minus plus)))
+                          (put (si j) (si k) (* 0.5d0 (- minus plus))))))
+      (when previous
+        (let ((dcol (1- m)))
+          (flet ((a (k) (aref previous (ci k)))
+                 (b (k) (aref previous (si k))))
+            (put 0 dcol (- (loop for k from 1 to harmonics
+                                 sum (* k (a k) (aref tt k)) of-type double-float)))
+            (loop for j from 1 to harmonics
+                  do (put (ci j) dcol
+                          (- (loop for k from 1 to harmonics
+                                   sum (* k (a k) 0.5d0 (+ (aref tt (+ k j)) (tsigned (- k j))))
+                                   of-type double-float)))
+                     (put (si j) dcol
+                          (loop for k from 1 to harmonics
+                                sum (* k (b k) 0.5d0 (+ (aref tt (+ j k)) (tsigned (- j k))))
+                                of-type double-float)))
+            (put dcol dcol
+                 (loop for k from 1 to harmonics
+                       sum (loop for l from 1 to harmonics
+                                 sum (let ((minus (aref uu (abs (- k l)))) (plus (aref uu (+ k l))))
+                                       (* k l 0.5d0
+                                          (+ (* (b k) (b l) (+ minus plus))
+                                             (* (a k) (a l) (- minus plus)))))
+                                 of-type double-float)
+                       of-type double-float))))))
+    gram))
+
+(defun harmonic-gram-direct (n omega harmonics previous)
+  "HARMONIC-GRAM by summing the products of the design's rows over the N
+samples, O(n HARMONICS^2): the check on the closed forms."
+  (let* ((m (+ 1 (* 2 harmonics) (if previous 1 0)))
+         (centre (/ (1- n) 2d0))
+         (row (make-array m :element-type 'double-float))
+         (gram (make-array (* m m) :element-type 'double-float :initial-element 0d0)))
+    (dotimes (tt n)
+      (fill-harmonic-row row (- tt centre) omega harmonics previous)
+      (dotimes (i m)
+        (dotimes (j m)
+          (incf (aref gram (+ (* i m) j)) (* (aref row i) (aref row j))))))
+    gram))
+
 (defun harmonic-fit (x omega harmonics previous who)
   "Least-squares coefficients of DC and HARMONICS cos/sin pairs at OMEGA
 (radians per sample, time centred on the window) for X; with PREVIOUS, one
-more coefficient, the linearised frequency correction dw."
+more coefficient, the linearised frequency correction dw. The Gram matrix is
+HARMONIC-GRAM's closed form; the projections are summed over X."
   (declare (type dvec x) (type double-float omega) (type fixnum harmonics))
   (let* ((n (length x))
          (m (+ 1 (* 2 harmonics) (if previous 1 0)))
          (centre (/ (1- n) 2d0))
          (row (make-array m :element-type 'double-float))
-         (gram (make-array (* m m) :element-type 'double-float :initial-element 0d0))
          (rhs (make-array m :element-type 'double-float :initial-element 0d0)))
-    (declare (type fixnum n m))
+    (declare (type fixnum n m) (type dvec row rhs))
     (dotimes (tt n)
       (fill-harmonic-row row (- tt centre) omega harmonics previous)
       (let ((v (aref x tt)))
         (dotimes (i m)
-          (let ((ri (aref row i)))
-            (declare (type double-float ri))
-            (incf (aref rhs i) (* ri v))
-            (loop for j of-type fixnum from i below m
-                  do (incf (aref gram (+ (* i m) j)) (* ri (aref row j))))))))
-    (solve-normal-equations gram rhs m who)))
+          (incf (aref rhs i) (* (aref row i) v)))))
+    (solve-normal-equations (harmonic-gram n omega harmonics previous) rhs m who)))
 
 (defparameter +fit-max-iterations+ 50)
 
@@ -408,27 +494,43 @@ more coefficient, the linearised frequency correction dw."
   "How far, in bins of the analysis length (sr/N), the fitted f0 may end up
 from the requested one before the fit signals MEASUREMENT-ERROR.")
 
+(defun fittable-harmonics (f sr n)
+  "The number of harmonics k f of F that lie more than one bin (SR/N) below
+Nyquist. Harmonics closer to Nyquist (one exactly at it, when SR/(2F) is an
+integer) are left out of the fit: there the cos and sin columns are nearly
+parallel to (-1)^t and to nothing, so the fit is degenerate."
+  (loop for k from 1 while (< (* k f) (- (/ sr 2) (/ sr n))) finally (return (1- k))))
+
 (defun fit-harmonic-model (x sr f0 harmonics who)
   "Least-squares fit to X of DC and HARMONICS cos/sin pairs (NIL: every
-harmonic of f0 below Nyquist) with f0 refined, IEEE 1057 four-parameter
-style. F0 starts at the parabolic-interpolated Blackman-Harris FFT peak near
-F0 (this also checks the 4-period minimum); then each iteration fits the
-model together with a linearised frequency term (the derivative of the
-previous fit's harmonic model with respect to omega) and moves omega by its
+harmonic of f0 more than one bin, sr/N, below Nyquist; see
+FITTABLE-HARMONICS) with f0 refined, IEEE 1057 four-parameter style. F0
+starts at the parabolic-interpolated Blackman-Harris FFT peak near F0 (this
+also checks the 4-period minimum); then each iteration fits the model
+together with a linearised frequency term (the derivative of the previous
+fit's harmonic model with respect to omega) and moves omega by its
 coefficient, until the phase drift of the correction over the window is
-under 1e-10 rad. Time is centred on the window; the normal equations are
-solved by Cholesky on unit-norm columns.
+under 1e-10 rad. With HARMONICS NIL the harmonic count is recounted at every
+refined f0 (so a starting estimate just below a round f0 and a fitted one
+just above choose the same rule). Time is centred on the window; the Gram
+matrix is in closed form (HARMONIC-GRAM), so a fit costs O(N K) for the
+projections plus O(K^2) for the Gram matrix and O(K^3) for the solution;
+the normal equations are solved by Cholesky on unit-norm columns.
 
 Returns (values residual-energy fundamental-energy fitted-f0 harmonics
 iterations), the energies summed over X's samples. Signals
-MEASUREMENT-ERROR if the fit does not converge, puts a harmonic at Nyquist,
-or ends more than 3 bins (of sr/N) from F0."
+MEASUREMENT-ERROR if the fit does not converge, if no harmonic fits below
+Nyquist, if a given HARMONICS puts a harmonic at Nyquist, or if f0 ends more
+than 3 bins (of sr/N) from F0."
   (let* ((n (length x))
          (start (fft-peak-frequency x sr f0 who))
-         (harmonics (or harmonics
-                        (loop for k from 1 while (< (* k start) (/ sr 2)) finally (return (1- k)))))
+         (auto (null harmonics))
+         (harmonics (or harmonics (fittable-harmonics start sr n)))
          (omega (/ (* 2 pi start) sr))
          (iterations 0))
+    (when (< harmonics 1)
+      (measurement-error "~(~A~): f0 ~F Hz is within one bin (~F Hz) of Nyquist; no harmonic can be fitted."
+                         who start (/ sr n)))
     (let ((coefs (harmonic-fit x omega harmonics nil who)))
       (loop
         (when (>= iterations +fit-max-iterations+)
@@ -436,13 +538,21 @@ or ends more than 3 bins (of sr/N) from F0."
                              who iterations (/ (* omega sr) (* 2 pi))))
         (incf iterations)
         (let* ((extended (harmonic-fit x omega harmonics coefs who))
-               (dw (aref extended (1- (length extended)))))
+               (dw (aref extended (1- (length extended))))
+               (recounted nil))
           (incf omega dw)
-          (when (>= (* harmonics omega) pi)
-            (measurement-error "~(~A~): the fitted frequency ~F Hz puts harmonic ~D at Nyquist."
-                               who (/ (* omega sr) (* 2 pi)) harmonics))
+          (if auto
+              (let ((k (fittable-harmonics (/ (* omega sr) (* 2 pi)) sr n)))
+                (when (< k 1)
+                  (measurement-error "~(~A~): the fitted frequency ~F Hz is within one bin of Nyquist."
+                                     who (/ (* omega sr) (* 2 pi))))
+                (unless (= k harmonics)
+                  (setf harmonics k recounted t)))
+              (when (>= (* harmonics omega) pi)
+                (measurement-error "~(~A~): the fitted frequency ~F Hz puts harmonic ~D at Nyquist."
+                                   who (/ (* omega sr) (* 2 pi)) harmonics)))
           (setf coefs (harmonic-fit x omega harmonics nil who))
-          (when (< (abs (* dw n)) 1d-10) (return))))
+          (when (and (not recounted) (< (abs (* dw n)) 1d-10)) (return))))
       (let ((fitted (/ (* omega sr) (* 2 pi))))
         (when (> (abs (- fitted f0)) (* +fit-max-deviation-bins+ (/ sr n)))
           (measurement-error "~(~A~): the signal's fundamental fits at ~,4F Hz, more than ~D bins (~,4F Hz) from the requested ~F Hz."
@@ -466,7 +576,8 @@ to SIGNAL's total energy.
 
 Method: FIT-HARMONIC-MODEL with every harmonic k f0 below Nyquist, a
 least-squares harmonic fit in the style of IEEE 1057's four-parameter sine
-fit over the whole signal, with f0 refined (from the parabolic-interpolated
+fit over the whole signal (harmonics within one bin, sr/N, of Nyquist are
+left out, so energy there counts as alias energy), with f0 refined (from the parabolic-interpolated
 FFT peak, then by a linearised frequency term until it converges). The fitted
 DC and harmonics are subtracted; the residual's energy over the total is the
 result. So an oscillator slightly off F0 is not counted as aliasing; anything

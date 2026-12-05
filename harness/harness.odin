@@ -13,7 +13,8 @@ package harness
 // failure; ah_open and ah_new return nil on failure. After any failure the
 // message is in ah_last_error (per thread).
 //
-//   ah_open(path, sample_rate) -> lib           loads the library: shared_size and load of every descriptor
+//   ah_open(path, sample_rate, block_size) -> lib  loads the library: shared_size and load of every descriptor
+//   ah_block_size(lib) -> i32                   the Load_Env.block_size the library was loaded with
 //   ah_close(lib)                               safe on nil; free every instance first
 //   ah_num_defs(lib) -> i32
 //   ah_def_info(lib, i, out: ^Def_Info) -> i32  pointers in Def_Info live as long as lib
@@ -47,8 +48,12 @@ package harness
 // (PORT_REPLACE), zero elsewhere. Inputs are copied in; a nil `inputs`, or a nil
 // channel in it, reads as zeros.
 //
-// Load_Env.block_size is 0: ah_open is not told the block size the library was
-// built for (the Lisp side records it and checks it before ah_run).
+// Load_Env.block_size is ah_open's block_size, the block size the library was
+// built for (a power of two); the Lisp side also records it and checks it
+// before ah_run. ah_block_size reads it back from the Load_Env given to load.
+//
+// Every export that sets up a context frees its temporary allocator on return
+// (load_library and set_error format with it).
 
 import "base:runtime"
 import "core:fmt"
@@ -71,6 +76,7 @@ Def_Info :: struct {
 Lib :: struct {
 	defs:        [dynamic]^core.Loaded_Def,
 	sample_rate: f64,
+	env:         abi.Load_Env, // as given to every descriptor's load
 }
 
 Held_Event :: struct {
@@ -112,8 +118,9 @@ ah_now_ns :: proc "c" () -> u64 {
 }
 
 @(export)
-ah_open :: proc "c" (path: cstring, sample_rate: f64) -> rawptr {
+ah_open :: proc "c" (path: cstring, sample_rate: f64, block_size: i32) -> rawptr {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	if path == nil {
 		set_error(AH_ERR_ARG, "ah_open: path is null")
 		return nil
@@ -122,14 +129,18 @@ ah_open :: proc "c" (path: cstring, sample_rate: f64) -> rawptr {
 		set_error(AH_ERR_ARG, "ah_open: sample rate %v is not positive", sample_rate)
 		return nil
 	}
+	if !is_pow2(int(block_size)) {
+		set_error(AH_ERR_ARG, "ah_open: block size %d is not a power of two", block_size)
+		return nil
+	}
 	lib := new(Lib)
 	lib.sample_rate = sample_rate
-	env := abi.Load_Env {
+	lib.env = abi.Load_Env {
 		struct_size = size_of(abi.Load_Env),
 		sample_rate = sample_rate,
-		block_size  = 0,
+		block_size  = int(block_size),
 	}
-	err, msg := core.load_library(string(path), &env, &lib.defs)
+	err, msg := core.load_library(string(path), &lib.env, &lib.defs)
 	defer delete(msg)
 	if err != .None {
 		set_error(AH_ERR_ARG, "%s", msg)
@@ -141,8 +152,16 @@ ah_open :: proc "c" (path: cstring, sample_rate: f64) -> rawptr {
 }
 
 @(export)
+ah_block_size :: proc "c" (lib: rawptr) -> i32 {
+	l := (^Lib)(lib)
+	if l == nil {return 0}
+	return i32(l.env.block_size)
+}
+
+@(export)
 ah_close :: proc "c" (lib: rawptr) {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	l := (^Lib)(lib)
 	if l == nil {return}
 	for d in l.defs {core.unload_def(d)}
@@ -160,6 +179,7 @@ ah_num_defs :: proc "c" (lib: rawptr) -> i32 {
 @(export)
 ah_def_info :: proc "c" (lib: rawptr, i: i32, out: ^Def_Info) -> i32 {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	l := (^Lib)(lib)
 	if l == nil || out == nil {return set_error(AH_ERR_ARG, "ah_def_info: null argument")}
 	if i < 0 || int(i) >= len(l.defs) {
@@ -180,6 +200,7 @@ ah_def_info :: proc "c" (lib: rawptr, i: i32, out: ^Def_Info) -> i32 {
 @(export)
 ah_new :: proc "c" (lib: rawptr, def: i32) -> rawptr {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	l := (^Lib)(lib)
 	if l == nil {
 		set_error(AH_ERR_ARG, "ah_new: library is null")
@@ -204,6 +225,7 @@ ah_new :: proc "c" (lib: rawptr, def: i32) -> rawptr {
 @(export)
 ah_free :: proc "c" (inst: rawptr) {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	n := (^Instance)(inst)
 	if n == nil {return}
 	free(n.state)
@@ -214,6 +236,7 @@ ah_free :: proc "c" (inst: rawptr) {
 @(export)
 ah_start :: proc "c" (inst: rawptr, start_offset: i32, start_frac: f64, nargs: i32, idx: [^]u16, vals: [^]f64) -> i32 {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	n := (^Instance)(inst)
 	if n == nil {return set_error(AH_ERR_ARG, "ah_start: instance is null")}
 	if n.started {return set_error(AH_ERR_STATE, "ah_start: the instance was already started")}
@@ -240,6 +263,9 @@ ah_start :: proc "c" (inst: rawptr, start_offset: i32, start_frac: f64, nargs: i
 	}
 	d.start(n.state, n.def.shared, &args)
 	n.started = true
+	// Room for held events, so holding them does not allocate per block
+	// (ah_run reserves more up front if a call brings more).
+	reserve(&n.held, core.NODE_EVENT_CAPACITY)
 	return 0
 }
 
@@ -271,6 +297,7 @@ ah_run :: proc "c" (
 	ev_frac: [^]f32,
 ) -> i32 {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	n := (^Instance)(inst)
 	if n == nil {return set_error(AH_ERR_ARG, "ah_run: instance is null")}
 	if !n.started {return set_error(AH_ERR_STATE, "ah_run: ah_start was not called")}
@@ -313,6 +340,7 @@ ah_run :: proc "c" (
 	for c in 0 ..< num_ch {channels[c] = scratch[c * bs:]}
 	max_events := int(nevents) + len(n.held)
 	ev_mem, _ := mem.alloc(max(max_events, 1) * core.PARAM_EVENT_SIZE, core.BUFFER_ALIGN)
+	if !n.running {reserve(&n.held, max_events)} // every event of this call may be held
 	defer free(ev_mem)
 	events := ([^]u8)(ev_mem)
 
@@ -398,6 +426,7 @@ ah_run :: proc "c" (
 @(export)
 ah_fft_real :: proc "c" (n: i64, x: [^]f64, re: [^]f64, im: [^]f64) -> i32 {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	if x == nil || re == nil || im == nil {return set_error(AH_ERR_ARG, "ah_fft_real: null buffer")}
 	if n < 2 || n > 1 << dsp.MAX_FFT_LOG2 || n & (n - 1) != 0 {
 		return set_error(AH_ERR_ARG, "ah_fft_real: size %d is not a power of two in [2, 2^%d]", n, dsp.MAX_FFT_LOG2)
@@ -414,6 +443,7 @@ ah_fft_real :: proc "c" (n: i64, x: [^]f64, re: [^]f64, im: [^]f64) -> i32 {
 @(export)
 ah_window_fill :: proc "c" (kind: i32, n: i64, out: [^]f64) -> i32 {
 	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	if n < 0 || (n > 0 && out == nil) {return set_error(AH_ERR_ARG, "ah_window_fill: bad buffer (n %d)", n)}
 	w: dsp.Window
 	switch kind {

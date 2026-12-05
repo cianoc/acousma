@@ -1,6 +1,5 @@
 (defpackage #:acousma/measure
   (:use #:cl)
-  (:nicknames #:am)
   (:local-nicknames (#:ac #:acousma))
   (:export
    ;; The harness (harness.lisp)
@@ -14,6 +13,7 @@
    #:library-block-size
    #:library-sample-rate
    #:library-defs
+   #:library-load-block-size
    #:synthdef-info
    #:synthdef-info-name
    #:synthdef-info-params

@@ -98,6 +98,15 @@ returns (values failed-descriptions passed-descriptions)."
     (values (loop for r in leaves when (eq (status r) :failed) collect (or (description r) ""))
             (loop for r in leaves when (eq (status r) :passed) collect (or (description r) "")))))
 
+(defun number-after (prefix string)
+  "The real printed right after PREFIX in STRING, or NIL."
+  (let ((start (search prefix string)))
+    (when start
+      (let ((*read-default-float-format* 'double-float)
+            (*read-eval* nil))
+        (let ((x (ignore-errors (read-from-string string nil nil :start (+ start (length prefix))))))
+          (and (realp x) x))))))
+
 (define-test contract-catches-a-bad-ugen
   (let ((package (make-package (format nil "ACOUSMA/CONTRACT-TESTS/BAD-~D" (get-universal-time))
                                :use '())))
@@ -114,8 +123,15 @@ returns (values failed-descriptions passed-descriptions)."
              (when bad-gain
                (let ((failed (run-quietly (find-test bad-gain package))))
                  (true failed "bad-gain passed its contract")
+                 ;; Each failure is the bound check proper, with the peak it
+                 ;; measured (1e7 times white noise), not an error or a run
+                 ;; that did not finish.
                  (dolist (d failed)
-                   (true (search "contract 2 (bounded)" d) "bad-gain failed elsewhere: ~A" d))
+                   (true (search "contract 2 (bounded)" d) "bad-gain failed elsewhere: ~A" d)
+                   (true (search "output must be finite with |y| <= 1000000.0; peak |y| = " d)
+                         "bad-gain: not the bound check: ~A" d)
+                   (let ((peak (number-after "peak |y| = " d)))
+                     (true (and peak (< 1d6 peak 1d7)) "bad-gain: peak ~S in ~A" peak d)))
                  (when failed
                    (let ((d (first failed)))
                      (true (search "BAD-GAIN" (string-upcase d)) "~A does not name the ugen" d)
@@ -125,8 +141,14 @@ returns (values failed-descriptions passed-descriptions)."
              (when drifting-osc
                (let ((failed (run-quietly (find-test drifting-osc package))))
                  (true failed "drifting-osc passed its contract")
+                 ;; Each failure is the frequency comparison, not a measurement
+                 ;; error: at rate sr it runs at 1000 sr / 48000 Hz.
                  (dolist (d failed)
-                   (true (search "contract 4 (sample rate)" d) "drifting-osc failed elsewhere: ~A" d))
+                   (true (search "contract 4 (sample rate)" d) "drifting-osc failed elsewhere: ~A" d)
+                   (let ((sr (number-after ": at " d))
+                         (f (number-after "fundamental frequency " d)))
+                     (true (and sr f (<= (abs (- f (/ (* 1000d0 sr) 48000))) 0.05d0))
+                           "drifting-osc: not the frequency comparison, or the wrong frequency: ~A" d)))
                  ;; It is right at 48 kHz only.
                  (is = 2 (length failed) "failures: ~S" failed)
                  (true (some (lambda (d) (search "44100" d)) failed) "44.1 kHz not reported: ~S" failed)

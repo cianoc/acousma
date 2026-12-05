@@ -31,11 +31,12 @@
           (is = 4000 (length left))
           (true (typep left '(simple-array double-float (*))))
           (true (every #'zerop (subseq left 0 100)))
-          (flet ((max-error (got want)
+          ;; Bit for bit, as the engine matches the reference (e2e-tests.lisp).
+          (flet ((mismatches (got want)
                    (loop for i from 100 below 4000
-                         maximize (abs (- (aref got i) (aref want i))))))
-            (true (<= (max-error left ref-left) 1d-12) "left differs by ~A" (max-error left ref-left))
-            (true (<= (max-error right ref-right) 1d-12) "right differs by ~A" (max-error right ref-right))))))))
+                         count (/= (ac::double-bits (aref got i)) (ac::double-bits (aref want i))))))
+            (is = 0 (mismatches left ref-left) "left: ~D samples differ" (mismatches left ref-left))
+            (is = 0 (mismatches right ref-right) "right: ~D samples differ" (mismatches right ref-right))))))))
 
 (define-test harness-block-size-mismatch
   (with-test-tone-library (lib 64)
@@ -47,6 +48,53 @@
         (let ((msg (princ-to-string err)))
           (true (search "64" msg) "~S does not name 64" msg)
           (true (search "128" msg) "~S does not name 128" msg))))))
+
+(define-test harness-load-block-size
+  ;; ah_open passes the block size to every descriptor's load
+  ;; (Load_Env.block_size); the harness reads it back from that Load_Env.
+  (with-test-tone-library (lib 64)
+    (is = 64 (am:library-load-block-size lib)))
+  (with-test-tone-library (lib 128)
+    (is = 128 (am:library-load-block-size lib)))
+  (at::with-scratch-synthdef-cache (cache)
+    (at::define-test-tone)
+    (fail (am:open-synthdef-library (ac:build-synthdef 'at::test-tone :block-size 64) :block-size 48)
+        am:harness-error)))
+
+(define-test harness-event-checks
+  (with-test-tone-library (lib 64)
+    ;; An event at or after :frames is refused, not dropped.
+    (fail (am:run-synthdef lib :frames 64 :events '((64 :cutoff 500d0))) am:harness-error)
+    (fail (am:run-synthdef lib :frames 64 :events '((100 :cutoff 500d0))) am:harness-error)
+    (true (am:run-synthdef lib :frames 64 :events '((63 :cutoff 500d0))))
+    ;; frac must be in [0, 1); one that rounds to 1.0 as a single float is
+    ;; clamped below 1 (ah_run would refuse 1.0).
+    (fail (am:run-synthdef lib :frames 64 :events '((10 :cutoff 500d0 1))) am:harness-error)
+    (fail (am:run-synthdef lib :frames 64 :events '((10 :cutoff 500d0 -0.5d0))) am:harness-error)
+    (is = 1f0 (coerce 0.99999999d0 'single-float))
+    (true (am:run-synthdef lib :frames 64 :events '((10 :cutoff 500d0 0.99999999d0))))))
+
+(define-test run-synthdef-single-float-args
+  ;; A single float parameter value means the double of its decimal, as PLAY
+  ;; converts it: :q 0.707 gives 0.707d0, not 0.7070000171661377d0.
+  (at::with-scratch-synthdef-cache (cache)
+    (let ((lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'lpf :block-size 64))
+                                         :block-size 64))
+          (x (test-input-signal 2048)))
+      (unwind-protect
+           (flet ((run (&rest args)
+                    (first (am:run-synthdef lib :frames 2048 :inputs (list x) :args args)))
+                  (run-event (q)
+                    (first (am:run-synthdef lib :frames 2048 :inputs (list x)
+                                                :events (list (list 100 :q q))))))
+             (let ((single (run :q 0.707f0))
+                   (decimal (run :q 0.707d0))
+                   (widened (run :q (coerce 0.707f0 'double-float))))
+               (true (equalp single decimal) ":q 0.707 differs from :q 0.707d0")
+               (false (equalp single widened) ":q 0.707 ran as ~A" (coerce 0.707f0 'double-float)))
+             (true (equalp (run-event 0.707f0) (run-event 0.707d0))
+                   "an event setting :q 0.707 differs from 0.707d0"))
+        (am:close-synthdef-library lib)))))
 
 (define-test harness-unknown-param
   (with-test-tone-library (lib 64)
@@ -288,6 +336,22 @@ Hermitian spectrum split as real and imaginary parts)."
       (true (> (* 20 (log (/ (abs (aref y peak-at)) sidelobe) 10)) 40)
             "peak-to-sidelobe ~A dB" (* 20 (log (/ (abs (aref y peak-at)) sidelobe) 10))))))
 
+(define-test exp-sweep-deconvolves-unfaded
+  ;; Without a fade (the default) the abrupt ends ripple more, but the peak
+  ;; is still at lag n - 1 and stands more than 35 dB above any sidelobe
+  ;; more than 32 samples away.
+  (let* ((n 8192) (sr 48000d0)
+         (sweep (am:exp-sweep n 100d0 20000d0 sr))
+         (inverse (am:exp-sweep-inverse n 100d0 20000d0 sr))
+         (y (complex-product-ifft sweep inverse))
+         (peak-at (position (reduce #'max y :key #'abs) y :key #'abs)))
+    (is = (1- n) peak-at)
+    (let* ((sidelobe (loop for i from 0 below (length y)
+                           unless (<= (abs (- i peak-at)) 32)
+                             maximize (abs (aref y i))))
+           (ratio (* 20 (log (/ (abs (aref y peak-at)) sidelobe) 10))))
+      (true (> ratio 35) "peak-to-sidelobe ~A dB" ratio))))
+
 (define-test bin-sine-on-bin
   (let* ((n 1024) (bin 37)
          (x (am:bin-sine n bin)))
@@ -445,14 +509,29 @@ Hermitian spectrum split as real and imaginary parts)."
            (got (am:group-delay-at r 0)))
       (true (<= (abs (- got want)) 0.01d0) "group delay ~A, want ~A" got want))))
 
+(defun svf-highpass-cutoff (freq q sr)
+  "The -3.01 dB frequency of the SVF highpass at FREQ, Q (bilinear, prewarped
+at FREQ): the analog prototype s^2 / (s^2 + s/Q + 1) is at half power where
+W^2 = u solves u^2 + (2 - 1/Q^2) u - 1 = 0, and W = tan(pi f/sr) / tan(pi
+FREQ/sr)."
+  (let* ((b (- 2 (/ 1 (* q q))))
+         (u (/ (+ (- b) (sqrt (+ (* b b) 4))) 2))
+         (w (sqrt u)))
+    (/ (* sr (atan (* w (tan (/ (* pi freq) sr))))) pi)))
+
 (define-test other-characteristic-frequencies
+  ;; The hpf's -3.01 dB point is 1000.15 Hz (Q 0.707 is just under 1/sqrt 2);
+  ;; the SVF bandpass peaks at FREQ exactly (bilinear, prewarped at FREQ).
+  ;; Both are between bins (0.73 Hz) of the 65536-point response.
   (with-measurement-cache
     (let ((hpf (am:characteristic-frequency '(hpf :freq 1000 :q 0.707d0) :cutoff))
+          (hpf-want (svf-highpass-cutoff 1000d0 0.707d0 48000d0))
           (bpf (am:characteristic-frequency '(bpf :freq 2000 :q 4) :center))
           (sin (am:characteristic-frequency '(sin-osc :freq 1000) :fundamental))
           (saw (am:characteristic-frequency '(saw :freq 440) :fundamental :sample-rate 44100)))
-      (true (<= (abs (- hpf 1000)) 1) "hpf cutoff ~A" hpf)
-      (true (<= (abs (- bpf 2000)) 1) "bpf center ~A" bpf)
+      (true (<= (abs (- hpf-want 1000)) 1) "exact hpf cutoff ~A" hpf-want)
+      (true (<= (abs (- hpf hpf-want)) 0.01d0) "hpf cutoff ~A, want ~A" hpf hpf-want)
+      (true (<= (abs (- bpf 2000)) 0.01d0) "bpf center ~A, want 2000" bpf)
       (true (<= (abs (- sin 1000)) 0.05d0) "sin-osc fundamental ~A" sin)
       (true (<= (abs (- saw 440)) 0.05d0) "saw fundamental ~A" saw))))
 
@@ -637,3 +716,77 @@ Hermitian spectrum split as real and imaginary parts)."
                           (* 1d-5 (sin (/ (* 2 pi 1733.3d0 i) sr))))))
     (let ((got (am:alias-energy x 48000 1000)))
       (true (<= (abs (- got -100)) 1) "alias energy ~A dB, want -100 +- 1" got))))
+
+(define-test harmonic-gram-closed-form
+  ;; The closed-form Gram matrix of the harmonic fit against the direct sum
+  ;; of products, at 1234.5 Hz (between bins) over 1000 samples, with the
+  ;; frequency-derivative column for arbitrary previous coefficients. Entries
+  ;; agree to 1e-9 relative to sqrt(G_ii G_jj), the scale of entry ij.
+  (let* ((n 1000) (sr 48000d0) (f0 1234.5d0)
+         (omega (/ (* 2 pi f0) sr))
+         (harmonics (am::fittable-harmonics f0 sr n))
+         (previous (am:white-noise (+ 1 (* 2 harmonics)) :seed 3)))
+    (is = 19 harmonics)
+    (dolist (prev (list nil previous))
+      (let* ((m (+ 1 (* 2 harmonics) (if prev 1 0)))
+             (closed (am::harmonic-gram n omega harmonics prev))
+             (direct (am::harmonic-gram-direct n omega harmonics prev))
+             (worst 0d0))
+        (dotimes (i m)
+          (dotimes (j m)
+            (let ((scale (sqrt (* (aref direct (+ (* i m) i)) (aref direct (+ (* j m) j))))))
+              (setf worst (max worst (/ (abs (- (aref closed (+ (* i m) j))
+                                                (aref direct (+ (* i m) j))))
+                                        scale))))))
+        (true (<= worst 1d-9) "~:[without~;with~] the derivative column: worst relative error ~A"
+              prev worst)))))
+
+(defun periodic-saw (n p &key (shift 0))
+  "y_t = 2 ((t + SHIFT) mod P) / P - 1, exactly periodic."
+  (let ((x (make-array n :element-type 'double-float)))
+    (dotimes (i n x)
+      (setf (aref x i) (- (/ (* 2d0 (mod (+ i shift) p)) p) 1)))))
+
+(define-test alias-energy-at-round-frequencies
+  ;; When sr / (2 f0) is an integer a harmonic sits at Nyquist; it is left out
+  ;; of the fit (with any within one bin of Nyquist) whichever side of f0 the
+  ;; estimate falls, so its energy counts as alias energy.
+  ;;
+  ;; A saw repeating every P samples (P even), y_t = 2t/P - 1, has all its
+  ;; energy on harmonics of sr/P; what is left is the Nyquist component
+  ;; c (-1)^t, c = (1/P) sum y_t (-1)^t = -1/P, against a mean square of
+  ;; (P^2 + 2) / (3 P^2): 10 log10(3 / (P^2 + 2)) dB, -39.31 dB for P = 160
+  ;; (300 Hz at 48 kHz) and -35.23 dB for P = 100 (441 Hz at 44.1 kHz).
+  ;;
+  ;; The saw ugen's output is periodic from its first period on, but its
+  ;; first period may differ: at 300 Hz its phase reaches 0.99999999999999745,
+  ;; not 1, after 160 steps and wraps a sample later, so x_0 = -1 where the
+  ;; steady state has +1 (at 441 Hz, 44.1 kHz it wraps exactly). That
+  ;; difference, energy E1 = sum_{t<P} (x_t - x_{t+P})^2 (4 at 300 Hz, 0 at
+  ;; 441 Hz), is not periodic either. So the residual is n / P^2 (the Nyquist
+  ;; component, the same for the shifted sequence) + E1 (less its tiny
+  ;; projection on the harmonics), over the signal's energy.
+  (loop for (sr p) in '((48000 160) (44100 100))
+        do (let* ((n 65536)
+                  (f0 (/ sr p))
+                  (want (* 10 (log (/ 3d0 (+ (* p p) 2)) 10)))
+                  (got (am:alias-energy (periodic-saw n p :shift 1) sr f0)))
+             (true (<= (abs (- got want)) 0.01d0) "periodic saw at ~A Hz, ~A Hz: ~A dB, want ~A"
+                   f0 sr got want)))
+  (with-measurement-cache
+    (loop for (sr p) in '((48000 160) (44100 100))
+          do (let* ((n 65536)
+                    (f0 (/ sr p))
+                    (x (am:ugen-output (list 'saw :freq f0) n :sample-rate sr))
+                    (first-period (loop for i below p sum (expt (- (aref x i) (aref x (+ i p))) 2)))
+                    (want (* 10 (log (/ (+ (/ n (* p p)) first-period) (energy x)) 10)))
+                    (got (am:alias-energy x sr f0)))
+               (true (<= (abs (- got want)) 0.1d0) "saw ugen at ~A Hz, ~A Hz: ~A dB, want ~A (E1 ~A)"
+                     f0 sr got want first-period))))
+  ;; A pure sine at 300 Hz still measures clean.
+  (let* ((n 65536)
+         (x (make-array n :element-type 'double-float)))
+    (dotimes (i n)
+      (setf (aref x i) (sin (* 2 pi (/ (mod (* 300 i) 48000) 48000d0)))))
+    (let ((got (am:alias-energy x 48000 300)))
+      (true (< got -120) "pure 300 Hz sine alias energy ~A dB" got))))
