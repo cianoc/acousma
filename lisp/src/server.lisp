@@ -74,6 +74,7 @@ notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
   ;; Guards the handle for NOW's timing reads, so NOW never waits behind a
   ;; sender. Lock order: send-lock, then timing-lock.
   (timing-lock (bt2:make-lock :name "acousma timing"))
+  (last-now nil)                        ; the last value NOW returned (under timing-lock)
   (state-lock (bt2:make-lock :name "acousma state"))
   (pending (make-hash-table))
   (next-id 0 :type (unsigned-byte 64))

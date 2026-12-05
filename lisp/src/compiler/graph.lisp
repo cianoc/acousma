@@ -11,7 +11,9 @@
 ;;;;                                    inputs are node ids
 ;;;;   (id :+ a b)  (id :* a b)         n-ary + and * fold left into binary nodes
 ;;;;   (id :- a b)                      n-ary - (two or more arguments) folds left too
+;;;;   (id :neg a)                      unary -, a sign flip (not 0 - a: (- 0d0) is -0d0)
 ;;;;   (id :/ a b)                      binary /; a divisor that is the constant 0 is an error
+;;;;   (id :/ c a)                      unary / is the reciprocal: c is the constant 1d0
 ;;;;   (id :out bus channel ...)        BUS is a literal integer; channels are node ids
 ;;;;
 ;;;; Identical subexpressions are shared: every node but :out is interned on
@@ -122,14 +124,19 @@ exists (when INTERN)."
                 (kop (if (string= name "+") :+ :*)))
             (reduce (lambda (a b) (add-node graph kop (list a b))) ids)))
          ((string= name "-")
-          (when (< (length args) 2)
-            (compile-error form "- needs at least two arguments (there is no negation)."))
+          (when (null args)
+            (compile-error form "- needs at least one argument."))
           (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args)))
-            (reduce (lambda (a b) (add-node graph :- (list a b))) ids)))
+            (if (rest ids)
+                (reduce (lambda (a b) (add-node graph :- (list a b))) ids)
+                (add-node graph :neg ids))))
          ((string= name "/")
-          (unless (= (length args) 2)
-            (compile-error form "/ takes 2 arguments, got ~D." (length args)))
+          (unless (<= 1 (length args) 2)
+            (compile-error form "/ takes 1 or 2 arguments, got ~D." (length args)))
           (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args)))
+            ;; (/ x) is 1 / x: the numerator is the constant 1d0.
+            (when (null (rest ids))
+              (setf ids (list (add-node graph :const (list 1d0)) (first ids))))
             (let ((divisor (aref (graph-nodes graph) (second ids))))
               (when (and (eq (second divisor) :const) (zerop (third divisor)))
                 (compile-error form "Division by zero in ~S." form)))

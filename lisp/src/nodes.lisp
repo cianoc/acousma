@@ -80,18 +80,33 @@ driver, no wall clock): (S + L) / sr, the render position, not extrapolated."
                   (/ (* (- host-now h) sample-rate) 1d9)))
        sample-rate)))
 
+(defun now-at (server timing host-now)
+  "NOW's value for TIMING read at HOST-NOW on SERVER (see TIMING-NOW-SECONDS),
+never less than the last value returned for SERVER (SERVER-LAST-NOW), which
+it records, under SERVER-TIMING-LOCK. The engine stamps each block's host time
+from the device callback, so successive timing records can put a block's
+speaker time slightly earlier than the last one did; the clamp keeps NOW from
+stepping back. (A DLL filter over the timing records replaces it later.)"
+  (let ((value (timing-now-seconds timing host-now (server-sample-rate server))))
+    (bt2:with-lock-held ((server-timing-lock server))
+      (let ((last (server-last-now server)))
+        (when (and last (< value last))
+          (setf value last)))
+      (setf (server-last-now server) value))))
+
 (defun now (&optional (server *server*))
   "The current speaker time in seconds on the session timeline, from the
 engine's timing record (see TIMING-NOW-SECONDS): the render sample being
 heard now plus the output latency. An event scheduled at (+ (NOW) d) is heard
 d seconds later. With the offline :NULL driver there is no wall clock: NOW is
 the render position, and it advances only by rendering. On a real device
-NOW follows the jitter of the callback time the engine stamps from, so it is
-monotonic only offline; and L is nominal: the true render-to-speaker delay of
-a block is count + D (count, the frames ahead of it in its callback, is up
-to the callback size - 1). Reads the record
-under SERVER-TIMING-LOCK, so it never waits for a sender (a full command
-ring holds SERVER-SEND-LOCK)."
+the record follows the jitter of the callback time the engine stamps from, so
+NOW is held at the last value it returned (see NOW-AT): it never steps back,
+though it may pause for a moment when the record does. L is nominal: the true
+render-to-speaker delay of a block is count + D (count, the frames ahead of
+it in its callback, is up to the callback size - 1). Reads the record under
+SERVER-TIMING-LOCK, so it never waits for a sender (a full command ring holds
+SERVER-SEND-LOCK)."
   (let* ((server (current-server server))
          (timing (bt2:with-lock-held ((server-timing-lock server))
                    (let ((handle (server-handle server)))
@@ -99,7 +114,7 @@ ring holds SERVER-SEND-LOCK)."
                      (%ac-timing handle)))))
     (unless timing
       (error "Cannot read the Acousma engine's timing record."))
-    (timing-now-seconds timing (%ac-host-now-ns) (server-sample-rate server))))
+    (now-at server timing (%ac-host-now-ns))))
 
 ;;; Parameters
 
@@ -131,10 +146,22 @@ list of NEW_NODE."
 
 ;;; Synthdef libraries
 
+(defun load-synthdef-entries (entries &key (server *server*))
+  "Sends one LOAD_SYNTHDEF (protocol v3) for ENTRIES, a non-empty list of
+(path descriptor display-name) strings (path may be a pathname), and returns
+its future. The engine opens each library once, checks every entry (the
+library opens, it holds a descriptor of that name, the display name is not
+empty) and, only if all pass, binds every display name to its descriptor in
+one step: a NEW-NODE sent after the reply (or even right after the LOAD, the
+engine handles commands in order) sees all of them. If any entry fails
+nothing is bound and the future signals one ENGINE-ERROR naming each failing
+entry. For a compiled synthdef the descriptor is its hash."
+  (send-command (current-server server) :load-synthdef entries))
+
 (defun ensure-synthdef-loaded (server synthdef)
   "Builds SYNTHDEF for SERVER's block size and makes sure the engine binds
 its display name (SYNTHDEF-LIBRARY-NAME) to that build's hash, sending
-LOAD_SYNTHDEF (and awaiting the reply) unless the hash last sent for that
+one LOAD_SYNTHDEF entry (and awaiting the reply) unless the hash last sent for that
 name on SERVER is this one. The engine keys libraries by hash: a hash it has
 loaded already is only rebound to the name, so a redefinition, a revert, a
 same-named synthdef from another package or another name with an identical
@@ -147,7 +174,8 @@ sent the NEW_NODE that relies on the binding. Returns the library's path."
         ;; Forget the old binding first: if the load fails, the engine's
         ;; binding is unknown, and the next PLAY loads again.
         (remhash name (server-def-hashes server))
-        (await (send-command server :load-synthdef (uiop:native-namestring library) name)
+        (await (load-synthdef-entries (list (list (uiop:native-namestring library) hash name))
+                                      :server server)
                :timeout 60)
         (setf (gethash name (server-def-hashes server)) hash))
       library)))

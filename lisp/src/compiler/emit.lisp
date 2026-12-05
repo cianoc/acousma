@@ -25,7 +25,7 @@
                 (:const :const)
                 (:param :control)
                 (:input :audio)
-                ((:+ :- :* :/) (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
+                ((:+ :- :* :/ :neg) (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
                                  (cond ((member :audio rs) :audio)
                                        ((member :control rs) :control)
                                        (t :const))))
@@ -54,6 +54,7 @@ operation per node)."
     (ecase op
       (:const (format nil "~An~D" prefix id))
       (:param (format nil "s.p[~D]" (first operands)))
+      (:neg (format nil "(-~A)" (control-expression ir (first operands) prefix)))
       ((:+ :- :* :/) (format nil "(~A ~A ~A)"
                              (control-expression ir (first operands) prefix)
                              (symbol-name op)
@@ -287,6 +288,7 @@ EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
              stream 2
              (case op
                (:input (list (format nil "n~D := i~D[i]" id (first operands))))
+               (:neg (list (format nil "n~D := -~A" id (funcall ref (first operands)))))
                ((:+ :- :* :/) (list (format nil "n~D := ~A ~A ~A" id (funcall ref (first operands))
                                             (symbol-name op) (funcall ref (second operands)))))
                (t (multiple-value-bind (coefficient-lines sample-lines) (node-ugen-code node ref)

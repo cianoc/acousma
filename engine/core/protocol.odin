@@ -21,8 +21,8 @@ import "core:encoding/endian"
 // fit, and the payload must be consumed exactly. Encoders return 0 when the
 // buffer is too small and never write past it.
 
-// v2: LOAD_SYNTHDEF carries the display name to bind to the library's hash.
-PROTOCOL_VERSION :: 2
+// v3: LOAD_SYNTHDEF carries a list of entries {path, descriptor, display_name}.
+PROTOCOL_VERSION :: 3
 HEADER_SIZE :: 16
 NEW_NODE_PARAM_SIZE :: 10 // index u16 + value f64
 
@@ -58,18 +58,28 @@ Error_Kind :: enum u16 {
 	bad_param        = 6,
 	not_offline      = 7,
 	io_error         = 8,
+	invalid_argument = 9,
 }
 
 // `time` is speaker time in samples; -1 means "as soon as possible".
 Cmd_Hello :: struct {
 	protocol_version: u32,
 }
-// Loads the library at `path` unless its hash is loaded already, then binds
-// `display_name` to that hash (the latest LOAD wins). An empty display name
-// binds each synthdef in the library to its own descriptor name instead.
-Cmd_Load_Synthdef :: struct {
+// Loads the libraries the entries name (each path once, unless its hashes are
+// loaded already) and binds every entry's display name to the descriptor of
+// that name in its library (the latest bind wins). All entries are validated
+// first; if any fails nothing is bound. The entries stay in their wire form
+// (count entries in entries_raw, each three strings: path, descriptor,
+// display_name), so decoding never allocates; read them with next_load_entry,
+// build them with make_load_cmd.
+Load_Entry :: struct {
 	path:         string,
+	descriptor:   string, // the descriptor's name in its library (the hash, for compiled synthdefs)
 	display_name: string,
+}
+Cmd_Load_Synthdef :: struct {
+	count:       u16, // at least 1
+	entries_raw: []u8,
 }
 Cmd_New_Node :: struct {
 	node_id:    u64,
@@ -314,6 +324,43 @@ put_new_node_param :: proc "contextless" (raw: []u8, i: int, index: u16, value: 
 	endian.put_f64(raw[off + 2:off + 10], .Little, value)
 }
 
+// Reads the entry at byte offset `pos` of a decoded LOAD_SYNTHDEF's entries_raw
+// and advances `pos`. ok is false at the end or on a malformed entry.
+next_load_entry :: proc "contextless" (c: Cmd_Load_Synthdef, pos: ^int) -> (e: Load_Entry, ok: bool) {
+	r := Reader{b = c.entries_raw, pos = pos^, ok = true}
+	e.path = rd_str(&r)
+	e.descriptor = rd_str(&r)
+	e.display_name = rd_str(&r)
+	if !r.ok {return {}, false}
+	pos^ = r.pos
+	return e, true
+}
+
+// Builds a Cmd_Load_Synthdef from `entries` (at least 1, each string at most
+// 65535 bytes); ok is false otherwise. Free with delete_load_cmd.
+make_load_cmd :: proc(entries: []Load_Entry, allocator := context.allocator) -> (c: Cmd_Load_Synthdef, ok: bool) {
+	if len(entries) == 0 || len(entries) > int(max(u16)) {return}
+	size := 0
+	for e in entries {
+		for s in ([3]string{e.path, e.descriptor, e.display_name}) {
+			if len(s) > int(max(u16)) {return}
+			size += 2 + len(s)
+		}
+	}
+	raw := make([]u8, size, allocator)
+	w := Writer{b = raw, ok = true}
+	for e in entries {
+		wr_str(&w, e.path)
+		wr_str(&w, e.descriptor)
+		wr_str(&w, e.display_name)
+	}
+	return Cmd_Load_Synthdef{count = u16(len(entries)), entries_raw = raw}, true
+}
+
+delete_load_cmd :: proc(c: Cmd_Load_Synthdef, allocator := context.allocator) {
+	delete(c.entries_raw, allocator)
+}
+
 // ---------------------------------------------------------------- commands
 
 // Returns (request_id, command, ok). ok is false for any malformed message.
@@ -326,8 +373,16 @@ decode_command :: proc "contextless" (bytes: []u8) -> (request_id: u64, c: Comma
 		c = Cmd_Hello{protocol_version = rd_u32(&r)}
 	case MSG_LOAD_SYNTHDEF:
 		l: Cmd_Load_Synthdef
-		l.path = rd_str(&r)
-		l.display_name = rd_str(&r)
+		l.count = rd_u16(&r)
+		if !r.ok || l.count == 0 {return}
+		l.entries_raw = rd_take(&r, len(body) - r.pos)
+		// The entries must exactly fill the remainder.
+		pos := 0
+		for _ in 0 ..< l.count {
+			_, eok := next_load_entry(l, &pos)
+			if !eok {return}
+		}
+		if pos != len(l.entries_raw) {return}
 		c = l
 	case MSG_NEW_NODE:
 		n: Cmd_New_Node
@@ -391,9 +446,11 @@ encode_command :: proc "contextless" (buf: []u8, request_id: u64, c: Command) ->
 		wr_header(&w, MSG_HELLO, request_id)
 		wr_u32(&w, v.protocol_version)
 	case Cmd_Load_Synthdef:
+		if v.count == 0 {return 0}
 		wr_header(&w, MSG_LOAD_SYNTHDEF, request_id)
-		wr_str(&w, v.path)
-		wr_str(&w, v.display_name)
+		wr_u16(&w, v.count)
+		d := wr_take(&w, len(v.entries_raw))
+		if w.ok {copy(d, v.entries_raw)}
 	case Cmd_New_Node:
 		if len(v.params_raw) != int(v.count) * NEW_NODE_PARAM_SIZE {return 0}
 		wr_header(&w, MSG_NEW_NODE, request_id)
@@ -482,7 +539,7 @@ decode_reply :: proc "contextless" (bytes: []u8) -> (request_id: u64, rep: Reply
 	case MSG_ERROR:
 		e: Reply_Error
 		kind := rd_u16(&r)
-		if kind < u16(Error_Kind.bad_message) || kind > u16(Error_Kind.io_error) {return}
+		if kind < u16(Error_Kind.bad_message) || kind > u16(Error_Kind.invalid_argument) {return}
 		e.kind = Error_Kind(kind)
 		e.node_id = rd_u64(&r)
 		e.message = rd_str(&r)

@@ -167,7 +167,7 @@ test_roundtrip_all :: proc(t: ^testing.T) {
 
 	cmds := [?]Command{
 		Cmd_Hello{protocol_version = 1},
-		Cmd_Load_Synthdef{path = "build/fixtures/test-tone.dylib"},
+		Cmd_Load_Synthdef{count = 1, entries_raw = []u8{0, 0, 0, 0, 0, 0}},
 		Cmd_New_Node{node_id = 0x0002000000000005, def_name = "x", time = -1, frac = 0.25, count = 2, params_raw = params[:]},
 		Cmd_New_Node{node_id = 1, def_name = "", time = 0, frac = 0, count = 0, params_raw = nil},
 		Cmd_Set_Param{node_id = 9, time = 123456789, frac = 0.75, index = 3, value = 1e9},
@@ -207,6 +207,7 @@ test_roundtrip_all :: proc(t: ^testing.T) {
 		Reply_Hello_Ok{client_id = 3, protocol_version = 1, sample_rate = 48000, block_size = 64, num_outputs = 2, output_latency = 128},
 		Reply_Error{kind = .bad_message, node_id = 0, message = ""},
 		Reply_Error{kind = .io_error, node_id = 42, message = "disk full"},
+		Reply_Error{kind = .invalid_argument, node_id = 0, message = "entry 0"},
 		Reply_Late{node_id = 7, late_by = 96},
 	}
 	for r, i in replies {
@@ -242,7 +243,7 @@ test_encode_too_small :: proc(t: ^testing.T) {
 	put_new_node_param(params[:], 0, 0, 220.0)
 	cmds := [?]Command{
 		Cmd_Hello{protocol_version = 1},
-		Cmd_Load_Synthdef{path = "abc"},
+		Cmd_Load_Synthdef{count = 1, entries_raw = []u8{0, 0, 0, 0, 0, 0}},
 		Cmd_New_Node{node_id = 1, def_name = "test-tone", time = 1, frac = 0, count = 1, params_raw = params[:]},
 		Cmd_Set_Param{node_id = 1, time = 1, frac = 0, index = 0, value = 1},
 		Cmd_Free_Node{node_id = 1},
@@ -292,28 +293,51 @@ test_command_request_id :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_protocol_v2_roundtrip :: proc(t: ^testing.T) {
-	testing.expect_value(t, PROTOCOL_VERSION, 2)
+test_protocol_v3_roundtrip :: proc(t: ^testing.T) {
+	testing.expect_value(t, PROTOCOL_VERSION, 3)
 	buf: [256]u8
 
-	n := encode_command(buf[:], 7, Cmd_Load_Synthdef{path = "/cache/0b41c2/synth.dylib", display_name = "test-tone"})
-	// header 16 + (2 + 25) + (2 + 9)
-	testing.expect_value(t, n, HEADER_SIZE + 2 + 25 + 2 + 9)
+	lc, made := make_load_cmd(
+		{{"/cache/0b41c2/synth.dylib", "0b41c2", "test-tone"}, {"/cache/0b41c2/synth.dylib", "7e57b0", "other"}},
+		context.temp_allocator,
+	)
+	testing.expect(t, made)
+	n := encode_command(buf[:], 7, lc)
+	// header 16 + count 2 + 2 * ((2 + 25) + (2 + 6) + (2 + len(name)))
+	testing.expect_value(t, n, HEADER_SIZE + 2 + (27 + 8 + 11) + (27 + 8 + 7))
 	rid, c, ok := decode_command(buf[:n])
 	testing.expect(t, ok)
 	testing.expect_value(t, rid, 7)
 	l, is_load := c.(Cmd_Load_Synthdef)
 	testing.expect(t, is_load)
-	testing.expect_value(t, l.path, "/cache/0b41c2/synth.dylib")
-	testing.expect_value(t, l.display_name, "test-tone")
-	// A v1 LOAD_SYNTHDEF (path only) is malformed now.
+	testing.expect_value(t, l.count, 2)
+	pos := 0
+	e0, ok0 := next_load_entry(l, &pos)
+	testing.expect(t, ok0)
+	testing.expect_value(t, e0, Load_Entry{"/cache/0b41c2/synth.dylib", "0b41c2", "test-tone"})
+	e1, ok1 := next_load_entry(l, &pos)
+	testing.expect(t, ok1)
+	testing.expect_value(t, e1, Load_Entry{"/cache/0b41c2/synth.dylib", "7e57b0", "other"})
+	testing.expect_value(t, pos, len(l.entries_raw))
+	_, more := next_load_entry(l, &pos)
+	testing.expect(t, !more)
+	// A v2 LOAD_SYNTHDEF (path, name, no count) is malformed, and so are a zero
+	// count, a count larger than the entries, and trailing bytes.
 	{
-		v1: [64]u8
-		m := encode_command(v1[:], 7, Cmd_Load_Synthdef{path = "/a.dylib", display_name = ""})
-		// Drop the empty display name's length and patch the size: path only.
-		endian.put_u32(v1[0:4], .Little, u32(m - 2))
-		_, _, ok1 := decode_command(v1[:m - 2])
-		testing.expect(t, !ok1)
+		bad: [128]u8
+		m := encode_command(bad[:], 7, lc)
+		endian.put_u16(bad[HEADER_SIZE:HEADER_SIZE + 2], .Little, 0)
+		_, _, ok_zero := decode_command(bad[:m])
+		testing.expect(t, !ok_zero)
+		endian.put_u16(bad[HEADER_SIZE:HEADER_SIZE + 2], .Little, 3)
+		_, _, ok_many := decode_command(bad[:m])
+		testing.expect(t, !ok_many)
+		endian.put_u16(bad[HEADER_SIZE:HEADER_SIZE + 2], .Little, 1) // the second entry is left over
+		_, _, ok_left := decode_command(bad[:m])
+		testing.expect(t, !ok_left)
+		testing.expect_value(t, encode_command(bad[:], 7, Cmd_Load_Synthdef{}), 0)
+		_, no_entries := make_load_cmd({})
+		testing.expect(t, !no_entries)
 	}
 
 	params: [10]u8
@@ -334,7 +358,7 @@ test_protocol_v2_roundtrip :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_hello_v1_refused :: proc(t: ^testing.T) {
+test_hello_old_versions_refused :: proc(t: ^testing.T) {
 	tr: mem.Tracking_Allocator
 	context.allocator = track_begin(&tr)
 	defer track_end(t, &tr)
@@ -345,10 +369,12 @@ test_hello_v1_refused :: proc(t: ^testing.T) {
 	control_handle_command(&h.c, 1, Cmd_Hello{protocol_version = 1})
 	expect_error(t, &h, 1, .protocol_version, 0)
 	control_handle_command(&h.c, 2, Cmd_Hello{protocol_version = 2})
-	r, ok := last_reply(t, &h, 2)
+	expect_error(t, &h, 2, .protocol_version, 0)
+	control_handle_command(&h.c, 3, Cmd_Hello{protocol_version = 3})
+	r, ok := last_reply(t, &h, 3)
 	if ok {
 		hello, is_hello := r.(Reply_Hello_Ok)
 		testing.expect(t, is_hello)
-		testing.expect_value(t, hello.protocol_version, 2)
+		testing.expect_value(t, hello.protocol_version, 3)
 	}
 }

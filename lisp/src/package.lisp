@@ -63,6 +63,7 @@
    #:ugen-test-synthdef
    ;; Nodes and times (nodes.lisp), offline rendering (render.lisp)
    #:play
+   #:load-synthdef-entries
    #:set-param
    #:free
    #:now

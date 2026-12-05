@@ -4,6 +4,13 @@
 ;;; default *READ-DEFAULT-FLOAT-FORMAT* (single-float), so 440.1 below is a
 ;;; single float. Builds go to a scratch cache under build/, deleted afterwards.
 
+;;; A LOAD_SYNTHDEF entry for synthdef NAME: its library, its hash (the
+;;; descriptor's name) and its display name.
+
+(defun load-entry (name &key (block-size 64))
+  (multiple-value-bind (library hash) (ac:build-synthdef name :block-size block-size)
+    (list (uiop:native-namestring library) hash (ac::synthdef-library-name name))))
+
 (defun ir-ops (ir op)
   (remove op ir :key #'second :test-not #'eq))
 
@@ -110,7 +117,7 @@
         (is = written (file-write-date path)))
       (with-null-server (s)
         ;; An OK reply resolves the future with T; an ERROR reply signals.
-        (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path) "test-tone")
+        (is eq t (ac:await (ac:send-command s :load-synthdef (list (load-entry 'test-tone)))
                            :timeout 10))))))
 
 (define-test concurrent-builds-of-one-synthdef
@@ -136,8 +143,7 @@
         (true (every (lambda (p) (equal p (first results))) results))
         (true (probe-file (first results)))
         (with-null-server (s)
-          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring (first results))
-                                             "test-tone")
+          (is eq t (ac:await (ac:send-command s :load-synthdef (list (load-entry 'test-tone)))
                              :timeout 10))))
       ;; No scratch file is left behind.
       (is equal '() (remove-if (lambda (p) (member (pathname-name p) '("synth") :test #'string=))
@@ -178,11 +184,10 @@
   ;; carry the same signal, at a plausible level for amp 0.25.
   (define-test-tone)
   (with-scratch-synthdef-cache (cache)
-    (let ((path (ac:build-synthdef 'test-tone :block-size 64))
-          (wav (scratch-wav "test-tone")))
+    (let ((wav (scratch-wav "test-tone")))
       (unwind-protect
            (with-null-server (s)
-             (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path) "test-tone") :timeout 10)
+             (ac:await (ac:send-command s :load-synthdef (list (load-entry 'test-tone))) :timeout 10)
              (ac:await (ac:send-command s :new-node 1 "test-tone" -1 0 '(0 440)))
              (ac:await (ac:send-command s :render 4800 (uiop:native-namestring wav) :f64) :timeout 10)
              (let* ((samples (read-wav-f64 wav))
@@ -204,18 +209,14 @@
   (with-scratch-synthdef-cache (cache)
     (with-null-server (s)
       (dolist (name '(const-saw-freq const-output const-lpf-args))
-        (let ((path (ac:build-synthdef name :block-size 64)))
-          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path)
-                                             (string-downcase (symbol-name name)))
-                             :timeout 10)
-              "~S did not load" name))))
+        (is eq t (ac:await (ac:send-command s :load-synthdef (list (load-entry name)))
+                           :timeout 10)
+            "~S did not load" name)))
     ;; The constant output renders exactly 0.25 on bus 0.
     (let ((wav (scratch-wav "const-output")))
       (unwind-protect
            (with-null-server (s)
-             (ac:await (ac:send-command s :load-synthdef
-                                        (uiop:native-namestring (ac:build-synthdef 'const-output :block-size 64))
-                                        "const-output")
+             (ac:await (ac:send-command s :load-synthdef (list (load-entry 'const-output)))
                        :timeout 10)
              (ac:await (ac:send-command s :new-node 1 "const-output" -1 0 '()))
              (ac:await (ac:send-command s :render 128 (uiop:native-namestring wav) :f64) :timeout 10)
@@ -360,11 +361,40 @@ string) of UGEN's metadata."
     (let ((divs (ir-ops ir :/)))
       (is = 1 (length divs))
       (is equal '(0 1) (cddr (first divs)))))
-  (fail (ac:defsynth bad-sub () (out 0 (- 1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-sub () (out 0 (-))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad-div () (out 0 (/ 1 2 3))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-div () (out 0 (/))) 'ac:synth-compile-error)
   ;; - and / are reserved, like + and *.
   (fail (ac::register-ugen '- '() :sample (lambda () '()) :reference (lambda (sr) sr)))
   (fail (ac::register-ugen '/ '() :sample (lambda () '()) :reference (lambda (sr) sr))))
+
+(define-test unary-minus-and-reciprocal-ir
+  (ac:defsynth unary ((x 2))
+    (out 0 (list (- x) (/ x) (- 0d0) (/ x 4))))
+  (let* ((ir (ac:synthdef-ir 'unary))
+         (neg (ir-ops ir :neg))
+         (divs (ir-ops ir :/)))
+    ;; (- x) is one :neg node on the parameter; (- 0d0) another on a constant,
+    ;; not folded.
+    (is = 2 (length neg))
+    (is equal '(0) (cddr (first neg)))
+    (is equal (list :const 0d0) (rest (nth (third (second neg)) ir)))
+    (is = 0 (count :- ir :key #'second))
+    ;; (/ x) is 1d0 / x; (/ x 4) is untouched.
+    (is = 2 (length divs))
+    (let ((const (nth (third (first divs)) ir)))
+      (is equal (list :const 1d0) (rest const))
+      (is = 0 (fourth (first divs))))
+    (is eql 0 (third (second divs)))
+    ;; The constant 1d0 is shared with any other 1d0 in the body.
+    (is = 1 (count '(:const 1d0) ir :key #'rest :test #'equal)))
+  ;; -0d0 and 0d0 are different constants, never merged.
+  (ac:defsynth zeros () (out 0 (list (- 0d0) (- -0d0))))
+  (is = 2 (count :const (ac:synthdef-ir 'zeros) :key #'second))
+  ;; (/ 0) is a division by the constant zero.
+  (fail (ac:defsynth bad-recip () (out 0 (/ 0))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-recip () (out 0 (/ 0d0))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-recip () (out 0 (/ -0d0))) 'ac:synth-compile-error))
 
 (define-test divide-by-constant-zero
   (let ((c (handler-case (progn (ac:defsynth bad () (out 0 (/ 1 0))) nil)

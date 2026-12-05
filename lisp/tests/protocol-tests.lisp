@@ -33,19 +33,29 @@
                              #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x80 #x6b #x40))))
 
 (define-test encode-load-synthdef
-  ;; Protocol v2: path, then the display name bound to the library's hash.
-  (true (octet-equal (ac:encode-command 2 3 "/a.dylib" "x")
-                     (octets #x1d #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+  ;; Protocol v3: a u16 entry count, then per entry the path, the descriptor
+  ;; name and the display name.
+  (true (octet-equal (ac:encode-command 2 3 '(("/a.dylib" "h" "x")))
+                     (octets #x22 #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x01 #x00
                              #x08 #x00 #x2f #x61 #x2e #x64 #x79 #x6c #x69 #x62
+                             #x01 #x00 #x68
                              #x01 #x00 #x78)))
+  (true (octet-equal (ac:encode-command 2 4 '(("/a" "h" "x") ("/a" "i" "y")))
+                     (octets #x26 #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x04 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x02 #x00
+                             #x02 #x00 #x2f #x61  #x01 #x00 #x68  #x01 #x00 #x78
+                             #x02 #x00 #x2f #x61  #x01 #x00 #x69  #x01 #x00 #x79)))
   ;; Keyword type names and pathnames work too.
-  (true (octet-equal (ac:encode-command :load-synthdef 3 #p"/a.dylib" "x")
-                     (ac:encode-command 2 3 "/a.dylib" "x")))
-  ;; The path alone is a v1 message.
-  (fail (ac:encode-command :load-synthdef 3 "/a.dylib")))
+  (true (octet-equal (ac:encode-command :load-synthdef 3 (list (list #p"/a.dylib" "h" "x")))
+                     (ac:encode-command 2 3 '(("/a.dylib" "h" "x")))))
+  ;; A v2 message (path and name), no entries, or a short entry is refused.
+  (fail (ac:encode-command :load-synthdef 3 "/a.dylib" "x"))
+  (fail (ac:encode-command :load-synthdef 3 '()))
+  (fail (ac:encode-command :load-synthdef 3 '(("/a.dylib" "x")))))
 
-(define-test protocol-version-2
-  (is = 2 ac:+protocol-version+))
+(define-test protocol-version-3
+  (is = 3 ac:+protocol-version+))
 
 (define-test encode-new-node-no-params
   (true (octet-equal (ac:encode-command :new-node 2 1 "x" -1 0d0 '())
@@ -87,7 +97,7 @@
   (fail (ac:encode-command 5 1 -2 0 0))          ; node id must be u64
   (fail (ac:encode-command 6 1 0 "x" 2))         ; format 0 or 1
   (fail (ac:encode-command 3 1 1 "x" 0 0 '(0)))  ; odd parameter list
-  (fail (ac:encode-command 2 1 (make-string 70000 :initial-element #\a)))) ; string > u16
+  (fail (ac:encode-command 2 1 (list (list (make-string 70000 :initial-element #\a) "h" "x"))))) ; string > u16
 
 (define-test decode-ok
   (is equal '(:type :ok :request-id 7)
@@ -119,6 +129,14 @@
                     #x0c #x00 #x6e #x6f #x20 #x73 #x75 #x63 #x68 #x20 #x6e #x6f #x64 #x65))))
     (is equal '(:type :error :request-id 9 :kind :unknown-node :node-id 3 :message "no such node") r)))
 
+(define-test decode-invalid-argument-error
+  (let ((r (ac:decode-reply
+            (octets #x1c #x00 #x00 #x00 #x66 #x00 #x00 #x00 #x09 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                    #x09 #x00
+                    #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                    #x00 #x00))))
+    (is equal '(:type :error :request-id 9 :kind :invalid-argument :node-id 0 :message "") r)))
+
 (define-test decode-late
   (is equal '(:type :late :request-id 0 :node-id #x0001000000000002 :late-by 37)
       (ac:decode-reply
@@ -139,9 +157,9 @@
                                  #x02 #x00 #x00 #x00 #x00 #x00 #x01 #x00
                                  #x25 #x00 #x00 #x00 #x00 #x00 #x00))
       'ac:malformed-message)
-  ;; ERROR with kind 9 (out of range).
+  ;; ERROR with kind 10 (out of range).
   (fail (ac:decode-reply (octets #x1c #x00 #x00 #x00 #x66 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
-                                 #x09 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
+                                 #x0a #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
       'ac:malformed-message)
   ;; Unknown reply type.
   (fail (ac:decode-reply (octets #x10 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00))

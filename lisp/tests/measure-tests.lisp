@@ -896,3 +896,62 @@ audio input. Returns their names."
                                                 "~A output is silent" name))))
                           (am:close-synthdef-library single)))))
         (am:close-synthdef-library batch)))))
+
+;;; Unary minus and reciprocal: sign flip and 1 / x, bit for bit.
+
+(defun run-unary-synthdef (name params body &key inputs args (frames 64))
+  "Defines the internal synthdef NAME, builds it and runs it in the harness."
+  (ac::define-synthdef name params body :internal t)
+  (let ((lib (am:open-synthdef-library (ac:build-synthdef name :block-size 64) :block-size 64)))
+    (unwind-protect (am:run-synthdef lib :frames frames :inputs inputs :args args)
+      (am:close-synthdef-library lib))))
+
+(define-test unary-minus-and-reciprocal
+  (at::with-scratch-synthdef-cache (cache)
+    ;; On an audio signal: (- x) and (/ x) are (- x) and (/ 1d0 x) in Lisp.
+    ;; (A zero sample is left out: the harness, like the engine, sums outputs
+    ;; into a zeroed bus, and 0 + -0 is +0. Signed zeros are checked below.)
+    (let* ((frames 4096)
+           (x (test-input-signal frames))
+           (outs (run-unary-synthdef 'unary-audio '()
+                                     '((out 0 (list (- (%input 0)) (/ (%input 0)))))
+                                     :inputs (list x) :frames frames))
+           (checked 0))
+      (is = 2 (length outs))
+      (dotimes (i frames)
+        (let ((v (aref x i)))
+          (unless (zerop v)
+            (incf checked)
+            (is = (ac::double-bits (- v)) (ac::double-bits (aref (first outs) i))
+                "-x differs at sample ~D" i)
+            (is = (ac::double-bits (/ 1d0 v)) (ac::double-bits (aref (second outs) i))
+                "1/x differs at sample ~D" i))))
+      (true (> checked (* 0.9 frames)) "only ~D samples checked" checked))
+    ;; On a control-rate parameter: the same.
+    (let ((outs (run-unary-synthdef 'unary-control '((a 0.3d0))
+                                    '((out 0 (list (- a) (/ a)))) :args '(:a 0.3d0))))
+      (is = (ac::double-bits (- 0.3d0)) (ac::double-bits (aref (first outs) 10)))
+      (is = (ac::double-bits (/ 1d0 0.3d0)) (ac::double-bits (aref (second outs) 10))))
+    ;; On constants: a sign flip, not 0 - x.
+    (let ((outs (run-unary-synthdef 'unary-consts '()
+                                    '((out 0 (list (- 1.5d0) (/ 4d0) (- -2d0)))))))
+      (is = -1.5d0 (aref (first outs) 0))
+      (is = 0.25d0 (aref (second outs) 0))
+      (is = 2d0 (aref (third outs) 0)))
+    ;; Signed zeros, seen through division: (- 0d0) is -0d0 (so x / it is -inf
+    ;; for x = 1) and (- -0d0) is +0d0 (+inf); and a zero sample negates to -0d0.
+    (let* ((ninf (ac::double-bits sb-ext:double-float-negative-infinity))
+           (pinf (ac::double-bits sb-ext:double-float-positive-infinity))
+           (ones (make-array 64 :element-type 'double-float :initial-element 1d0))
+           (zeros (make-array 64 :element-type 'double-float :initial-element 0d0))
+           (outs (run-unary-synthdef 'unary-zeros '()
+                                     '((out 0 (list (/ (%input 0) (- 0d0)) (/ (%input 1) (- -0d0))
+                                                    (/ 1d0 (- (%input 0))))))
+                                     :inputs (list ones ones))))
+      (is = ninf (ac::double-bits (aref (first outs) 0)))
+      (is = pinf (ac::double-bits (aref (second outs) 0)))
+      (is = (ac::double-bits (/ 1d0 -1d0)) (ac::double-bits (aref (third outs) 0)))
+      (let ((outs (run-unary-synthdef 'unary-zero-sample '()
+                                      '((out 0 (/ 1d0 (- (%input 0)))))
+                                      :inputs (list zeros))))
+        (is = ninf (ac::double-bits (aref (first outs) 0)))))))

@@ -108,7 +108,7 @@ test_engine_threads_ftz :: proc(t: ^testing.T) {
 	}
 	r, rok := rpc(t, &api, h, next(&rid), core.Cmd_Hello{protocol_version = core.PROTOCOL_VERSION})
 	if !rok {return}
-	r, rok = rpc(t, &api, h, next(&rid), core.Cmd_Load_Synthdef{path = probe_path})
+	r, rok = rpc(t, &api, h, next(&rid), load_one_cmd(probe_path, "fp_probe"))
 	if !rok {return}
 	testing.expectf(t, r == core.Reply(core.Reply_Ok{}), "LOAD_SYNTHDEF: %v", r)
 	r, rok = rpc(t, &api, h, next(&rid), core.Cmd_New_Node{node_id = 1, def_name = "fp_probe", time = 0})

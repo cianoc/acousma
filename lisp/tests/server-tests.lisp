@@ -291,3 +291,75 @@
              (true (search "BOOTED 48000.0" out) "no BOOTED line:~%~A" out)))
       (uiop:delete-file-if-exists copy)
       (uiop:delete-file-if-exists core))))
+
+;;; LOAD_SYNTHDEF entries (protocol v3). The fixture library
+;;; build/fixtures/fixture.<ext> (make fixtures) holds two synthdefs,
+;;; fixture_level and fixture_ramp.
+
+(defun fixture-library ()
+  (uiop:native-namestring
+   (merge-pathnames (format nil "build/fixtures/fixture.~A" (ac:shared-library-extension))
+                    (ac:repository-root))))
+
+(define-test load-entries-bind-each-descriptor
+  (with-null-server (s)
+    (let* ((path (fixture-library))
+           (wav (scratch-wav "load-entries")))
+      (true (probe-file path) "~A is missing (run make fixtures)" path)
+      ;; Two descriptors of one library, under display names of our choosing.
+      (is eq t (ac:await (ac:load-synthdef-entries `((,path "fixture_level" "level")
+                                                     (,path "fixture_ramp" "ramp"))
+                                                   :server s)
+                         :timeout 10))
+      ;; Sent right after the LOAD, both names play.
+      (is eq t (ac:await (ac:send-command s :new-node 1 "level" -1 0 '())))
+      (is eq t (ac:await (ac:send-command s :new-node 2 "ramp" -1 0 '())))
+      ;; The descriptor names themselves were not bound.
+      (let ((c (handler-case (progn (ac:await (ac:send-command s :new-node 3 "fixture_ramp" -1 0 '()))
+                                    nil)
+                 (ac:engine-error (e) e))))
+        (true c "fixture_ramp is bound")
+        (when c (is eq :unknown-synthdef (ac:engine-error-kind c))))
+      ;; Both nodes run: a render completes and the engine counts no error.
+      (unwind-protect
+           (is eq t (ac:await (ac:send-command s :render 64 (uiop:native-namestring wav) :f64)
+                              :timeout 10))
+        (uiop:delete-file-if-exists wav)))))
+
+(define-test load-entries-are-all-or-nothing
+  (with-null-server (s)
+    (let ((path (fixture-library)))
+      (let ((c (handler-case (progn (ac:await (ac:load-synthdef-entries
+                                               `((,path "fixture_level" "a")
+                                                 (,path "no_such_descriptor" "b")
+                                                 (,path "fixture_ramp" ""))
+                                               :server s)
+                                              :timeout 10)
+                                    nil)
+                 (ac:engine-error (e) e))))
+        (true c "no engine-error")
+        (when c
+          (is eq :invalid-argument (ac:engine-error-kind c))
+          (let ((msg (ac:engine-error-message c)))
+            (true (search "no_such_descriptor" msg) "~S does not name entry 1" msg)
+            (true (search "entry 2" msg) "~S does not name the empty name" msg)
+            (false (search "entry 0" msg) "~S names a valid entry" msg))))
+      ;; Nothing was bound.
+      (let ((c (handler-case (progn (ac:await (ac:send-command s :new-node 1 "a" -1 0 '())) nil)
+                 (ac:engine-error (e) e))))
+        (true c "a was bound")
+        (when c (is eq :unknown-synthdef (ac:engine-error-kind c)))))))
+
+(define-test now-never-steps-back
+  ;; The timing record's host time moves back by 1 ms between two reads: the
+  ;; second (NOW) is the first, not 1 ms earlier. Forward steps still count.
+  (let* ((sr 48000d0)
+         (server (ac::%make-server :sample-rate sr :output-latency 0))
+         (timing (list :seq 2 :sample-time 96000 :host-ns 5000000000 :output-latency 0))
+         (first-read (ac::now-at server timing 5250000000))
+         (back (ac::now-at server timing (- 5250000000 1000000)))
+         (forward (ac::now-at server timing 5251000000)))
+    (is = (/ (+ 96000 (* 0.25d0 sr)) sr) first-read)
+    (is = first-read back)
+    (is = (/ (+ 96000 (* 0.251d0 sr)) sr) forward)
+    (true (> forward first-read))))

@@ -80,6 +80,22 @@ equal to it, else the one name containing it); the engine's own flag is
 `build/acousma-engine --driver miniaudio --device NAME`. If the name matches
 no device, or several, the engine's message lists the device names.
 
+### Arithmetic, loading and `now`
+
+`(- x)` flips the sign of x (so `(- 0d0)` is -0d0) and `(/ x)` is `(/ 1d0 x)`;
+a constant-zero divisor is a compile error. Arithmetic on constants is never
+folded in Lisp: the emitted Odin computes it.
+
+The client protocol is version 3. `LOAD_SYNTHDEF` carries a list of entries
+`{path, descriptor, display name}` (`acousma:load-synthdef-entries`; for a
+compiled synthdef the descriptor is its hash). The engine checks every entry
+first and, if any fails, binds nothing and answers with one `invalid_argument`
+error naming each failing entry; otherwise it binds all the display names in
+one step, so a `NEW_NODE` sent after the `LOAD` sees all of them. An empty
+display name is an error.
+
+`(now)` never returns less than the value it last returned for that server.
+
 ## Measuring ugens
 
 The system `acousma/measure` runs synthdef libraries offline through the
