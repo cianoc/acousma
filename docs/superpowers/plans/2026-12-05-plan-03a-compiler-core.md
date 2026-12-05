@@ -41,6 +41,7 @@ Not in this plan: typed parameters, ranges, loops, numeric types, band-limited o
 - **Audio:** f64 and planar inside the engine and harness. The RT thread never allocates, locks, waits or makes system calls. Every engine thread and every harness call runs with flush-to-zero (and denormals-are-zero on x86) from Task 3.
 - **Protocol:** `PROTOCOL_VERSION :: 3` after Task 5; otherwise plan 2's wire format.
 - **Content hash:** as plan 2 (IR, ugen fingerprints, compiler, ABI, Odin version, flags, block size, target), plus the `:simd` build option from Task 12. A ugen's fingerprint is its IR template from Task 11.
+- **Timing-dependent assertions** (Task 1's `:max-concurrent` lower bound, Task 15's denormal ratio) are reported but not asserted when the `CI` environment variable is set; they stay asserted locally. Nothing else is relaxed under CI.
 - **Tests:** Parachute for Lisp, `core:testing` for Odin, run from the repository root by `make test`. Real-time and loopback checks keep their own targets. Stage files by explicit path; never stage `.acousma-tabspaces-session.el`.
 - **No path is assumed to be on `PATH`** (`*odin-path*`, `*engine-path*`, `*harness-library-path*`; `taskpolicy` and `nice` are looked up by absolute path).
 
@@ -97,7 +98,7 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
 - [ ] **Step 1: Write failing tests** in `compiler-tests.lisp`:
   - `compile-jobs-auto`: `(resolve-compile-jobs :auto :cores c :audio-threads 1)` is 1, 1, 1, 3, 7, 8 for c = 1, 2, 4, 6, 10, 16; `(resolve-compile-jobs 3 :cores 2)` is 3; `(resolve-compile-jobs 0)` signals an error.
   - `profile-settings`: with no server, `(profile-setting :compile-jobs)` is `:auto`; binding `*profile-overrides*` to `(:compile-jobs 2)` gives 2; `(profile-setting :nope)` signals an error naming `:compile-jobs`.
-  - `parallel-builds`: six distinct synthdefs built with `:jobs 3` give six libraries that exist; `:builds` grew by 6; `:max-concurrent` is between 2 and 3.
+  - `parallel-builds`: six distinct synthdefs built with `:jobs 3` give six libraries that exist; `:builds` grew by 6; `:max-concurrent` is at most 3, and at least 2 (timing-dependent: reported but not asserted when the `CI` environment variable is set).
   - `parallel-builds-sequential`: the same with `:jobs 1` gives `:max-concurrent` 1.
   - `parallel-builds-share-hash`: `(build-synthdefs '(a b a))`, where `b` has `a`'s body under another name, runs one `odin build` and returns three entries with one hash.
   - `parallel-builds-one-fails`: three synthdefs, the second forced to fail through `*build-flags-hook*` (test-only: a function of the synthdef name returning extra flags, not part of the hash) appending an invalid flag; `synth-build-errors` lists exactly that synthdef, and the first and third libraries exist.
@@ -148,7 +149,7 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
   - Lisp `ftz-keeps-reference-tests-exact`: every existing `matches-reference` and `matches-golden` comparison runs with FTZ on (the default) and stays bit-equal.
 - [ ] **Step 2: Run** `make test`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement.** The engine's main thread enables FTZ before the control loop; the miniaudio callback enables it on entry each time (it costs one register write and miniaudio owns the thread).
-- [ ] **Step 4: Run** `make test`. Expected: PASS. **If any existing reference or golden comparison fails, stop and report** the test, the sample index and both values; do not loosen it.
+- [ ] **Step 4: Run** `make test`. Expected: PASS. **If any existing reference or golden comparison fails, stop and report** the test, the sample index and both values, and propose a Lisp reference that flushes subnormals the way the engine does (rather than avoiding the signal). Do not loosen the comparison or change the test signal.
 - [ ] **Step 5: Commit** `feat(engine): flush denormals on engine threads and in the harness`.
 
 ---
@@ -208,15 +209,18 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
   - `(min a b)`, `(max a b)` → `min`, `max`; `(abs x)` → `abs`.
   - `(floor x)`, `(sqrt x)`, `(sin x)`, `(cos x)`, `(tan x)`, `(exp x)`, `(log x)` → libm `m_floor`, `m_sqrt`, `m_sin`, `m_cos`, `m_tan`, `m_exp`, `m_log`.
   - `(< a b)`, `(<= a b)`, `(> a b)`, `(>= a b)`, `(= a b)`, `(/= a b)` → 1d0 or 0d0.
-  - `(if c a b)` → `a if c != 0 else b`. Both branches are computed (no side effects exist yet).
+  - `(if c a b)` → `a if c != 0 else b`, selected per sample (SuperCollider semantics, user decision 2026-12-05): both branches are evaluated every sample, so stateful ugens in either branch always advance, and `if` vectorises like any other operator.
   - `pi` → the constant pi (double); `(sample-rate)` → the sample rate.
 - Produces: the ugen registry's reserved names (`register-ugen`) include every new operator.
 
-- [ ] **Step 1: Write failing tests:** for each operator, a synthdef applying it to one or two test signals (a sine sweep from -3 to 3 and a seeded noise; for `log` and `sqrt`, values from 0 to 10 including 0) renders bit-equal to the same expression evaluated in Lisp sample by sample (SBCL's `floor`/`sin`/… on doubles call the same libm). `let` shadowing a parameter uses the local; `let*` sees earlier bindings; `let` does not; an unbound name is a compile error naming it; `(if c a b)` with `c` = NaN picks `a` (NaN != 0).
+- [ ] **Step 1: Write failing tests:**
+  - `if-both-branches`: (written in Task 11 once stateful calls inside `if` exist; recorded here so it is not forgotten) see Task 11's `if-untaken-branch-advances`.
+  - For each operator, a synthdef applying it to one or two test signals (a sine sweep from -3 to 3 and a seeded noise; for `log` and `sqrt`, values from 0 to 10 including 0) renders bit-equal to the same expression evaluated in Lisp sample by sample (SBCL's `floor`/`sin`/… on doubles call the same libm). `let` shadowing a parameter uses the local; `let*` sees earlier bindings; `let` does not; an unbound name is a compile error naming it; `(if c a b)` with `c` = NaN picks `a` (NaN != 0).
 - [ ] **Step 2: Run** `make test-lisp`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Bump `*compiler-version*`.
 - [ ] **Step 4: Run** `make test`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(compiler): let, comparisons, if, min/max and libm functions in synth bodies`.
+- [ ] **Step 5: Document `if` in the spec** (user-approved, 2026-12-05): in "The language", next to "Arithmetic broadcasts", add that `(if c a b)` evaluates both branches every sample and selects per sample, as in SuperCollider, so stateful ugens in either branch keep advancing and `if` vectorises.
+- [ ] **Step 6: Commit** `feat(compiler): let, comparisons, if, min/max and libm functions in synth bodies` (code and spec together).
 
 ---
 
@@ -341,7 +345,7 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
     form ...)
   ```
   An input spec is `name` or `(name &key range default units (expand t))`. The body is the Task 6 language plus `z1` and `fb`, and:
-  - `(state (var init) ...)` as the first body form: per-instance, per-channel variables, initialised to INIT (a constant expression) at start;
+  - `(state (var init) ...)` as the first body form: per-instance, per-channel variables. INIT is a constant or init-rate expression; its value goes into the initial state image built in `load` (Task 8), not into `start`;
   - `(setf var expr)` at body top level: later forms in the same sample see the new value, and so does the next sample;
   - the value of the last form is the ugen's output.
 - Produces: a call `(name arg ...)` takes inputs positionally, then keyword arguments for the rest (`(lpf x :q 2)`); missing inputs use their defaults; an input without a default is required. Arity and keyword errors name the ugen and the form.
@@ -355,6 +359,8 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
   - `defugen-nested`: a `defugen` calling another matches the composed recursion.
   - `defugen-keywords-defaults`: `(lpf x :q 2)` equals `(lpf x 1000 2)`; a missing required input and an unknown keyword are compile errors naming the ugen.
   - `defugen-expands`: a `defugen` called with a width-2 input gives two channels with their own state.
+  - `state-init-in-image`: a `defugen` with `(state (x 0.25))` has 0.25 in the image (`ah_state_equals_image` is 1 right after `ah_start`), and the emitted `start` does not assign it.
+  - `if-untaken-branch-advances`: `(if gate (saw 100) 0)` with `gate` a parameter set to 0 for the first 4800 samples, then 1: from sample 4800 the output equals a `saw` at 100 Hz that has run from sample 0 (its phase advanced while the branch was not selected), not one starting at phase 0.
   - `builtins-still-exact`: every built-in's `matches-reference`, the golden test and every contract test pass unchanged.
 - [ ] **Step 2: Run** `make test`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Bump `*compiler-version*`. **If any built-in cannot be made bit-equal to its reference, stop and report** the ugen, the sample and both values.
@@ -443,7 +449,7 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
   - Odin `test_run_timed`: every block time is nonzero and the sum is at most the wall time around the call.
   - `measure-cost-plausible`: for `lpf`, `:ns-per-sample` is positive and finite and `:blocks` = frames/64 − 16.
   - `simd-gain-reports`: `(simd-gain '(lpf) :width 4)` returns both costs and a positive ratio (no threshold: the gain is reported, not asserted).
-  - `denormal-cost-with-ftz`: with `:ftz t`, the `onepole` ratio is below 1.5. (With `:ftz nil` the ratio is reported only: Apple silicon handles subnormals at full speed, so no spike is asserted.)
+  - `denormal-cost-with-ftz`: with `:ftz t`, the `onepole` ratio is below 1.5 (timing-dependent: reported but not asserted when the `CI` environment variable is set). (With `:ftz nil` the ratio is reported only: Apple silicon handles subnormals at full speed, so no spike is asserted.)
 - [ ] **Step 2: Run** `make test`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `make test`. Expected: PASS. Record `simd-gain` for `lpf` at widths 2 and 4, and `denormal-cost` for `onepole` with FTZ on and off, on macOS and in the Linux VM, in the commit message.
