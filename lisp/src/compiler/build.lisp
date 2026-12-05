@@ -161,6 +161,7 @@ under different names share one library."
       (let ((*print-readably* t))
         (prin1-to-string
          (list :ir (%synthdef-ir synthdef)
+               :ugens (mapcar #'ugen-fingerprint (ugens-used (%synthdef-ir synthdef)))
                :compiler *compiler-version*
                :abi +synth-abi-version+
                :odin (odin-version)
@@ -170,7 +171,7 @@ under different names share one library."
 
 (defun synthdef-hash (name block-size)
   "The content hash of synthdef NAME built for BLOCK-SIZE: lowercase hex
-SHA-256 of its graph IR, *COMPILER-VERSION*, the ABI version, the Odin
+SHA-256 of its graph IR, the version and code of every ugen it uses, *COMPILER-VERSION*, the ABI version, the Odin
 version, the flags file, the block size and the target. The name is not
 part of it, so identical bodies under different names have one hash."
   (check-type block-size (integer 1))

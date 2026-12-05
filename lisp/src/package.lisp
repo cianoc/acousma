@@ -48,6 +48,9 @@
    #:synthdef-num-outputs
    #:synthdef-hash
    #:build-synthdef
+   ;; Ugens (compiler/ugens.lisp) and their test wrappers (compiler/wrap.lisp)
+   #:ugen-metadata
+   #:ugen-test-synthdef
    ;; Nodes and times (nodes.lisp), offline rendering (render.lisp)
    #:play
    #:set-param

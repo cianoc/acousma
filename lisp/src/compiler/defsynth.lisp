@@ -17,10 +17,12 @@
         ((gethash name *synthdefs*))
         (errorp (error "No synthdef named ~S is defined." name))))
 
-(defun define-synthdef (name params body)
-  "Compiles and registers synthdef NAME; the function behind DEFSYNTH."
+(defun define-synthdef (name params body &key param-ranges internal)
+  "Compiles and registers synthdef NAME; the function behind DEFSYNTH.
+PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH)."
   (check-type name (and symbol (not null)))
-  (multiple-value-bind (ir params num-outputs) (build-graph name params body)
+  (multiple-value-bind (ir params num-outputs)
+      (build-graph name params body :param-ranges param-ranges :internal internal)
     (setf (gethash name *synthdefs*)
           (%make-synthdef :name name :ir ir :params params :num-outputs num-outputs))
     name))

@@ -4,9 +4,11 @@
 ;;;; in topological order (every node's inputs have smaller ids). Ops:
 ;;;;
 ;;;;   (id :param index name default)  parameter INDEX (ids 0..n-1, declaration order)
+;;;;   (id :param index name default min max)  the same, with a range (internal synthdefs)
 ;;;;   (id :const value)                a double-float constant
-;;;;   (id :saw freq)                   inputs are node ids
-;;;;   (id :lpf in freq q)
+;;;;   (id :input k)                    audio input channel K (internal synthdefs: (%input k))
+;;;;   (id :<ugen> input ...)           a ugen (see ugens.lisp), e.g. (id :lpf in freq q);
+;;;;                                    inputs are node ids
 ;;;;   (id :+ a b)  (id :* a b)         n-ary + and * fold left into binary nodes
 ;;;;   (id :out bus channel ...)        BUS is a literal integer; channels are node ids
 ;;;;
@@ -37,6 +39,7 @@
 
 (defvar *graph-name*)                   ; the synthdef being compiled, for errors
 (defvar *single-floats*)                ; single-float literals seen, for the warning
+(defvar *internal-ops* nil)             ; true while compiling an internal synthdef (wrap.lisp)
 
 (defun compile-error (form control &rest args)
   (error 'synth-compile-error :name *graph-name* :form form
@@ -117,10 +120,16 @@ exists (when INTERN)."
                 (kop (if (string= name "+") :+ :*)))
             (reduce (lambda (a b) (add-node graph kop (list a b))) ids)))
          ((find-ugen op)
-          (destructuring-bind (uname kop arity) (find-ugen op)
+          (let* ((ugen (find-ugen op))
+                 (arity (length (ugen-inputs ugen))))
             (unless (= (length args) arity)
-              (compile-error form "~A takes ~D argument~:P, got ~D." uname arity (length args)))
-            (add-node graph kop (mapcar (lambda (a) (compile-expression graph a)) args))))
+              (compile-error form "~A takes ~D argument~:P, got ~D."
+                             (symbol-name (ugen-name ugen)) arity (length args)))
+            (add-node graph (ugen-op ugen) (mapcar (lambda (a) (compile-expression graph a)) args))))
+         ((and *internal-ops* (string= name "%INPUT"))
+          (unless (and (= (length args) 1) (typep (first args) '(integer 0 1023)))
+            (compile-error form "%INPUT takes one literal channel number, 0 to 1023."))
+          (add-node graph :input (list (first args))))
          ((string= name "LIST")
           (compile-error form "(LIST ...) is only valid as the second argument of OUT."))
          ((string= name "OUT")
@@ -170,19 +179,25 @@ the number of channels."
                     (push (symbol-name (first p)) seen)
                     (list (first p) (literal-double (second p) p))))))
 
-(defun build-graph (name params body)
+(defun build-graph (name params body &key param-ranges internal)
   "Compiles a defsynth's PARAMS and BODY forms. Returns (values ir params
 num-outputs), where PARAMS is ((symbol default) ...). Signals
 SYNTH-COMPILE-ERROR, and one SINGLE-FLOAT-LITERAL style warning if the
-definition has single-float literals."
+definition has single-float literals.
+
+Internal synthdefs only: PARAM-RANGES is an alist (symbol lo hi) giving
+parameters a range, and INTERNAL allows the internal op (%INPUT k)."
   (let ((*graph-name* name)
-        (*single-floats* '()))
+        (*single-floats* '())
+        (*internal-ops* internal))
     (let* ((params (parse-params params))
            (graph (make-graph))
            (num-outputs 0))
       (loop for (symbol default) in params
             for index from 0
-            do (add-node graph :param (list index (string-downcase (symbol-name symbol)) default))
+            for range = (rest (assoc symbol param-ranges))
+            do (add-node graph :param (list* index (string-downcase (symbol-name symbol)) default
+                                             (mapcar (lambda (x) (coerce x 'double-float)) range)))
                (push (cons symbol index) (graph-params graph)))
       (unless (and (proper-list-p body) body)
         (compile-error body "The body needs at least one (OUT bus signal) form."))

@@ -19,6 +19,7 @@
                (:file "compiler/defsynth")
                (:file "compiler/emit")
                (:file "compiler/build")
+               (:file "compiler/wrap")
                (:file "nodes")
                (:file "render"))
   :in-order-to ((test-op (test-op "acousma/tests"))))

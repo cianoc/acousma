@@ -6,14 +6,14 @@
 ;;;;
 ;;;; Rate classes: :const (a :const node), :control (parameters and
 ;;;; arithmetic on parameters and constants: constant between parameter
-;;;; events) and :audio (ugens, and arithmetic on them). PROCESS splits the
-;;;; block at each parameter event (the event's frac is ignored in this plan)
-;;;; and runs SEGMENT, one fused per-sample loop, over each piece. Control
-;;;; values are computed once per segment, which gives the same values as
-;;;; computing them per sample. An lpf whose freq and q are not audio keeps
-;;;; its coefficients in the state, computed at start and after an event
-;;;; for a parameter they depend on (UPDATE); otherwise it computes them
-;;;; every sample.
+;;;; events) and :audio (ugens, audio inputs, and arithmetic on them).
+;;;; PROCESS splits the block at each parameter event (the event's frac is
+;;;; ignored in this plan) and runs SEGMENT, one fused per-sample loop, over
+;;;; each piece. Control values are computed once per segment, which gives the
+;;;; same values as computing them per sample. A ugen whose :coef inputs are
+;;;; not audio keeps the coefficients its per-sample code reads in the state,
+;;;; computed at start and after an event for a parameter they depend on
+;;;; (UPDATE); otherwise it computes them every sample.
 
 (defun node-rates (ir)
   "A vector of the rate class of each node, by id."
@@ -21,15 +21,18 @@
     (dolist (node ir rates)
       (destructuring-bind (id op &rest operands) node
         (setf (aref rates id)
-              (ecase op
+              (case op
                 (:const :const)
                 (:param :control)
-                ((:saw :lpf) :audio)
+                (:input :audio)
                 ((:+ :*) (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
                            (cond ((member :audio rs) :audio)
                                  ((member :control rs) :control)
                                  (t :const))))
-                (:out nil)))))))
+                (:out nil)
+                (t (if (find-ugen-by-op op)
+                       :audio
+                       (error "Unknown IR op ~S." op)))))))))
 
 (defun node-param-deps (ir)
   "A vector of the parameter indices each node depends on, by id."
@@ -39,7 +42,7 @@
         (setf (aref deps id)
               (case op
                 (:param (list (first operands)))
-                ((:const :out) '())
+                ((:const :out :input) '())
                 (t (reduce #'union (mapcar (lambda (i) (aref deps i)) operands)
                            :initial-value '()))))))))
 
@@ -55,6 +58,22 @@ and the constants, nested in IR order (one operation per node)."
                        (symbol-name op)
                        (control-expression ir (second operands)))))))
 
+(defun node-ugen-code (node ref &optional (coef-ref ref))
+  "For the ugen NODE (id op . operands): (values coefficient-lines
+sample-lines kept-coefficients), the lines localized to the node, from the
+operand expressions (FUNCALL REF operand-id), or for :COEF inputs (FUNCALL
+COEF-REF operand-id)."
+  (destructuring-bind (id op &rest operands) node
+    (let ((ugen (find-ugen-by-op op)))
+      (flet ((operands (role ref)
+               (mapcar (lambda (i) (funcall ref (nth i operands)))
+                       (ugen-inputs-with-role ugen role))))
+        (multiple-value-bind (coefficient-lines sample-lines kept)
+            (ugen-code ugen (operands :coef coef-ref) (operands :signal ref))
+          (values (localize id coefficient-lines)
+                  (localize id sample-lines)
+                  (mapcar (lambda (name) (format nil "n~D_~A" id name)) kept)))))))
+
 (defun emit-lines (stream indent lines)
   (dolist (line lines)
     (dotimes (i indent) (write-char #\Tab stream))
@@ -68,29 +87,40 @@ STREAM. HASH is the 64-digit hex content hash."
          (params (remove :param ir :key #'second :test-not #'eq))
          (consts (remove :const ir :key #'second :test-not #'eq))
          (outs (remove :out ir :key #'second :test-not #'eq))
+         (inputs (remove :input ir :key #'second :test-not #'eq))
          (num-params (length params))
+         (num-inputs (if inputs (1+ (reduce #'max inputs :key #'third)) 0))
          (ident (odin-identifier name))
-         (audio-input-p (lambda (id) (eq (aref rates id) :audio)))
-         (lpf-state-coefficients (lambda (node)
-                                   (destructuring-bind (in freq q) (cddr node)
-                                     (declare (ignore in))
-                                     (not (or (funcall audio-input-p freq)
-                                              (funcall audio-input-p q))))))
          (ref (lambda (id) (format nil "n~D" id)))
+         (ugen-of (lambda (node) (find-ugen-by-op (second node))))
+         (coef-operands (lambda (node)
+                          (let ((u (funcall ugen-of node)))
+                            (mapcar (lambda (i) (nth i (cddr node)))
+                                    (ugen-inputs-with-role u :coef)))))
+         (signal-operands (lambda (node)
+                            (let ((u (funcall ugen-of node)))
+                              (mapcar (lambda (i) (nth i (cddr node)))
+                                      (ugen-inputs-with-role u :signal)))))
+         ;; Coefficients in the state: the ugen has coefficients and none of
+         ;; its :coef inputs is audio.
+         (state-coefficients-p (lambda (node)
+                                 (let ((u (funcall ugen-of node)))
+                                   (and u (ugen-coefficients u)
+                                        (notany (lambda (i) (eq (aref rates i) :audio))
+                                                (funcall coef-operands node))))))
          (state-fields '())
          (loop-locals '()))           ; state fields loaded before the loop and stored after
     (flet ((out (control &rest args) (apply #'format stream control args)))
       ;; State fields
       (dolist (node ir)
-        (destructuring-bind (id op &rest operands) node
-          (declare (ignore operands))
-          (case op
-            (:saw (let ((f (saw-state-fields id)))
-                    (setf state-fields (append state-fields f)
-                          loop-locals (append loop-locals f))))
-            (:lpf (let ((f (lpf-state-fields id (funcall lpf-state-coefficients node))))
-                    (setf state-fields (append state-fields f)
-                          loop-locals (append loop-locals f)))))))
+        (let ((u (funcall ugen-of node)))
+          (when u
+            (let ((f (append (mapcar (lambda (s) (format nil "n~D_~(~A~)" (first node) (symbol-name s)))
+                                     (ugen-state u))
+                             (when (funcall state-coefficients-p node)
+                               (nth-value 2 (node-ugen-code node ref))))))
+              (setf state-fields (append state-fields f)
+                    loop-locals (append loop-locals f))))))
 
       (out "// Generated by the Acousma Lisp compiler ~A. Do not edit.~%" *compiler-version*)
       (out "// Synthdef ~A, block size ~D, hash ~A.~%" (odin-string-literal name) block-size hash)
@@ -106,7 +136,8 @@ STREAM. HASH is the 64-digit hex content hash."
           (dolist (f fns)
             (out "	@(link_name = \"~A\") m_~A :: proc(x: f64) -> f64 ---~%" f f))
           (out "}~%~%")))
-      (out "BLOCK_SIZE :: ~D~%NUM_PARAMS :: ~D~%NUM_OUT :: ~D~%~%" block-size num-params num-outputs)
+      (out "BLOCK_SIZE :: ~D~%NUM_PARAMS :: ~D~%NUM_IN :: ~D~%NUM_OUT :: ~D~%~%"
+           block-size num-params num-inputs num-outputs)
 
       ;; Constants
       (dolist (c consts)
@@ -116,12 +147,13 @@ STREAM. HASH is the 64-digit hex content hash."
       ;; Tables
       (out "@(rodata)~%params := [NUM_PARAMS]abi.Param_Desc{~%")
       (dolist (p params)
-        (destructuring-bind (index pname default) (cddr p)
+        (destructuring-bind (index pname default
+                             &optional (min sb-ext:double-float-negative-infinity)
+                               (max sb-ext:double-float-positive-infinity))
+            (cddr p)
           (declare (ignore index))
           (out "	{name = ~A, default_value = ~A, min = ~A, max = ~A},~%"
-               (odin-string-literal pname) (odin-f64 default)
-               (odin-f64 sb-ext:double-float-negative-infinity)
-               (odin-f64 sb-ext:double-float-positive-infinity))))
+               (odin-string-literal pname) (odin-f64 default) (odin-f64 min) (odin-f64 max))))
       (out "}~%~%@(rodata)~%out_ports := [~D]abi.Port_Desc{~%" (length outs))
       (dolist (o outs)
         (out "	{channels = ~D, bus_param = -1, bus = ~D, mode = abi.PORT_SUM},~%"
@@ -145,6 +177,7 @@ STREAM. HASH is the 64-digit hex content hash."
       (out "	state_align   = align_of(State),~%")
       (out "	num_params    = NUM_PARAMS,~%")
       (out "	params        = ~A,~%" (if params "raw_data(params[:])" "nil"))
+      (out "	num_in        = NUM_IN,~%")
       (out "	num_out       = NUM_OUT,~%")
       (out "	num_out_ports = len(out_ports),~%")
       (out "	out_ports     = ~A,~%" (if outs "raw_data(out_ports[:])" "nil"))
@@ -176,19 +209,19 @@ STREAM. HASH is the 64-digit hex content hash."
         (out "		}~%	}~%"))
       (out "	update(s, (^Shared)(shared).sample_rate, -1)~%}~%~%")
 
-      ;; UPDATE: lpf coefficients held in the state.
+      ;; UPDATE: ugen coefficients held in the state.
       (out "// Recomputes what depends on parameter `changed` (-1: everything).~%")
       (out "update :: proc \"contextless\" (s: ^State, sr: f64, changed: int) {~%")
       (dolist (node ir)
-        (when (and (eq (second node) :lpf) (funcall lpf-state-coefficients node))
-          (destructuring-bind (id op in freq q) node
-            (declare (ignore op in))
-            (let ((d (union (aref deps freq) (aref deps q))))
+        (when (funcall state-coefficients-p node)
+          (let ((d (reduce #'union (mapcar (lambda (i) (aref deps i)) (funcall coef-operands node))
+                           :initial-value '())))
+            (multiple-value-bind (coefficient-lines sample-lines kept)
+                (node-ugen-code node ref (lambda (i) (control-expression ir i)))
+              (declare (ignore sample-lines))
               (out "	if changed < 0~{ || changed == ~D~} {~%" (sort (copy-list d) #'<))
-              (emit-lines stream 2 (lpf-coefficient-code id (control-expression ir freq)
-                                                         (control-expression ir q)))
-              (out "		s.n~D_a1 = n~D_a1~%		s.n~D_a2 = n~D_a2~%		s.n~D_a3 = n~D_a3~%"
-                   id id id id id id)
+              (emit-lines stream 2 coefficient-lines)
+              (dolist (k kept) (out "		s.~A = ~A~%" k k))
               (out "	}~%")))))
       (out "}~%~%")
 
@@ -196,6 +229,8 @@ STREAM. HASH is the 64-digit hex content hash."
       (out "segment :: #force_inline proc \"contextless\" (s: ^State, sr: f64, ctx: ^abi.Process_Ctx, from, to: int) {~%")
       (loop for c below num-outputs
             do (out "	o~D := ctx.outputs[~D]~%" c c))
+      (dolist (k (sort (mapcar #'third inputs) #'<))
+        (out "	i~D := ctx.inputs[~D]~%" k k))
       ;; Control values used by the loop.
       (let ((used '()))
         (dolist (node ir)
@@ -203,9 +238,10 @@ STREAM. HASH is the 64-digit hex content hash."
             (declare (ignore id))
             (when (or (eq op :out) (eq (aref rates (first node)) :audio))
               (dolist (i (cond ((eq op :out) (rest operands))
-                               ;; Coefficients in the state: only the input is read per sample.
-                               ((and (eq op :lpf) (funcall lpf-state-coefficients node))
-                                (list (first operands)))
+                               ((eq op :input) '())
+                               ;; Coefficients in the state: only :signal inputs are read per sample.
+                               ((funcall state-coefficients-p node)
+                                (funcall signal-operands node))
                                (t operands)))
                 ;; Control nodes, and arithmetic on constants only (rate :const
                 ;; but not a :const node, which is a package constant), are
@@ -223,15 +259,13 @@ STREAM. HASH is the 64-digit hex content hash."
           (when (eq (aref rates id) :audio)
             (emit-lines
              stream 2
-             (ecase op
-               (:saw (saw-sample-code id (funcall ref (first operands))))
-               (:lpf (destructuring-bind (in freq q) operands
-                       (append
-                        (unless (funcall lpf-state-coefficients node)
-                          (lpf-coefficient-code id (funcall ref freq) (funcall ref q)))
-                        (lpf-sample-code id (funcall ref in)))))
+             (case op
+               (:input (list (format nil "n~D := i~D[i]" id (first operands))))
                ((:+ :*) (list (format nil "n~D := ~A ~A ~A" id (funcall ref (first operands))
-                                      (symbol-name op) (funcall ref (second operands))))))))))
+                                      (symbol-name op) (funcall ref (second operands)))))
+               (t (multiple-value-bind (coefficient-lines sample-lines) (node-ugen-code node ref)
+                    (append (unless (funcall state-coefficients-p node) coefficient-lines)
+                            sample-lines))))))))
       (let ((channel 0))
         (dolist (o outs)
           (dolist (src (cdddr o))

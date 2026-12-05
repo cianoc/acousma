@@ -71,3 +71,65 @@
     (is = 1d0 (aref w 8)))
   (is = 1d0 (aref (am:window :rect 8) 3))
   (fail (am:window :nope 8)))
+
+;;; Test wrappers of ugens (lisp/src/compiler/wrap.lisp), run in the harness.
+
+(defun input-spec (ugen name)
+  (rest (at::ugen-input ugen name)))
+
+(define-test wrapper-shape
+  (at::with-scratch-synthdef-cache (cache)
+    (multiple-value-bind (name path) (ac:ugen-test-synthdef 'lpf :block-size 64)
+      (is equal '("freq" "q") (mapcar #'first (ac:synthdef-params name)))
+      (is = 1 (ac:synthdef-num-outputs name))
+      (let ((lib (am:open-synthdef-library path :block-size 64)))
+        (unwind-protect
+             (let ((info (aref (am:library-defs lib) 0)))
+               (is = 1 (am:synthdef-info-num-in info))
+               (is = 1 (am:synthdef-info-num-out info))
+               (is equal '("freq" "q") (mapcar #'first (am:synthdef-info-params info)))
+               (loop for (pname default min max) in (am:synthdef-info-params info)
+                     for spec = (input-spec 'lpf pname)
+                     do (is equal (getf spec :range) (list min max) "~A range" pname)
+                        (is = (getf spec :default) default "~A default" pname)))
+          (am:close-synthdef-library lib))))
+    ;; A ranged :signal input (saw's freq) is a parameter, not an audio input.
+    (multiple-value-bind (name path) (ac:ugen-test-synthdef 'saw :block-size 64)
+      (is equal '("freq") (mapcar #'first (ac:synthdef-params name)))
+      (let ((lib (am:open-synthdef-library path :block-size 64)))
+        (unwind-protect
+             (let ((info (aref (am:library-defs lib) 0)))
+               (is = 0 (am:synthdef-info-num-in info))
+               (is = 1 (am:synthdef-info-num-out info)))
+          (am:close-synthdef-library lib))))))
+
+(defun test-input-signal (frames)
+  "A fixed input: two detuned sines and a step, deterministic."
+  (let ((x (make-array frames :element-type 'double-float)))
+    (dotimes (i frames x)
+      (setf (aref x i) (+ (* 0.5d0 (sin (* 2 pi 220 (/ i 48000d0))))
+                          (* 0.3d0 (sin (* 2 pi 3170 (/ i 48000d0))))
+                          (if (< i 1000) 0d0 0.25d0))))))
+
+(define-test reference-matches-emitted
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 4096)
+           (x (test-input-signal frames))
+           (meta (ac:ugen-metadata 'lpf))
+           (freq (getf (input-spec 'lpf "freq") :default))
+           (q (getf (input-spec 'lpf "q") :default))
+           (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'lpf :block-size 64))
+                                          :block-size 64)))
+      (unwind-protect
+           (let ((got (first (am:run-synthdef lib :frames frames :inputs (list x))))
+                 (ref (funcall (getf meta :reference) 48000d0)))
+             (is = frames (length got))
+             (let ((mismatches
+                     (loop for i below frames
+                           for want = (funcall ref (list (aref x i) freq q))
+                           unless (= (ac::double-bits want) (ac::double-bits (aref got i)))
+                             collect (list i (aref got i) want))))
+               (true (null mismatches) "~D samples differ, first ~S" (length mismatches)
+                     (first mismatches))
+               (true (> (reduce #'max got :key #'abs) 0.1d0))))
+        (am:close-synthdef-library lib)))))

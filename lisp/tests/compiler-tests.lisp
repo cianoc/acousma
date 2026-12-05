@@ -271,3 +271,41 @@
 
 (define-test abi-package-has-no-tests
   (is equal '() (directory (merge-pathnames "engine/abi/*_test.odin" (ac:repository-root)))))
+
+;;; The ugen registry (ugens.lisp)
+
+(defun ugen-input (ugen name)
+  "The normalized input spec (name &key role range default units) NAME (a
+string) of UGEN's metadata."
+  (find name (getf (ac:ugen-metadata ugen) :inputs)
+        :key (lambda (input) (symbol-name (first input))) :test #'string-equal))
+
+(define-test registry-metadata
+  (let ((lpf (ac:ugen-metadata 'lpf)))
+    (true lpf)
+    (is = 0 (getf lpf :latency))
+    (is = 1 (getf lpf :min-block-size))
+    (is equal '("IN" "FREQ" "Q") (mapcar (lambda (i) (symbol-name (first i))) (getf lpf :inputs)))
+    (let ((in (ugen-input 'lpf "in"))
+          (freq (ugen-input 'lpf "freq"))
+          (q (ugen-input 'lpf "q")))
+      (is eq :signal (getf (rest in) :role))
+      (is eq :coef (getf (rest freq) :role))
+      (is equal '(10d0 24000d0) (getf (rest freq) :range))
+      (is eq :coef (getf (rest q) :role))
+      (is equal '(0.1d0 40d0) (getf (rest q) :range))
+      (is = 0.707d0 (getf (rest q) :default)))
+    (is equal "FREQ" (symbol-name (second (getf lpf :characteristic))))
+    (is eq :cutoff (first (getf lpf :characteristic)))
+    (true (functionp (getf lpf :reference))))
+  (let ((saw (ac:ugen-metadata 'saw)))
+    (true saw)
+    (is eq :fundamental (first (getf saw :characteristic)))
+    (is eq :signal (getf (rest (ugen-input 'saw "freq")) :role)))
+  ;; Found by symbol name, from any package; unknown names give NIL.
+  (is equal (ac:ugen-metadata 'lpf) (ac:ugen-metadata 'ac::lpf))
+  (false (ac:ugen-metadata 'no-such-ugen)))
+
+(define-test input-op-is-internal
+  ;; (%input k) is not part of the user language.
+  (fail (ac:defsynth uses-input () (out 0 (%input 0))) 'ac:synth-compile-error))
