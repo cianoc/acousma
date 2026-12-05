@@ -218,3 +218,184 @@
                (true (null mismatches) "~D samples differ, first ~S"
                      (length mismatches) (first (last mismatches)))))
         (am:close-synthdef-library lib)))))
+
+;;; Test signals and export (lisp/measure/signals.lisp, export.lisp).
+
+(define-test white-noise-known-values
+  ;; Expected values come from the reference C implementation, not from our
+  ;; Lisp code. Regenerate with:
+  ;;   cc -O1 -o "$TMPDIR/xoshiro-ref" tools/xoshiro-ref.c && "$TMPDIR/xoshiro-ref"
+  (let ((x (am:white-noise 3 :seed 1))
+        (want '(0.40584366631770097d0 0.040873239877713852d0 0.148211400039445d0)))
+    (true (typep x '(simple-array double-float (*))))
+    (loop for w in want for i from 0
+          do (is = w (aref x i))))
+  (let* ((n (expt 2 20))
+         (x (am:white-noise n))
+         (mean (/ (loop for v across x sum v) n)))
+    (true (<= (abs mean) 0.005d0) "mean ~A" mean)
+    (true (every (lambda (v) (and (>= v -1d0) (< v 1d0))) x))
+    (true (equalp x (am:white-noise n)))
+    (false (equalp x (am:white-noise n :seed 2)))))
+
+(defun complex-product-ifft (a b)
+  "Linear convolution of real vectors A and B through `am:fft-real`, with the
+inverse transform done by forward transforms (y = Re(A' + jB')/N for a
+Hermitian spectrum split as real and imaginary parts)."
+  (let* ((len (+ (length a) (length b) -1))
+         (size (loop with s = 2 while (< s len) do (setf s (* 2 s)) finally (return s)))
+         (pa (make-array size :element-type 'double-float :initial-element 0d0))
+         (pb (make-array size :element-type 'double-float :initial-element 0d0)))
+    (replace pa a)
+    (replace pb b)
+    (multiple-value-bind (ar ai) (am:fft-real pa)
+      (multiple-value-bind (br bi) (am:fft-real pb)
+        (let ((yr (make-array size :element-type 'double-float))
+              (yi (make-array size :element-type 'double-float)))
+          ;; Full Hermitian spectrum of the product.
+          (dotimes (k (1+ (floor size 2)))
+            (setf (aref yr k) (- (* (aref ar k) (aref br k)) (* (aref ai k) (aref bi k)))
+                  (aref yi k) (+ (* (aref ar k) (aref bi k)) (* (aref ai k) (aref br k)))))
+          (loop for k from (1+ (floor size 2)) below size
+                do (setf (aref yr k) (aref yr (- size k))
+                         (aref yi k) (- (aref yi (- size k)))))
+          ;; y[t] = (1/N) sum_m (yr cos(th) - yi sin(th)), th = 2 pi m t / N, for the
+          ;; Hermitian Y; that is (Re DFT(yr)[t] + Im DFT(yi)[t]) / N, the spectra
+          ;; of real inputs being extended past N/2 by conjugate symmetry.
+          (multiple-value-bind (cr ci) (am:fft-real yr)
+            (declare (ignore ci))
+            (multiple-value-bind (dr di) (am:fft-real yi)
+              (declare (ignore dr))
+              (let ((out (make-array len :element-type 'double-float)))
+                (dotimes (tt len out)
+                  (let ((upper (> tt (floor size 2))))
+                    (setf (aref out tt)
+                          (/ (if upper
+                                 (- (aref cr (- size tt)) (aref di (- size tt)))
+                                 (+ (aref cr tt) (aref di tt)))
+                             size))))))))))))
+
+(define-test exp-sweep-deconvolves
+  (let* ((n 8192) (sr 48000d0)
+         (sweep (am:exp-sweep n 100d0 20000d0 sr :fade 400))
+         (inverse (am:exp-sweep-inverse n 100d0 20000d0 sr))
+         (y (complex-product-ifft sweep inverse))
+         (peak-at (position (reduce #'max y :key #'abs) y :key #'abs)))
+    (is = (1- n) peak-at)
+    (let ((sidelobe (loop for i from 0 below (length y)
+                          unless (<= (abs (- i peak-at)) 32)
+                            maximize (abs (aref y i)))))
+      (true (> (* 20 (log (/ (abs (aref y peak-at)) sidelobe) 10)) 40)
+            "peak-to-sidelobe ~A dB" (* 20 (log (/ (abs (aref y peak-at)) sidelobe) 10))))))
+
+(define-test bin-sine-on-bin
+  (let* ((n 1024) (bin 37)
+         (x (am:bin-sine n bin)))
+    (multiple-value-bind (re im) (am:fft-real x)
+      (let ((total 0d0) (outside 0d0))
+        (dotimes (k (length re))
+          (let ((p (+ (expt (aref re k) 2) (expt (aref im k) 2))))
+            (incf total p)
+            (unless (= k bin) (incf outside p))))
+        (true (< (* 10 (log (/ (max outside 1d-300) total) 10)) -200)
+              "outside energy ~A dB" (* 10 (log (/ (max outside 1d-300) total) 10)))))
+    ;; fft-size larger than n: the sine is still exactly on that bin of a bigger FFT.
+    (let ((y (am:bin-sine 256 5 :fft-size 1024 :amp 0.5d0 :phase 0.25d0)))
+      (is = 256 (length y))
+      (is = (* 0.5d0 (sin 0.25d0)) (aref y 0)))))
+
+(define-test basic-signals
+  (is equalp #(0d0 0d0 2d0 0d0) (am:impulse 4 :at 2 :amp 2d0))
+  (is equalp #(0d0 0d0 1d0 1d0) (am:step-signal 4 :at 2))
+  (is equalp #(3d0 3d0) (am:dc 2 3d0))
+  (is equalp #(0d0 0d0 0d0) (am:silence 3))
+  (is equalp (am:linear-sweep 100 100d0 1000d0 48000d0) (am:linear-sweep 100 100d0 1000d0 48000d0))
+  (is = 0d0 (aref (am:linear-sweep 10 100d0 1000d0 48000d0) 0))
+  (true (typep (am:pink-noise 100) '(simple-array double-float (*))))
+  (is = 100 (length (am:burst 100 :at 10 :length 20)))
+  (is = 100 (length (am:click 100 :at 10)))
+  (is = 64 (length (am:multitone 64 '(3 5 7)))))
+
+(define-test denormal-tail-reaches-subnormal
+  (let* ((x (am:denormal-tail 4096)))
+    (is = 1d0 (aref x 0))
+    (true (some (lambda (v) (and (/= v 0d0) (< (abs v) least-positive-normalized-double-float))) x))))
+
+(define-test special-values-and-param-events
+  (let ((sv (am:special-values)))
+    (is equal '(:nan :+inf :-inf :huge :tiny) (mapcar #'car sv))
+    (true (every (lambda (e) (= 64 (length (cdr e)))) sv)))
+  (is equal '((10 :cutoff 5d0)) (am:param-step :cutoff 5d0 10))
+  (let ((ev (am:param-ramp :cutoff 0d0 1d0 100 200 :steps 4)))
+    (is = 4 (length ev))
+    (is = 100 (first (first ev)))
+    (is = 1d0 (third (car (last ev))))
+    (true (every (lambda (e) (eq :cutoff (second e))) ev))))
+
+(defun read-file-bytes (path)
+  (with-open-file (s path :element-type '(unsigned-byte 8))
+    (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
+      (read-sequence v s)
+      v)))
+
+(define-test npy-roundtrip
+  (let ((path (merge-pathnames (format nil "acousma-npy-test-~D.npy" (get-universal-time))
+                               (uiop:temporary-directory)))
+        (x (make-array 4 :element-type 'double-float :initial-contents '(1d0 -2d0 0.5d0 3.25d0))))
+    (unwind-protect
+         (progn
+           (am:write-npy path x)
+           (let* ((b (read-file-bytes path))
+                  (hlen (+ (aref b 8) (* 256 (aref b 9))))
+                  (header (map 'string #'code-char (subseq b 10 (+ 10 hlen)))))
+             (is equalp #(#x93 78 85 77 80 89 1 0) (subseq b 0 8))
+             (is = 0 (mod (+ 10 hlen) 64))
+             (true (search "'descr': '<f8'" header))
+             (true (search "'shape': (4,)" header))
+             (is char= #\Newline (char header (1- hlen)))
+             (is = (+ 10 hlen 32) (length b))
+             (dotimes (i 4)
+               (let ((u 0))
+                 (dotimes (j 8) (setf u (logior u (ash (aref b (+ 10 hlen (* 8 i) j)) (* 8 j)))))
+                 (is = (aref x i)
+                     (sb-kernel:make-double-float (let ((hi (ldb (byte 32 32) u)))
+                                                    (if (logbitp 31 hi) (- hi (expt 2 32)) hi))
+                                                  (ldb (byte 32 0) u)))))))
+      (ignore-errors (delete-file path)))
+    ;; Two channels: shape (2, 4).
+    (unwind-protect
+         (progn (am:write-npy path (list x x))
+                (let* ((b (read-file-bytes path))
+                       (header (map 'string #'code-char (subseq b 10 (+ 10 (aref b 8) (* 256 (aref b 9)))))))
+                  (true (search "'shape': (2, 4)" header))))
+      (ignore-errors (delete-file path)))))
+
+(define-test wav-layout
+  (let ((path (merge-pathnames (format nil "acousma-wav-test-~D.wav" (get-universal-time))
+                               (uiop:temporary-directory)))
+        (l (make-array 3 :element-type 'double-float :initial-contents '(0.5d0 0.25d0 -1d0)))
+        (r (make-array 3 :element-type 'double-float :initial-contents '(1d0 2d0 3d0))))
+    (flet ((u32 (b o) (loop for i below 4 sum (ash (aref b (+ o i)) (* 8 i))))
+           (u16 (b o) (+ (aref b o) (* 256 (aref b (1+ o))))))
+      (unwind-protect
+           (dolist (fmt '(:f64 :f32))
+             (am:write-wav path (list l r) 48000 :format fmt)
+             (let* ((b (read-file-bytes path))
+                    (bps (if (eq fmt :f64) 8 4))
+                    (data (* 3 2 bps)))
+               (is equalp #(82 73 70 70) (subseq b 0 4))
+               (is = (+ 48 data) (u32 b 4))
+               (is = 3 (u16 b 20))
+               (is = 2 (u16 b 22))
+               (is = 48000 (u32 b 24))
+               (is = (* 48000 2 bps) (u32 b 28))
+               (is = (* 2 bps) (u16 b 32))
+               (is = (* 8 bps) (u16 b 34))
+               (is = 3 (u32 b 44))
+               (is = data (u32 b 52))
+               (is = (+ 56 data) (length b))
+               ;; interleaved: second frame, left sample is 0.25 in the first sample slot.
+               (when (eq fmt :f32)
+                 (is = (sb-kernel:make-single-float (let ((u (u32 b (+ 56 8)))) (if (logbitp 31 u) (- u (expt 2 32)) u)))
+                     0.25f0))))
+        (ignore-errors (delete-file path))))))

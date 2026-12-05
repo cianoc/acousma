@@ -61,7 +61,9 @@ and play a tone; run them with `make test-realtime`, not `make test`."
   :pathname "measure/"
   :serial t
   :components ((:file "package")
-               (:file "harness"))
+               (:file "harness")
+               (:file "signals")
+               (:file "export"))
   :in-order-to ((test-op (test-op "acousma/measure-tests"))))
 
 (defsystem "acousma/measure-tests"

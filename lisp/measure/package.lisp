@@ -23,4 +23,13 @@
    #:run-synthdef
    #:fft-real
    #:window
-   #:now-ns))
+   #:now-ns
+   ;; Test signals (signals.lisp)
+   #:impulse #:step-signal #:dc #:silence
+   #:bin-sine #:multitone
+   #:linear-sweep #:exp-sweep #:exp-sweep-inverse
+   #:white-noise #:pink-noise
+   #:burst #:click #:denormal-tail #:special-values
+   #:param-ramp #:param-step
+   ;; Export (export.lisp)
+   #:write-npy #:write-wav))
