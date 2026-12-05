@@ -1,4 +1,3 @@
-#+build darwin
 package driver
 
 import "core:fmt"
@@ -26,10 +25,12 @@ import "engine:core"
 //   protects the speakers from a runaway synthdef).
 //
 // After device_init the device latency D (the adapter's device_latency_frames,
-// used to stamp host_ns) is CoreAudio's own figure for the device
-// (coreaudio_output_latency_frames: device latency + safety offset + buffer
-// frame size + stream latency). If that query fails, D falls back to the
-// estimate period × periods, with a warning. The startup line prints both.
+// used to stamp host_ns) is, on macOS, CoreAudio's own figure for the device
+// (coreaudio_latency_parts: device latency + safety offset + buffer frame size
+// + stream latency); if that query fails, D falls back to the estimate
+// period × periods, with a warning. On other platforms (Linux: miniaudio picks
+// PulseAudio, ALSA or JACK) there is no query and D is the estimate
+// period × periods. The startup line prints both.
 // The output latency L = D + FIFO depth + block (device_output_latency), which main passes to the
 // Control (HELLO_OK) and the shared header before READY. A device that runs at another rate (miniaudio then resamples) or with a period
 // that is not a multiple of the block size gets a warning on stderr with the
@@ -113,32 +114,35 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 	estimated := period * periods
 	name := string(cstring(&pb.name[0]))
 
+	ms :: proc(frames: int, sr: f64) -> f64 {return 1000 * f64(frames) / sr}
 	queried, queried_ok := 0, false
-	parts: Coreaudio_Latency
+	queried_text := "no latency query on this platform"
 	when ODIN_OS == .Darwin {
+		parts: Coreaudio_Latency
 		parts, queried_ok = coreaudio_latency_parts(name, false)
 		queried = coreaudio_latency_total(parts)
+		queried_text = "CoreAudio unavailable"
+		if queried_ok {
+			queried_text = fmt.tprintf(
+				"CoreAudio %d samples (%.2f ms: latency %d + safety offset %d + buffer %d + stream %d)",
+				queried, ms(queried, sample_rate), parts.device, parts.safety_offset, parts.buffer_frames, parts.stream,
+			)
+		}
 	}
 	d.adapter.device_latency_frames = queried if queried_ok else estimated
 	d.output_latency = device_output_latency(d.adapter.device_latency_frames, block_size)
 
-	ms :: proc(frames: int, sr: f64) -> f64 {return 1000 * f64(frames) / sr}
-	queried_text := "unavailable"
-	if queried_ok {
-		queried_text = fmt.tprintf(
-			"%d samples (%.2f ms: latency %d + safety offset %d + buffer %d + stream %d)",
-			queried, ms(queried, sample_rate), parts.device, parts.safety_offset, parts.buffer_frames, parts.stream,
-		)
-	}
 	eprintf(
-		"miniaudio: device %q, %d Hz, %d ch, period %d frames x %d periods, block %d, device latency D %d samples (%.2f ms; CoreAudio %s; estimate period x periods %d samples, %.2f ms), output latency L %d samples (%.2f ms)",
-		name, pb.internalSampleRate, pb.internalChannels, period, periods, block_size,
+		"miniaudio: device %q (backend %s), %d Hz, %d ch, period %d frames x %d periods, block %d, device latency D %d samples (%.2f ms; %s; estimate period x periods %d samples, %.2f ms), output latency L %d samples (%.2f ms)",
+		name, ma.get_backend_name(d.ma_context.backend), pb.internalSampleRate, pb.internalChannels, period, periods, block_size,
 		d.adapter.device_latency_frames, ms(d.adapter.device_latency_frames, sample_rate),
 		queried_text, estimated, ms(estimated, sample_rate),
 		d.output_latency, 1000 * f64(d.output_latency) / sample_rate,
 	)
-	if !queried_ok {
-		eprintf("warning: miniaudio: cannot query CoreAudio for the latency of %q; using the estimate period x periods = %d samples", name, estimated)
+	when ODIN_OS == .Darwin {
+		if !queried_ok {
+			eprintf("warning: miniaudio: cannot query CoreAudio for the latency of %q; using the estimate period x periods = %d samples", name, estimated)
+		}
 	}
 	if pb.internalSampleRate != rate {
 		eprintf(

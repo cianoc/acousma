@@ -1,4 +1,3 @@
-#+build darwin
 package driver
 
 import "core:mem"

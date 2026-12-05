@@ -270,11 +270,7 @@ test_engine_exe_bad_flags :: proc(t: ^testing.T) {
 		msg := engine_finish(t, &e, 1)
 		testing.expectf(t, len(msg) > 0, "%v: no diagnostic on stderr", args)
 		if len(args) > 1 && args[1] == "miniaudio" {
-			when ODIN_OS == .Darwin {
-				testing.expectf(t, strings.contains(msg, "at most 254 channels"), "%v: stderr %q", args, msg)
-			} else {
-				testing.expectf(t, strings.contains(msg, "not built for this platform"), "%v: stderr %q", args, msg)
-			}
+			testing.expectf(t, strings.contains(msg, "at most 254 channels"), "%v: stderr %q", args, msg)
 		}
 	}
 }

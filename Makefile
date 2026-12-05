@@ -23,13 +23,29 @@ ifeq ($(OS),darwin)
 TEST_PKGS    += engine/tests/loopback
 endif
 
-.PHONY: all engine client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
+.PHONY: all engine miniaudio-lib client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
 
 all: engine client harness
 
-engine:
+engine: miniaudio-lib
 	@mkdir -p build
 	$(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine
+
+# vendor:miniaudio ships a prebuilt static library for macOS but not for Linux,
+# where importing it without the library is a compile-time #panic. On Linux
+# this builds <odin root>/vendor/miniaudio/lib/miniaudio.a with the script
+# Odin ships for it (vendor/miniaudio/src/build_miniaudio.sh; there is no
+# Makefile there) if it is missing. On macOS it does nothing.
+ifeq ($(OS),linux)
+MINIAUDIO_LIB = $(shell $(ODIN) root)vendor/miniaudio/lib/miniaudio.a
+miniaudio-lib:
+	@lib='$(MINIAUDIO_LIB)'; if [ ! -f "$$lib" ]; then \
+	  echo "building $$lib"; \
+	  sh "$$(dirname "$$lib")/../src/build_miniaudio.sh" || exit 1; \
+	fi
+else
+miniaudio-lib:
+endif
 
 client:
 	@mkdir -p build
@@ -81,7 +97,8 @@ test-lisp: engine client harness fixtures
 	  --eval '(handler-case (asdf:test-system :acousma/measure) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
-# Opens the audio device and plays a tone (macOS only for now); not part of `make test`.
+# Opens the audio device and plays a tone; not part of `make test`. On Linux,
+# tools/linux-check.sh runs it against a PulseAudio null sink.
 test-realtime: engine client fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
