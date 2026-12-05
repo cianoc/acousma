@@ -164,20 +164,6 @@
       (false (directory (merge-pathnames (format nil "*/synth.~A" (ac:shared-library-extension))
                                          cache))))))
 
-(defun read-wav-f64 (path)
-  "The interleaved samples of a 64-bit float WAV written by the engine (56-byte header)."
-  (let* ((octets (with-open-file (s path :element-type '(unsigned-byte 8))
-                   (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
-                     (read-sequence v s)
-                     v)))
-         (n (floor (- (length octets) 56) 8))
-         (out (make-array n :element-type 'double-float)))
-    (dotimes (i n out)
-      (let ((u 0))
-        (dotimes (b 8)
-          (setf u (logior u (ash (aref octets (+ 56 (* 8 i) b)) (* 8 b)))))
-        (setf (aref out i) (ac::bits-double u))))))
-
 (define-test test-tone-renders
   ;; A smoke test of the emitted process code through the engine (the exact
   ;; comparison against a Lisp reference renderer comes later): both channels
@@ -370,7 +356,7 @@ string) of UGEN's metadata."
 
 (define-test unary-minus-and-reciprocal-ir
   (ac:defsynth unary ((x 2))
-    (out 0 (list (- x) (/ x) (- 0d0) (/ x 4))))
+    (out 0 (list (- x) (/ x) (- 0d0) (/ x 4) 1d0)))
   (let* ((ir (ac:synthdef-ir 'unary))
          (neg (ir-ops ir :neg))
          (divs (ir-ops ir :/)))
@@ -387,7 +373,8 @@ string) of UGEN's metadata."
       (is = 0 (fourth (first divs))))
     (is eql 0 (third (second divs)))
     ;; The constant 1d0 is shared with any other 1d0 in the body.
-    (is = 1 (count '(:const 1d0) ir :key #'rest :test #'equal)))
+    (is = 1 (count '(:const 1d0) ir :key #'rest :test #'equal))
+    (is = (third (first divs)) (car (last (first (ir-ops ir :out)))) "the literal 1d0 is not interned"))
   ;; -0d0 and 0d0 are different constants, never merged.
   (ac:defsynth zeros () (out 0 (list (- 0d0) (- -0d0))))
   (is = 2 (count :const (ac:synthdef-ir 'zeros) :key #'second))

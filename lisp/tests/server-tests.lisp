@@ -22,6 +22,20 @@
      (unwind-protect (progn ,@body)
        (ac:quit ,var))))
 
+(defun read-wav-f64 (path)
+  "The interleaved samples of a 64-bit float WAV written by the engine (56-byte header)."
+  (let* ((octets (with-open-file (s path :element-type '(unsigned-byte 8))
+                   (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                     (read-sequence v s)
+                     v)))
+         (n (floor (- (length octets) 56) 8))
+         (out (make-array n :element-type 'double-float)))
+    (dotimes (i n out)
+      (let ((u 0))
+        (dotimes (b 8)
+          (setf u (logior u (ash (aref octets (+ 56 (* 8 i) b)) (* 8 b)))))
+        (setf (aref out i) (ac::bits-double u))))))
+
 (define-test boot-hello
   (let ((s (ac:boot :driver :null)))
     (unwind-protect
@@ -320,10 +334,16 @@
                  (ac:engine-error (e) e))))
         (true c "fixture_ramp is bound")
         (when c (is eq :unknown-synthdef (ac:engine-error-kind c))))
-      ;; Both nodes run: a render completes and the engine counts no error.
+      ;; Both run on bus 0 (summed): fixture_level holds 0.5, fixture_ramp is the
+      ;; sample index, so output channel 0 at frame n is n + 0.5.
       (unwind-protect
-           (is eq t (ac:await (ac:send-command s :render 64 (uiop:native-namestring wav) :f64)
-                              :timeout 10))
+           (progn
+             (is eq t (ac:await (ac:send-command s :render 64 (uiop:native-namestring wav) :f64)
+                                :timeout 10))
+             (let ((samples (read-wav-f64 wav)))
+               (is = 128 (length samples))
+               (dolist (n '(0 1 10 63))
+                 (is = (+ n 0.5d0) (aref samples (* 2 n)) "frame ~D" n))))
         (uiop:delete-file-if-exists wav)))))
 
 (define-test load-entries-are-all-or-nothing

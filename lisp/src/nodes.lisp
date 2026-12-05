@@ -82,8 +82,9 @@ driver, no wall clock): (S + L) / sr, the render position, not extrapolated."
 
 (defun now-at (server timing host-now)
   "NOW's value for TIMING read at HOST-NOW on SERVER (see TIMING-NOW-SECONDS),
-never less than the last value returned for SERVER (SERVER-LAST-NOW), which
-it records, under SERVER-TIMING-LOCK. The engine stamps each block's host time
+never less than the last value returned for SERVER (SERVER-LAST-NOW). The value
+is computed first; reading and updating SERVER-LAST-NOW happen under
+SERVER-TIMING-LOCK. The engine stamps each block's host time
 from the device callback, so successive timing records can put a block's
 speaker time slightly earlier than the last one did; the clamp keeps NOW from
 stepping back. (A DLL filter over the timing records replaces it later.)"

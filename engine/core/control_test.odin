@@ -620,6 +620,43 @@ test_load_entries_name_every_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.c.libs), 0)
 }
 
+// Entries of one LOAD that share a display name or a descriptor: the latest bind wins,
+// and nothing is freed twice or used after it is freed (the tracking allocator checks).
+@(test)
+test_load_entries_sharing_names :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	path := fixture_path("fixture")
+	// One name, two descriptors: the name ends on the last, the first is unloaded.
+	if !load_entries(t, &h, 1, {{path, "fixture_level", "x"}, {path, "fixture_ramp", "x"}}) {return}
+	testing.expect_value(t, len(h.c.names), 1)
+	testing.expect_value(t, len(h.c.by_hash), 1)
+	testing.expect_value(t, h.c.names["x"], "fixture_ramp")
+	testing.expect(t, "fixture_level" not_in h.c.by_hash)
+	new_node(&h, 2, 1, "x")
+	expect_ok(t, &h, 2)
+	testing.expect(t, string(h.c.nodes[1].def.desc.name) == "fixture_ramp")
+
+	// The first def is freed by the rebind, then named again under another name.
+	if !load_entries(t, &h, 3, {{path, "fixture_level", "a"}, {path, "fixture_ramp", "a"}, {path, "fixture_level", "b"}}) {return}
+	testing.expect_value(t, h.c.names["a"], "fixture_ramp")
+	testing.expect_value(t, h.c.names["b"], "fixture_level")
+	testing.expect_value(t, len(h.c.by_hash), 2)
+
+	// The same descriptor under two names, and twice under one name.
+	if !load_entries(t, &h, 4, {{path, "fixture_ramp", "c"}, {path, "fixture_ramp", "d"}, {path, "fixture_ramp", "d"}}) {return}
+	testing.expect_value(t, h.c.names["c"], "fixture_ramp")
+	testing.expect_value(t, h.c.names["d"], "fixture_ramp")
+	testing.expect_value(t, len(h.c.names), 5)
+	rt_tick(&h.c)
+	control_poll(&h.c)
+}
+
 @(test)
 test_load_rejects_empty_name :: proc(t: ^testing.T) {
 	tr: mem.Tracking_Allocator

@@ -336,6 +336,8 @@ control_load_entries :: proc(c: ^Control, rid: u64, cmd: Cmd_Load_Synthdef) {
 	defer delete(new_defs)
 	bound: [dynamic]^Loaded_Def // one per entry, in order; nil for a failed entry
 	defer delete(bound)
+	names: [dynamic]string // each entry's display name (borrowed from the message)
+	defer delete(names)
 	problems: strings.Builder
 	strings.builder_init(&problems)
 	defer strings.builder_destroy(&problems)
@@ -343,7 +345,13 @@ control_load_entries :: proc(c: ^Control, rid: u64, cmd: Cmd_Load_Synthdef) {
 
 	pos := 0
 	for i in 0 ..< int(cmd.count) {
-		e, _ := next_load_entry(cmd, &pos) // decode_command checked the entries
+		e, eok := next_load_entry(cmd, &pos)
+		if !eok {
+			// Not from decode_command (which checks): a caller built the command by hand.
+			for d in new_defs {unload_if_unused(c, d)}
+			reply_error(c, rid, .bad_message, 0, fmt.aprintf("LOAD_SYNTHDEF: entry %d is malformed", i))
+			return
+		}
 		if e.path not_in opened {
 			o: Opened
 			defs: [dynamic]^Loaded_Def
@@ -392,6 +400,7 @@ control_load_entries :: proc(c: ^Control, rid: u64, cmd: Cmd_Load_Synthdef) {
 			)
 		}
 		append(&bound, found)
+		append(&names, e.display_name)
 	}
 
 	if failed > 0 {
@@ -401,12 +410,25 @@ control_load_entries :: proc(c: ^Control, rid: u64, cmd: Cmd_Load_Synthdef) {
 		))
 		return
 	}
-	pos = 0
-	for i in 0 ..< int(cmd.count) {
-		e, _ := next_load_entry(cmd, &pos)
-		bind_name(c, e.display_name, bound[i])
+	// Unload the new defs no entry names while they are still unreferenced and
+	// untouched by any bind: a bind can release (and free) a def, so no def may be
+	// looked at after the first bind_name unless it is one an entry names.
+	for d in new_defs {
+		named := false
+		for b in bound {
+			if b == d {
+				named = true
+				break
+			}
+		}
+		if !named {unload_if_unused(c, d)}
 	}
-	for d in new_defs {unload_if_unused(c, d)} // library defs no entry named
+	// A name bound twice in one LOAD ends up on its last entry, and bind_name frees
+	// the def it leaves if nothing else holds it, which a later entry may still
+	// name (x -> level, x -> ramp, y -> level). So hold every def until all binds are done.
+	for d in bound {d.refcount += 1}
+	for i in 0 ..< len(bound) {bind_name(c, names[i], bound[i])}
+	for d in bound {release_def(c, d)}
 	reply_ok(c, rid)
 }
 
