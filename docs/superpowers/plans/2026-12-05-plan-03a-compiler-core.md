@@ -33,6 +33,7 @@ Not in this plan: typed parameters, ranges, loops, numeric types, band-limited o
 ## Global Constraints
 
 - **Odin:** the release in `tools/odin-version` (`dev-2026-12`). Synthdef flags come from `tools/odin-flags-<os>`.
+- **SBCL:** the release in `tools/sbcl-version` (`2.6.11`, from Task 4), on every machine. Other versions are refused. In the VM, non-interactive shells don't have `~/sbcl/bin` on `PATH`, so pass `SBCL=$HOME/sbcl/bin/sbcl`.
 - **Synthdef builds:** each build is single-threaded (`-thread-count:1`) at low priority: `nice -n 10` on Linux; `taskpolicy` at utility QoS on macOS (Task 1). Emitted source imports only `engine:abi` and `base:intrinsics`, and declares libm functions directly (`foreign import libm "system:m"`), so a build pulls in no `core:` package. Every change to emitted code bumps `*compiler-version*`.
 - **Exactness:** reference tests (`matches-reference`), golden tests (`matches-golden`), two-names, harness-vs-engine and SIMD-vs-scalar comparisons are bit-equal. No refactor in this plan may change a single output bit of an existing synthdef. If one does, stop and report; never loosen a comparison or regenerate a golden file.
 - **No constant folding in Lisp.** Arithmetic on constants is computed by the emitted Odin (in `load` from Task 7), in the order written, so results are the ones the engine computes.
@@ -157,13 +158,18 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
 ### Task 4: CI on Linux amd64
 
 **Files:**
-- Create: `.github/workflows/ci.yml`, `tools/ci-setup.sh`
-- Modify: `README.md` (what CI runs)
+- Create: `.github/workflows/ci.yml`, `tools/ci-setup.sh`, `tools/sbcl-version`
+- Modify: `README.md` (what CI runs; SBCL pinned like Odin), `Makefile` (SBCL version guard), `tools/linux-check.sh`
 
 **Interfaces:**
 - Produces: a workflow on `push` (every branch) and `pull_request`, job `linux-amd64` on `ubuntu-latest`: checkout, `tools/ci-setup.sh`, `make`, `make test`. It caches the Odin and SBCL downloads and Quicklisp by version.
-- Produces: `tools/ci-setup.sh <install-dir>`: installs the Odin release named in `tools/odin-version` for linux-amd64, SBCL 2.6.11 (the version used on macOS and in the VM; from sbcl.org's binary release), Quicklisp and the systems `lisp/acousma.asd` needs. It prints the versions it installed. It installs nothing that `make test` doesn't need (no PulseAudio: the real-time checks are not run in CI).
+- Produces: `tools/ci-setup.sh <install-dir>`: installs the Odin release named in `tools/odin-version` for linux-amd64, the SBCL release named in `tools/sbcl-version` (from sbcl.org's binary release), Quicklisp and the systems `lisp/acousma.asd` needs. It prints the versions it installed. It installs nothing that `make test` doesn't need (no PulseAudio: the real-time checks are not run in CI).
 
+- Produces (user decision, 2026-12-05): `tools/sbcl-version` holds `2.6.11`. SBCL is pinned like Odin, because the bit-exact references depend on how SBCL compiles floating point. For example, Ubuntu's SBCL 2.2.9 fuses `(- x (* k v))` into one FMSUB on arm64, and `hpf-matches-reference` then fails by 1 ulp.
+  - Every Lisp target in the Makefile (`test-lisp` and the others that run `$(SBCL)`) first checks that `$(SBCL) --version` is exactly that version. Any other version, older or newer, is refused with a message naming both versions and the `SBCL=` override.
+  - `tools/ci-setup.sh` and `tools/linux-check.sh` read the same file.
+
+- [ ] **Step 0: SBCL guard test.** Write a fake `sbcl` script in a temporary directory that prints `SBCL 2.2.9.debian`. `make test-lisp SBCL=<it>` must fail before running any test, and its output must name `2.2.9.debian` and `2.6.11`. Add this check to `make test`, as a shell test the Makefile runs. Then write the guard so the check passes.
 - [ ] **Step 1: Write** `tools/ci-setup.sh` and `.github/workflows/ci.yml`.
 - [ ] **Step 2: Push the branch** to `upstream` and watch the run (`gh run watch`). Expected first time: either green, or amd64 failures that nothing has tested before.
 - [ ] **Step 3: Fix amd64 failures** one commit each, with a test that fails before the fix where one is possible. **If a failure is a struct-layout mismatch in an Odin binding (like plan 2's `pthread_mutex_t`), stop and report** with the sizes measured, before working around it.
@@ -194,6 +200,43 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
 - [ ] **Step 3: Implement.** Bump `*compiler-version*`.
 - [ ] **Step 4: Run** `make test`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat: unary minus and reciprocal; protocol v3 binds load entries atomically; now never steps back`.
+
+---
+
+### Task 5b: Batched builds, with a per-synthdef fallback (user decision, 2026-12-05)
+
+Decided at Task 2's checkpoint (option A). It comes after Task 5 because a batched library holds several descriptors, and only protocol v3's LOAD entries name the descriptor to bind.
+
+**Files:**
+- Modify: `lisp/src/compiler/jobs.lisp` (`build-synthdefs` batches), `lisp/src/compiler/build.lisp` (`%build-batch` becomes the batch builder; the cache maps each hash to its library and descriptor), `lisp/src/nodes.lisp` (LOAD entries carry the batched library's path and the synthdef's hash as descriptor), `tools/bench-build.sh`, `docs/spec.md`
+- Test: `lisp/tests/compiler-tests.lisp`, `lisp/tests/server-tests.lisp`
+
+**Interfaces:**
+- Consumes: Task 1's `build-synthdefs`, process-wide limit and `synth-build-errors`; Task 2's `%build-batch`; Task 5's LOAD entries `{path, descriptor, display_name}`.
+- Produces: `build-synthdefs` builds every uncached hash of one call in one batched library when there are two or more; with one it builds a single library as before. It still returns `(library hash)` per name, in the order of NAMES; batched synthdefs share the library path.
+- Produces: the cache finds a hash that was built in a batch. `<cache>/<hash>/` records the batch library's path, so a later `build-synthdef` or `build-synthdefs` of that hash is a cache hit with 0 builds. Only a complete batch library is recorded, like a single build's rename.
+- Produces: **the fallback.** If a batched build fails, each synthdef of the batch is rebuilt on its own, in parallel up to `:compile-jobs` (through the process-wide limit). The ones that build are cached and returned. Then `synth-build-errors` lists exactly the failing synthdefs, each with its own error, as for parallel builds today.
+- Task 13's propagation keeps its all-or-nothing switch: it uses these per-synthdef results, and replaces nothing in the registry unless all succeed.
+- The engine already unloads a library with its last def (control.odin), so a batched library stays loaded while any of its synthdefs is bound or running, and needs no engine change.
+
+- [ ] **Step 1: Write failing tests:**
+  - `batch-build-five`: `build-synthdefs` on five uncached synthdefs runs exactly 1 `odin build` (statistics `:builds`). Each returned library holds its synthdef's descriptor under its hash. Rendering each in the harness (2 s, parameter events at offsets 0, 17 and 63) is bit-equal to its single-build library.
+  - `batch-cache-hit`: after `batch-build-five`, `build-synthdef` of any of the five, and `build-synthdefs` of all five, run 0 builds and return the batch library.
+  - `batch-fallback-one-broken`: a batch of five in which one synthdef uses a test-only ugen whose Odin does not compile. The first build is the batch (it fails), then the five single builds follow. Four libraries end up in the cache, each loading and rendering. `synth-build-errors` lists exactly one failure, naming the broken synthdef.
+  - Server test `batch-load-and-play`: two synthdefs built in one batch are loaded with one v3 LOAD (two entries, one path) and both play at once (`:driver :null`, offline render, both non-silent).
+- [ ] **Step 2: Run** `make test`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Bump `*compiler-version*` only if emitted code changes.
+- [ ] **Step 4: Bench.** Add `rebuild 20, batched in K parallel batches: N ms` for K = the `:auto` job count (the 20 split evenly). Run `make bench-build` on macOS and in the VM (`SBCL=$HOME/sbcl/bin/sbcl`). Report every number. The decision on splitting large batches is the user's; this task only measures it.
+- [ ] **Step 5: Spec**, in this task's commit. Use the approved wording (below) for compiler step 8, the block-size paragraph, "Build order and measured data", and the `:compile-jobs` row of the server-profiles table with its `:auto` sentence. Update the measured numbers to this task's bench if they differ.
+- [ ] **Step 6: Run** `make test`. Expected: PASS.
+- [ ] **Step 7: Commit** `feat(compiler): build synthdefs that arrive together in one library, with a per-synthdef fallback`, with the bench numbers in the message.
+
+Approved spec wording (2026-12-05):
+
+- Step 8: "8. **Emit Odin, build, cache.** Each synthdef becomes Odin source built into a shared library, at low OS priority (utility QoS on macOS, `nice` on Linux) with -thread-count:1 and kept off the cores used by the RT and worker threads, so compiling during a performance doesn't take CPU from the audio. Builds that arrive together (a ugen change recompiling its dependents, a new block size, restoring a project) go into one batched library, each synthdef registered under its own hash. If a batched build fails, its synthdefs are rebuilt one by one, in parallel up to `:compile-jobs`, so only the failing ones are reported and the rest are kept; a ugen change still switches its dependents all or nothing. Independent builds run in parallel up to the profile's `:compile-jobs`. Libraries are cached by content hash, so re-evaluating an unchanged definition is instant."
+- Block-size paragraph: replace "(batched, about 150 ms per build plus a few ms per synthdef)" with "(in one batched library: about 200 ms plus about 13 ms per synthdef on a 10-core Mac, 90 ms plus 14 ms in a Linux arm64 VM)".
+- Build order and measured data: replace "each extra synthdef in a batch adds about 4 ms" and "Further cuts, if ever needed: batching, and trimming or caching the runtime." with the paragraph "**Measured again in plan 3a** (Odin dev-2026-12; 10-core Mac / 9-core Linux arm64 VM): a single build takes about 220 / 100 ms. Twenty synthdefs take 4.6 / 2.1 s one at a time, 1.15 / 0.52 s in parallel at 7 / 6 jobs, and 0.47 / 0.37 s batched into one library; each extra synthdef in a batch adds about 13 ms. Background QoS on macOS is about 10× slower than utility, so builds use utility. Further cuts, if ever needed: building large batches in parallel, and trimming or caching the runtime."
+- Server profiles table: the row "| Concurrent synthdef builds (`:compile-jobs`) | `:auto` | `:auto` |", and below the table: "`:auto` is 1 on machines with 4 cores or fewer, else cores − audio threads − 2, at most 8."
 
 ---
 
@@ -488,6 +531,6 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
 
 ## Self-review notes
 
-- **Spec coverage (roadmap row 3a):** parallel builds and profiles (1); batching benchmark (2); FTZ/DAZ (3); CI (4); unary `-` and `/`, explicit LOAD, monotonic `now` (5); expression language for ugens (6); rate classes and load hoisting (7); three-phase init and state image (8); expansion, `mix`, `splay`, `:expand nil` (9); per-sample regions, `z1`, `fb`, fusion, vectorising across time (10); public `defugen` (11); SIMD across channels and its contract (12); transitive recompile and all-or-nothing switch (13); special values through parameters (14); cost measurements (15); Graphviz (16); Linux check (17).
+- **Spec coverage (roadmap row 3a):** parallel builds and profiles (1); batching benchmark (2); batched builds with a per-synthdef fallback (5b); FTZ/DAZ (3); CI (4); unary `-` and `/`, explicit LOAD, monotonic `now` (5); expression language for ugens (6); rate classes and load hoisting (7); three-phase init and state image (8); expansion, `mix`, `splay`, `:expand nil` (9); per-sample regions, `z1`, `fb`, fusion, vectorising across time (10); public `defugen` (11); SIMD across channels and its contract (12); transitive recompile and all-or-nothing switch (13); special values through parameters (14); cost measurements (15); Graphviz (16); Linux check (17).
 - **Stops built in:** Task 2 (spec wording after the numbers); Task 3 (a reference changed by FTZ); Task 4 (an amd64 layout mismatch); Tasks 7, 11 and 12 (any lost bit of exactness).
-- **Order:** Task 6's language comes before `defugen` (11); rate classes (7) before the state image (8) and regions (10); expansion (9) before SIMD across channels (12); `defugen` (11) before SIMD (12) so every ugen is IR that the SIMD lowering can read; protocol v3 (5) before propagation (13), which uses its multi-entry LOAD.
+- **Order:** Task 6's language comes before `defugen` (11); rate classes (7) before the state image (8) and regions (10); expansion (9) before SIMD across channels (12); `defugen` (11) before SIMD (12) so every ugen is IR that the SIMD lowering can read; protocol v3 (5) before batched builds (5b) and propagation (13), which use its multi-entry LOAD.
