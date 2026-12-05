@@ -64,6 +64,7 @@ Not in this plan:
 - **Content hash:** "a 256-bit hash of everything that determines its compiled code (the graph IR, the versions of every ugen it inlines, Lisp compiler and Odin compiler versions, ABI version, build flags, the target CPU features and the engine block size …; not the sample rate)". After Task 2 the synthdef's name is not part of it.
 - **Timing record:** `host_ns` is "the monotonic host time at which that block reaches the speakers" (spec, Shared-memory clients). Scheduled times are speaker time; `(samples n)` addresses the render position.
 - **Determinism:** the harness and all test signals are deterministic. Seeded generators use a documented algorithm (Task 8), never `cl:random`.
+- **Spectral measurements (user rule, 2026-12-04; applies to every later plan):** every spectral measurement has at least one test with a non-bin-centred input and a known expected answer. Tests that use only bin-centred inputs (e.g. `bin-sine`) can hide window leakage.
 - **Tests:** Parachute for Lisp, `core:testing` for Odin, all run from the repository root by `make test`. Real-time, loopback and Linux real-time checks have their own targets and are not part of `make test`.
 - **No path is assumed to be on `PATH`** (`*odin-path*`, `*engine-path*`, and from Task 5 `*harness-library-path*`). Foreign libraries are loaded at first use, never at load time, and are unloaded by the save hook (as in plan 1).
 
