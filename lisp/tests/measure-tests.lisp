@@ -190,7 +190,7 @@
 (defparameter *event-values* '(("FREQ" . 2500d0) ("Q" . 3d0))
   "The value each :coef input (by name) takes at the event.")
 
-(defun check-ugen-matches-reference (ugen &key (frames 8192) (event-at 3000))
+(defun check-ugen-matches-reference (ugen &key (frames 8192) (event-at 3000) (ftz t))
   (at::with-scratch-synthdef-cache (cache)
     (let* ((meta (ac:ugen-metadata ugen))
            (inputs (getf meta :inputs))
@@ -211,7 +211,8 @@
            (let* ((num-in (am:synthdef-info-num-in (aref (am:library-defs lib) 0)))
                   (got (first (am:run-synthdef lib :frames frames
                                                    :inputs (loop repeat num-in collect x)
-                                                   :events events)))
+                                                   :events events
+                                                   :ftz ftz)))
                   (ref (funcall (getf meta :reference) 48000d0)))
              (is = frames (length got))
              (flet ((input-values (i)
@@ -240,6 +241,52 @@
 (define-test hpf-matches-reference (check-ugen-matches-reference 'hpf))
 (define-test bpf-matches-reference (check-ugen-matches-reference 'bpf))
 (define-test onepole-matches-reference (check-ugen-matches-reference 'onepole))
+
+;;; Flush-to-zero (engine/fpenv): the harness flushes subnormals for the length
+;;; of ah_start and ah_run, as the engine's threads do, and leaves the caller's
+;;; mode as it found it.
+
+(defun fp-modes ()
+  "SBCL's floating-point modes without the sticky exception flags, which any
+float operation may set."
+  (let ((m (copy-list (sb-int:get-floating-point-modes))))
+    (remf m :accrued-exceptions)
+    (remf m :current-exceptions)
+    m))
+
+(defun subnormal-count (v)
+  (count-if (lambda (x) (and (/= x 0d0) (< (abs x) least-positive-normalized-double-float))) v))
+
+(define-test harness-flushes-denormals
+  ;; Onepole at 20 Hz decays at 0.9974 per sample, so its output is subnormal
+  ;; only after ~270,000 samples (not within 1 s: the output is about 1e-56
+  ;; then). The tail is 8 s long, so the output crosses the subnormal range
+  ;; (2.2e-308 down to 5e-324) around samples 270,000 to 285,000.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'onepole :block-size 64))
+                                          :block-size 64))
+           (frames (* 8 48000))
+           (x (am:denormal-tail frames))
+           (modes-before (fp-modes))
+           (flush-before (am:ftz-enabled-p)))
+      (unwind-protect
+           (flet ((run (ftz)
+                    (first (am:run-synthdef lib :frames frames :inputs (list x)
+                                                :args '(:freq 20d0) :ftz ftz))))
+             (is = 0 (subnormal-count (run t)) "FTZ on: subnormal output samples")
+             (true (plusp (subnormal-count (run nil))) "FTZ off: no subnormal output at all")
+             ;; SBCL's own mode is the same before and after.
+             (false flush-before)
+             (false (am:ftz-enabled-p))
+             (is equal modes-before (fp-modes)))
+        (am:close-synthdef-library lib)))))
+
+(define-test ftz-keeps-reference-tests-exact
+  ;; The per-ugen reference comparisons with FTZ explicitly on (their default):
+  ;; every sample bit-equal to its Lisp reference. The engine-side
+  ;; MATCHES-REFERENCE and MATCHES-GOLDEN run with the engine's FTZ threads.
+  (dolist (ugen '(sin-osc saw pulse lpf hpf bpf onepole))
+    (check-ugen-matches-reference ugen :ftz t)))
 
 (define-test subtraction-and-division-match
   ;; Audio-rate (saw) and control-rate operands, n-ary -, and / by a parameter.

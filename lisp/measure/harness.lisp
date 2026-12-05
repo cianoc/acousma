@@ -35,7 +35,7 @@
 
 (defparameter +harness-exports+
   '("ah_open" "ah_block_size" "ah_close" "ah_num_defs" "ah_def_info" "ah_new" "ah_start" "ah_run"
-    "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"))
+    "ah_set_ftz" "ah_ftz_enabled" "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"))
 
 (defun load-harness-library ()
   "Loads the harness library from *HARNESS-LIBRARY-PATH* (once; again if the
@@ -230,8 +230,14 @@ decimal, so 0.707 gives 0.707d0."
 (defconstant +largest-single-below-one+ (- 1f0 single-float-negative-epsilon)
   "0.99999994f0: event fracs that round to 1.0 as single floats are clamped to it.")
 
+(defun ftz-enabled-p ()
+  "True if the calling thread flushes subnormal numbers to zero now (from the
+harness). SBCL itself does not: RUN-SYNTHDEF sets the mode only inside its
+harness calls."
+  (eql 1 (ah-call "ah_ftz_enabled" :int32)))
+
 (defun run-synthdef (lib &key (def 0) frames inputs args events (start-offset 0)
-                           (block-size (library-block-size lib)))
+                           (block-size (library-block-size lib)) (ftz t))
   "Runs synthdef DEF (an index) of LIB for FRAMES frames and returns its
 outputs: a list of (simple-array double-float (FRAMES)), one per output
 channel; the second value is the wall time of `ah_run` in nanoseconds (by
@@ -246,7 +252,13 @@ FRAMES signals HARNESS-ERROR), param a keyword, frac a real in [0, 1) (one that
 rounds up to 1.0 as a single float is taken as the largest single below 1). START-OFFSET (a real;
 its fractional part becomes the start frac) is when the instance starts: its
 output is zero before. BLOCK-SIZE must be the one the library was built for;
-any other signals HARNESS-ERROR before any foreign call."
+any other signals HARNESS-ERROR before any foreign call.
+
+FTZ (default T) runs the synthdef with flush-to-zero, as the engine does
+(arm64 FPCR.FZ; x86-64 FTZ and DAZ): subnormal results and inputs are zero. The
+harness sets the mode for the duration of ah_start and ah_run and restores the
+caller's, so SBCL's own mode never changes. With FTZ NIL the harness leaves the
+mode alone, so a caller that does not flush gets subnormal values."
   (unless (eql block-size (library-block-size lib))
     (harness-error "run-synthdef: ~A was built for block size ~D, not ~D."
                    (file-namestring (library-path lib)) (library-block-size lib) block-size))
@@ -311,6 +323,8 @@ any other signals HARNESS-ERROR before any foreign call."
         (let ((inst (ah-call "ah_new" :pointer pointer :int32 def :pointer)))
           (when (cffi:null-pointer-p inst)
             (harness-error "run-synthdef: ah_new: ~A" (last-error)))
+          (check-status (ah-call "ah_set_ftz" :pointer inst :int32 (if ftz 1 0) :int32)
+                        "run-synthdef: ah_set_ftz")
           (unwind-protect
                ;; As in the engine, the synthdef's code runs with floating-point
                ;; traps masked: NaN or infinity in its inputs propagates as values

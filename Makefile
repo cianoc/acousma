@@ -23,11 +23,11 @@ ifeq ($(OS),darwin)
 TEST_PKGS    += engine/tests/loopback
 endif
 
-.PHONY: all engine miniaudio-lib ma-info client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
+.PHONY: all engine miniaudio-lib ma-info fpenv client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
 
 all: engine client harness
 
-engine: miniaudio-lib ma-info
+engine: miniaudio-lib ma-info fpenv
 	@mkdir -p build
 	$(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine
 
@@ -64,12 +64,23 @@ build/libacousma_ma_info.a: build/ma_info.o
 	rm -f $@
 	$(AR) rcs $@ build/ma_info.o
 
+# engine/fpenv/fpenv.c: flush-to-zero for the calling thread (arm64 FPCR.FZ,
+# x86-64 MXCSR FTZ and DAZ). Linked by the engine and the harness through
+# engine/fpenv/fpenv.odin (build/libacousma_fpenv.a).
+fpenv: build/libacousma_fpenv.a
+build/fpenv.o: engine/fpenv/fpenv.c
+	@mkdir -p build
+	$(CC) -c -O2 -fPIC engine/fpenv/fpenv.c -o $@
+build/libacousma_fpenv.a: build/fpenv.o
+	rm -f $@
+	$(AR) rcs $@ build/fpenv.o
+
 client:
 	@mkdir -p build
 	$(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT)
 
 # Offline synthdef harness (harness/harness.odin), loaded by the Lisp system acousma/measure.
-harness:
+harness: fpenv
 	@mkdir -p build
 	$(ODIN) build harness -build-mode:dll $(COLLECTION) -out:build/libacousma_harness.$(EXT)
 
@@ -96,7 +107,7 @@ endef
 $(foreach d,$(FIXTURE_DIRS),$(eval $(call FIXTURE_RULE,$(d))))
 
 # engine/tests launches build/acousma-engine and loads build/libacousma_client.<ext>.
-test-odin: engine client harness fixtures
+test-odin: engine client harness fixtures fpenv
 	@for p in $(TEST_PKGS); do \
 	  echo "== odin test $$p"; \
 	  $(ODIN) test $$p $(COLLECTION) || exit 1; \

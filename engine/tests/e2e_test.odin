@@ -50,7 +50,6 @@ client_close :: proc(api: ^Client_Api) {
 
 // Sends one command (retrying while the ring is full) and returns its reply,
 // skipping replies to other requests (LATE has request id 0).
-@(private = "file")
 rpc :: proc(t: ^testing.T, api: ^Client_Api, h: rawptr, rid: u64, c: core.Command, timeout_ms: i32 = 5000, loc := #caller_location) -> (r: core.Reply, ok: bool) {
 	buf := make([]u8, 2048, context.temp_allocator) // decoded replies borrow it
 	n := core.encode_command(buf, rid, c)

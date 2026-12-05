@@ -20,7 +20,7 @@
    #:synthdef-info-num-in
    #:synthdef-info-num-out
    #:synthdef-info-latency
-   #:run-synthdef
+   #:run-synthdef #:ftz-enabled-p
    #:fft-real
    #:window
    #:now-ns

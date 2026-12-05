@@ -3,6 +3,7 @@ package harness
 import "core:fmt"
 import "core:testing"
 import "engine:core"
+import "engine:fpenv"
 
 fixture_path :: proc() -> cstring {
 	return fmt.ctprintf("build/fixtures/fixture.%s", core.dylib_ext())
@@ -139,4 +140,56 @@ test_harness_fft_and_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, w[0], 0.0)
 	testing.expect_value(t, w[N / 2], 1.0)
 	testing.expect(t, ah_window_fill(7, N, raw_data(w[:])) < 0)
+}
+
+// fp_probe outputs the smallest normal double times 0.25: +0 under FTZ, the
+// subnormal 2^-1024 without.
+@(private = "file")
+probe_first_sample :: proc(t: ^testing.T, ftz: Maybe(i32)) -> (bits: u64, ok: bool) {
+	path := fmt.ctprintf("build/fixtures/fp_probe.%s", core.dylib_ext())
+	lib := ah_open(path, 48000, 64)
+	if !testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error()) {return}
+	defer ah_close(lib)
+	inst := ah_new(lib, 0)
+	if !testing.expect(t, inst != nil) {return}
+	defer ah_free(inst)
+	if v, set := ftz.?; set {testing.expect_value(t, ah_set_ftz(inst, v), 0)}
+	testing.expect_value(t, ah_start(inst, 0, 0, 0, nil, nil), 0)
+	out: [64]f64
+	outs := [1][^]f64{raw_data(out[:])}
+	n := ah_run(inst, 64, 64, nil, raw_data(outs[:]), 0, nil, nil, nil, nil)
+	if !testing.expectf(t, n == 64, "ah_run returned %d: %s", n, ah_last_error()) {return}
+	for v in out {testing.expect_value(t, transmute(u64)v, transmute(u64)out[0])}
+	return transmute(u64)out[0], true
+}
+
+@(test)
+test_harness_ftz_default_on :: proc(t: ^testing.T) {
+	testing.expect(t, !fpenv.ftz_enabled(), "FTZ is off on a fresh test thread")
+	bits, ok := probe_first_sample(t, nil)
+	if !ok {return}
+	testing.expect_value(t, bits, u64(0))
+	testing.expect(t, !fpenv.ftz_enabled(), "the caller's mode is restored after ah_run")
+}
+
+@(test)
+test_harness_ftz_off_per_instance :: proc(t: ^testing.T) {
+	bits, ok := probe_first_sample(t, i32(0))
+	if !ok {return}
+	testing.expect_value(t, bits, u64(1) << 50) // 2^-1024
+	testing.expect(t, !fpenv.ftz_enabled())
+	bits, ok = probe_first_sample(t, i32(1))
+	if !ok {return}
+	testing.expect_value(t, bits, u64(0))
+}
+
+@(test)
+test_harness_restores_callers_ftz :: proc(t: ^testing.T) {
+	// A caller that already flushes keeps flushing, even through an instance with FTZ off.
+	old := fpenv.enable_ftz()
+	defer fpenv.restore(old)
+	_, ok := probe_first_sample(t, i32(0))
+	if !ok {return}
+	testing.expect(t, fpenv.ftz_enabled(), "the caller's FTZ is still on after ah_run")
+	testing.expect_value(t, ah_ftz_enabled(), i32(1))
 }

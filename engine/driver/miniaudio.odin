@@ -6,6 +6,7 @@ import "core:strings"
 import "core:sync"
 import ma "vendor:miniaudio"
 import "engine:core"
+import "engine:fpenv"
 
 // The miniaudio driver: real-time playback on the default output device, or on
 // the device `--device` names (miniaudio_find_device).
@@ -239,6 +240,8 @@ miniaudio_largest_callback :: proc "contextless" (d: ^Miniaudio_Driver) -> int {
 // The RT thread. pOutput holds frame_count interleaved f32 frames of
 // adapter.channels channels.
 miniaudio_data_callback :: proc "c" (dev: ^ma.device, pOutput, pInput: rawptr, frame_count: u32) {
+	// Flush-to-zero on the RT thread: one register write per callback (miniaudio owns the thread).
+	fpenv.enable_ftz()
 	d := (^Miniaudio_Driver)(ma_info_device_user_data(dev))
 	n := int(frame_count)
 	if n == 0 || pOutput == nil {return}
