@@ -32,4 +32,15 @@
    #:burst #:click #:denormal-tail #:special-values
    #:param-ramp #:param-step
    ;; Export (export.lisp)
-   #:write-npy #:write-wav))
+   #:write-npy #:write-wav
+   ;; Measurements (measurements.lisp)
+   #:*sample-rate*
+   #:measurement-error #:measurement-error-message
+   #:ugen-output #:impulse-response
+   #:measure-response #:response #:response-impulse-response #:response-sample-rate
+   #:response-fft-size #:response-magnitude-db #:response-phase #:response-info
+   #:magnitude-at #:phase-at #:group-delay-at
+   #:thd #:thd+n #:snr #:dc-offset #:alias-energy
+   #:measured-latency #:onset-sample #:stable-p
+   #:cost-ns-per-sample #:characteristic-frequency
+   #:assert-db))

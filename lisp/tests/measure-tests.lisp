@@ -399,3 +399,176 @@ Hermitian spectrum split as real and imaginary parts)."
                  (is = (sb-kernel:make-single-float (let ((u (u32 b (+ 56 8)))) (if (logbitp 31 u) (- u (expt 2 32)) u)))
                      0.25f0))))
         (ignore-errors (delete-file path))))))
+
+;;; Measurements (lisp/measure/measurements.lisp). Expected values are
+;;; derived by hand from the filters' and signals' definitions.
+
+(defun db (ratio) (* 20 (log ratio 10d0)))
+
+(defmacro with-measurement-cache (&body body)
+  `(at::with-scratch-synthdef-cache (cache)
+     ,@body))
+
+(define-test lpf-minus-3db-at-cutoff
+  ;; The spec's example. At its cutoff the SVF lowpass has gain Q.
+  (with-measurement-cache
+    (let ((r (am:measure-response '(lpf :freq 1000 :q 0.707d0) :sample-rate 48000)))
+      (am:assert-db (am:magnitude-at r 1000) -3.01 :tolerance 0.1)
+      (am:assert-db (am:magnitude-at r 10000) -40 :at-most t)
+      (true (<= (abs (- (am:magnitude-at r 1000) (db 0.707d0))) 0.01d0)
+            "magnitude at 1 kHz ~A dB" (am:magnitude-at r 1000))
+      ;; Second-order lowpass: phase -pi/2 at the cutoff, 0 at DC.
+      (true (<= (abs (- (am:phase-at r 1000) (- (/ pi 2)))) 0.01d0)
+            "phase at 1 kHz ~A" (am:phase-at r 1000))
+      (true (<= (abs (am:phase-at r 0)) 1d-9) "phase at DC ~A" (am:phase-at r 0))
+      (am:assert-db (am:magnitude-at r 0) 0 :tolerance 0.001))))
+
+(define-test onepole-cutoff
+  ;; b = exp(-2 pi f/sr); |H|^2 = (1-b)^2 / (1 - 2b cos w + b^2) = 1/2 at
+  ;; cos w = (1 + b^2 - 2(1-b)^2) / 2b: 1001.5 Hz for f = 1000 at 48 kHz.
+  (with-measurement-cache
+    (let ((f (am:characteristic-frequency '(onepole :freq 1000) :cutoff :sample-rate 48000)))
+      (true (<= (abs (- f 1000)) 2) "cutoff ~A Hz" f)
+      (true (<= (abs (- f 1001.5d0)) 0.1d0) "cutoff ~A Hz, want 1001.5" f))))
+
+(define-test onepole-group-delay-at-dc
+  ;; H = (1-b) / (1 - b z^-1): group delay b/(1-b) samples at DC.
+  (with-measurement-cache
+    (let* ((b (exp (/ (* -2 pi 1000) 48000d0)))
+           (want (/ b (- 1 b)))
+           (r (am:measure-response '(onepole :freq 1000) :sample-rate 48000))
+           (got (am:group-delay-at r 0)))
+      (true (<= (abs (- got want)) 0.01d0) "group delay ~A, want ~A" got want))))
+
+(define-test other-characteristic-frequencies
+  (with-measurement-cache
+    (let ((hpf (am:characteristic-frequency '(hpf :freq 1000 :q 0.707d0) :cutoff))
+          (bpf (am:characteristic-frequency '(bpf :freq 2000 :q 4) :center))
+          (sin (am:characteristic-frequency '(sin-osc :freq 1000) :fundamental))
+          (saw (am:characteristic-frequency '(saw :freq 440) :fundamental :sample-rate 44100)))
+      (true (<= (abs (- hpf 1000)) 1) "hpf cutoff ~A" hpf)
+      (true (<= (abs (- bpf 2000)) 1) "bpf center ~A" bpf)
+      (true (<= (abs (- sin 1000)) 0.05d0) "sin-osc fundamental ~A" sin)
+      (true (<= (abs (- saw 440)) 0.05d0) "saw fundamental ~A" saw))))
+
+(define-test thd-of-pure-sine
+  ;; Bin 1024 of 65536 at 48 kHz: f0 = 750 Hz, exactly on a bin.
+  (let* ((n 65536) (sr 48000) (f0 (/ (* 1024 sr) n))
+         (x (am:bin-sine n 1024)))
+    (let ((thd (am:thd x sr f0)))
+      (true (< thd -150) "pure sine THD ~A dB" thd))
+    ;; x + 0.01 x^2 = x + 0.005 - 0.005 cos 2wt: second harmonic at 0.005.
+    (let* ((y (map '(simple-array double-float (*)) (lambda (v) (+ v (* 0.01d0 v v))) x))
+           (thd (am:thd y sr f0)))
+      (true (<= (abs (- thd -46.0d0)) 0.5d0) "THD ~A dB, want -46.02" thd)
+      (true (<= (abs (- thd (db 0.005d0))) 0.01d0) "THD ~A dB, want ~A" thd (db 0.005d0)))))
+
+(define-test thd+n-of-noisy-sine
+  ;; Uniform noise of amplitude a has power a^2/3; the unit sine has power
+  ;; 1/2: THD+N = 10 log10(2a^2/3) = -61.76 dB for a = 0.001.
+  (let* ((n 65536) (sr 48000) (f0 (/ (* 1024 sr) n))
+         (x (am:bin-sine n 1024))
+         (noise (am:white-noise n))
+         (y (map '(simple-array double-float (*)) (lambda (s e) (+ s (* 0.001d0 e))) x noise))
+         (want (* 10 (log (/ (* 2 1d-6) 3) 10d0))))
+    (true (< (am:thd+n x sr f0) -150) "pure sine THD+N ~A" (am:thd+n x sr f0))
+    (let ((got (am:thd+n y sr f0)))
+      (true (<= (abs (- got want)) 0.5d0) "THD+N ~A dB, want ~A" got want))))
+
+(define-test snr-dc-onset-stable
+  (let* ((ref (am:bin-sine 4096 10))
+         (sig (map '(simple-array double-float (*)) (lambda (v) (* 1.001d0 v)) ref)))
+    ;; Error 0.001 ref: SNR 60 dB.
+    (true (<= (abs (- (am:snr sig ref) 60)) 1d-6) "SNR ~A" (am:snr sig ref)))
+  (is = 3d0 (am:dc-offset (am:dc 100 3d0)))
+  (is = 0.5d0 (am:dc-offset (am:step-signal 100 :at 50)))
+  (is = 17 (am:onset-sample (am:impulse 64 :at 17)))
+  (is = 3 (am:onset-sample (am:impulse 64 :at 3 :amp 1d-6)))
+  (is eql nil (am:onset-sample (am:impulse 64 :at 3 :amp 1d-12)))
+  (is eql nil (am:onset-sample (am:silence 10)))
+  (true (am:stable-p (am:white-noise 1000)))
+  (false (am:stable-p (am:dc 10 2d6)))
+  (true (am:stable-p (am:dc 10 2d6) :bound 1d7))
+  (dolist (e (am:special-values))
+    (if (member (car e) '(:tiny))
+        (true (am:stable-p (cdr e)) "~A" (car e))
+        (false (am:stable-p (cdr e)) "~A" (car e)))))
+
+(define-test latency-of-delayed-impulse
+  (is = 17 (am:measured-latency (am:impulse 1000 :at 17) (am:impulse 1000)))
+  (is = 0 (am:measured-latency (am:impulse 1000) (am:impulse 1000)))
+  ;; Noise delayed by 300 samples.
+  (let* ((x (am:white-noise 4000))
+         (y (make-array 4000 :element-type 'double-float :initial-element 0d0)))
+    (replace y x :start1 300)
+    (is = 300 (am:measured-latency y x))))
+
+(define-test alias-energy-of-sin-osc
+  (with-measurement-cache
+    (flet ((osc (ugen freq)
+             (am:ugen-output (list ugen :freq freq) 65536 :sample-rate 48000)))
+      (let ((sin (am:alias-energy (osc 'sin-osc 1000) 48000 1000))
+            (saw (am:alias-energy (osc 'saw 5000) 48000 5000)))
+        (true (< sin -120) "sin-osc alias energy ~A dB" sin)
+        (true (> saw -40) "saw alias energy ~A dB" saw)))))
+
+(defun error-message (thunk)
+  (handler-case (progn (funcall thunk) nil)
+    (am:measurement-error (e) (princ-to-string e))))
+
+(define-test short-signal-errors
+  ;; 4 periods of 100 Hz at 48 kHz: 1920 samples.
+  (let ((msg (error-message (lambda () (am:thd (am:bin-sine 100 1) 48000 100)))))
+    (true msg "no measurement-error")
+    (when msg (true (search "1920" msg) "~S does not name 1920" msg)))
+  (let ((msg (error-message (lambda () (am:alias-energy (am:bin-sine 100 1) 48000 100)))))
+    (true msg "no measurement-error")
+    (when msg (true (search "1920" msg) "~S does not name 1920" msg)))
+  (fail (am:measured-latency (am:silence 0) (am:impulse 10)) am:measurement-error)
+  (fail (am:snr (am:silence 10) (am:silence 11)) am:measurement-error))
+
+(define-test padding-reported
+  (with-measurement-cache
+    (let ((r (am:measure-response '(lpf :freq 1000 :q 0.707d0) :n 1000)))
+      (is = 1000 (length (am:response-impulse-response r)))
+      (is = 1024 (getf (am:response-info r) :fft-size))
+      (is eq t (getf (am:response-info r) :padded)))
+    (let ((r (am:measure-response '(lpf :freq 1000 :q 0.707d0) :n 1024)))
+      (is = 1024 (getf (am:response-info r) :fft-size))
+      (is eq nil (getf (am:response-info r) :padded))))
+  ;; THD over 6 periods (between 4 and 8): zero-padded, and says so.
+  (let ((x (am:bin-sine 2880 6 :fft-size 2880)))
+    (multiple-value-bind (thd info) (am:thd x 48000 100)
+      (true (realp thd))
+      (is eq t (getf info :padded))
+      (is = 4096 (getf info :fft-size))))
+  (multiple-value-bind (thd info) (am:thd (am:bin-sine 65536 1024) 48000 750)
+    (declare (ignore thd))
+    (is eq nil (getf info :padded))
+    (is = 65536 (getf info :fft-size))))
+
+(define-test cost-is-measured
+  (with-measurement-cache
+    (let ((ns (am:cost-ns-per-sample '(lpf :freq 1000) :frames 65536 :repeat 2)))
+      (true (and (realp ns) (< 0 ns 10000)) "~A ns per sample" ns))))
+
+(define-test assert-db-checks
+  (true (am:assert-db -3.0 -3.01))
+  (true (am:assert-db -50 -40 :at-most t))
+  (true (am:assert-db -30 -40 :at-least t))
+  ;; Outside a Parachute test a failed check signals.
+  (let ((parachute:*context* nil))
+    (fail (am:assert-db -3.5 -3.01) am:measurement-error)
+    (fail (am:assert-db -30 -40 :at-most t) am:measurement-error)
+    (fail (am:assert-db -50 -40 :at-least t) am:measurement-error)))
+
+(define-test alias-energy-detects-inserted-tone
+  ;; A unit sine at 1000 Hz plus a tone at 1733.3 Hz (no harmonic nearby) of
+  ;; amplitude 1e-5: the tone's energy is 1e-10 of the sine's, -100 dB.
+  (let* ((n 65536) (sr 48000d0)
+         (x (make-array n :element-type 'double-float)))
+    (dotimes (i n)
+      (setf (aref x i) (+ (sin (* 2 pi (/ (mod (* 1000 i) 48000) 48000d0)))
+                          (* 1d-5 (sin (/ (* 2 pi 1733.3d0 i) sr))))))
+    (let ((got (am:alias-energy x 48000 1000)))
+      (true (<= (abs (- got -100)) 1) "alias energy ~A dB, want -100 +- 1" got))))

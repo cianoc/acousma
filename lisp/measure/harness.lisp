@@ -213,7 +213,8 @@ foreign pointer ARRAY."
                            (block-size (library-block-size lib)))
   "Runs synthdef DEF (an index) of LIB for FRAMES frames and returns its
 outputs: a list of (simple-array double-float (FRAMES)), one per output
-channel. A new instance is made, prepared and started for each call.
+channel; the second value is the wall time of `ah_run` in nanoseconds (by
+`ah_now_ns`). A new instance is made, prepared and started for each call.
 
 INPUTS is a list of vectors, one per input channel, at least FRAMES long
 (NIL: silence). ARGS is a plist of parameter names (keywords) and values,
@@ -258,7 +259,8 @@ any other signals HARNESS-ERROR before any foreign call."
                               events)
                       #'< :key #'first))
          (nargs (length arg-list))
-         (nevents (length event-list)))
+         (nevents (length event-list))
+         (elapsed nil))
     (multiple-value-bind (offset frac) (floor start-offset)
       (unless (typep offset '(integer 0 #.(1- (expt 2 31))))
         (harness-error "run-synthdef: start offset ~S out of range." start-offset))
@@ -289,14 +291,20 @@ any other signals HARNESS-ERROR before any foreign call."
                   (lambda ()
                     (fill-pointer-array in-ptrs in-vectors)
                     (fill-pointer-array out-ptrs out-vectors)
-                    (check-status (ah-call "ah_run" :pointer inst :int64 frames :int32 block-size
-                                           :pointer (if in-vectors in-ptrs (cffi:null-pointer))
-                                           :pointer out-ptrs
-                                           :int32 nevents :pointer ev-pos :pointer ev-param
-                                           :pointer ev-val :pointer ev-frac :int32)
-                                  "run-synthdef: ah_run"))))
+                    (let* ((run (gethash "ah_run" *harness-symbols*))
+                           (clock (gethash "ah_now_ns" *harness-symbols*))
+                           (t0 (cffi:foreign-funcall-pointer clock () :uint64))
+                           (status (cffi:foreign-funcall-pointer
+                                    run () :pointer inst :int64 frames :int32 block-size
+                                    :pointer (if in-vectors in-ptrs (cffi:null-pointer))
+                                    :pointer out-ptrs
+                                    :int32 nevents :pointer ev-pos :pointer ev-param
+                                    :pointer ev-val :pointer ev-frac :int32))
+                           (t1 (cffi:foreign-funcall-pointer clock () :uint64)))
+                      (setf elapsed (- t1 t0))
+                      (check-status status "run-synthdef: ah_run")))))
             (ah-call "ah_free" :pointer inst :void)))))
-    out-vectors))
+    (values out-vectors elapsed)))
 
 ;;; Analysis
 

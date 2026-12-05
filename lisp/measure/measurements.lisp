@@ -1,0 +1,639 @@
+(in-package #:acousma/measure)
+
+;;;; Measurements: frequency response, distortion, aliasing, latency,
+;;;; stability and cost, on double vectors, by the engine's own FFT and
+;;;; windows. Every FFT is the next power of two at or above the length a
+;;;; measurement needs, zero-padded; results record :FFT-SIZE and :PADDED.
+;;;; Bad input signals MEASUREMENT-ERROR, whose message names the minimum.
+
+(defvar *sample-rate* 48000
+  "The sample rate measurements of ugens run at unless given :SAMPLE-RATE.")
+
+(define-condition measurement-error (error)
+  ((message :initarg :message :reader measurement-error-message))
+  (:report (lambda (c s) (write-string (measurement-error-message c) s)))
+  (:documentation "A measurement cannot be made: its input is too short, empty or malformed."))
+
+(defun measurement-error (control &rest args)
+  (error 'measurement-error :message (apply #'format nil control args)))
+
+;;; Helpers
+
+(deftype dvec () '(simple-array double-float (*)))
+
+(defun signal-vector (x who)
+  (handler-case (coerce x 'dvec)
+    (error () (measurement-error "~A: ~S is not a vector of reals." who x))))
+
+(defun next-power-of-two (n)
+  "The smallest power of two >= N, and at least 2."
+  (max 2 (ash 1 (integer-length (1- (max n 1))))))
+
+(defun power-db (ratio)
+  (* 10d0 (log (max (float ratio 1d0) 1d-300) 10d0)))
+
+(defun positive-rate (sr who)
+  (unless (and (realp sr) (plusp sr))
+    (measurement-error "~A: sample rate ~S is not a positive number." who sr))
+  (float sr 1d0))
+
+(defun power-spectrum (re im)
+  (let ((p (make-array (length re) :element-type 'double-float)))
+    (dotimes (k (length re) p)
+      (setf (aref p k) (+ (expt (aref re k) 2) (expt (aref im k) 2))))))
+
+(defun inverse-fft-real (re im size)
+  "The real signal of length SIZE whose half spectrum (as FFT-REAL returns)
+is RE, IM: y[t] = (Re DFT(a)[t] + Im DFT(b)[t]) / SIZE for the Hermitian
+extension a + jb, by two forward transforms."
+  (let ((a (make-array size :element-type 'double-float))
+        (b (make-array size :element-type 'double-float))
+        (half (floor size 2)))
+    (dotimes (k (1+ half))
+      (setf (aref a k) (aref re k) (aref b k) (aref im k)))
+    (loop for k from (1+ half) below size
+          do (setf (aref a k) (aref re (- size k))
+                   (aref b k) (- (aref im (- size k)))))
+    (multiple-value-bind (ar ai) (fft-real a)
+      (declare (ignore ai))
+      (multiple-value-bind (br bi) (fft-real b)
+        (declare (ignore br))
+        (let ((y (make-array size :element-type 'double-float)))
+          (dotimes (tt size y)
+            (setf (aref y tt)
+                  (/ (if (> tt half)
+                         (- (aref ar (- size tt)) (aref bi (- size tt)))
+                         (+ (aref ar tt) (aref bi tt)))
+                     size))))))))
+
+;;; Running ugens through their test wrappers
+
+(defvar *wrapper-paths* (make-hash-table :test 'equal)
+  "(ugen name, block size, cache directory) -> (ugen object . library path).")
+
+(defparameter +measure-block-size+ 64)
+
+(defun ugen-wrapper-path (ugen block-size)
+  "The library of UGEN's test wrapper for BLOCK-SIZE, built once per ugen
+definition, block size and synthdef cache directory. The sample rate is not
+part of the build; it is given when the library is opened."
+  (let* ((object (ac::find-ugen ugen))
+         (key (list (symbol-name ugen) block-size
+                    (namestring (ac::synthdef-cache-directory))))
+         (entry (gethash key *wrapper-paths*)))
+    (if (and entry (eq (car entry) object) (probe-file (cdr entry)))
+        (cdr entry)
+        (let ((path (nth-value 1 (ac:ugen-test-synthdef ugen :block-size block-size))))
+          (setf (gethash key *wrapper-paths*) (cons object path))
+          path))))
+
+(defun parse-ugen-spec (spec who)
+  "(ugen-name . param-plist) -> (values ugen-name plist)."
+  (unless (and (consp spec) (symbolp (first spec)) (first spec)
+               (listp (rest spec)) (evenp (length (rest spec))))
+    (measurement-error "~A: ~S is not a ugen spec (ugen-name :param value ...)." who spec))
+  (unless (ac:ugen-metadata (first spec))
+    (measurement-error "~A: no ugen named ~S." who (first spec)))
+  (values (first spec) (rest spec)))
+
+(defun call-with-ugen-run (spec sample-rate frames input-fn who fn)
+  "Runs SPEC's test wrapper at SAMPLE-RATE for FRAMES frames, input channel
+I reading (FUNCALL INPUT-FN I), and calls FN with (values output elapsed-ns)
+of RUN-SYNTHDEF's channel 0."
+  (multiple-value-bind (ugen args) (parse-ugen-spec spec who)
+    (unless (typep frames '(integer 1))
+      (measurement-error "~A: ~S frames: at least 1 is needed." who frames))
+    (let* ((sr (positive-rate sample-rate who))
+           (lib (open-synthdef-library (ugen-wrapper-path ugen +measure-block-size+)
+                                       :sample-rate sr :block-size +measure-block-size+)))
+      (unwind-protect
+           (let ((num-in (synthdef-info-num-in (aref (library-defs lib) 0))))
+             (multiple-value-bind (outs elapsed)
+                 (run-synthdef lib :frames frames :args args
+                                   :inputs (loop for i below num-in collect (funcall input-fn i)))
+               (funcall fn (first outs) elapsed)))
+        (close-synthdef-library lib)))))
+
+(defun ugen-output (ugen-spec frames &key (sample-rate *sample-rate*) inputs)
+  "Channel 0 of UGEN-SPEC's test wrapper run for FRAMES frames at
+SAMPLE-RATE. INPUTS gives the audio inputs in order (missing ones are
+silence). UGEN-SPEC is (ugen-name . param-plist), e.g. (saw :freq 440)."
+  (call-with-ugen-run ugen-spec sample-rate frames
+                      (lambda (i) (or (nth i inputs) (silence frames)))
+                      'ugen-output
+                      (lambda (out elapsed) (declare (ignore elapsed)) out)))
+
+(defun impulse-response (ugen-spec &key (sample-rate *sample-rate*) (n 65536))
+  "The first N samples of UGEN-SPEC's output with a unit impulse at sample 0
+on its first audio input (any others silent). UGEN-SPEC is (ugen-name .
+param-plist), e.g. (lpf :freq 1000 :q 0.707)."
+  (ugen-output ugen-spec n :sample-rate sample-rate :inputs (list (impulse n))))
+
+;;; Frequency response
+
+(defstruct (response (:constructor %make-response))
+  "A measured frequency response: the impulse response and its spectrum
+(magnitude in dB and unwrapped phase in radians, per bin of an FFT-SIZE
+transform at SAMPLE-RATE). INFO is a plist: :N :FFT-SIZE :PADDED :SAMPLE-RATE."
+  (impulse-response nil :type dvec :read-only t)
+  (sample-rate 0d0 :type double-float :read-only t)
+  (fft-size 0 :type fixnum :read-only t)
+  (magnitude-db nil :type dvec :read-only t)
+  (phase nil :type dvec :read-only t)
+  (info '() :type list :read-only t))
+
+(defun unwrap-phase (re im)
+  (let* ((n (length re))
+         (phase (make-array n :element-type 'double-float))
+         (offset 0d0)
+         (previous 0d0))
+    (dotimes (k n phase)
+      (let ((p (atan (aref im k) (aref re k))))
+        (when (plusp k)
+          (let ((step (- p previous)))
+            (cond ((> step pi) (decf offset (* 2 pi)))
+                  ((< step (- pi)) (incf offset (* 2 pi))))))
+        (setf previous p
+              (aref phase k) (+ p offset))))))
+
+(defun measure-response (ugen-spec &key (sample-rate *sample-rate*) (n 65536))
+  "The frequency response of UGEN-SPEC (see IMPULSE-RESPONSE) from its first
+N samples, zero-padded to the next power of two. Returns a RESPONSE; query it
+with MAGNITUDE-AT, PHASE-AT and GROUP-DELAY-AT."
+  (unless (typep n '(integer 2))
+    (measurement-error "measure-response: n = ~S: at least 2 samples are needed." n))
+  (let* ((ir (impulse-response ugen-spec :sample-rate sample-rate :n n))
+         (size (next-power-of-two n))
+         (padded (/= size n))
+         (x (make-array size :element-type 'double-float :initial-element 0d0)))
+    (replace x ir)
+    (multiple-value-bind (re im) (fft-real x)
+      (let ((mag (make-array (length re) :element-type 'double-float)))
+        (dotimes (k (length re))
+          (setf (aref mag k) (power-db (+ (expt (aref re k) 2) (expt (aref im k) 2)))))
+        (%make-response :impulse-response ir :sample-rate (float sample-rate 1d0)
+                        :fft-size size :magnitude-db mag :phase (unwrap-phase re im)
+                        :info (list :n n :fft-size size :padded padded
+                                    :sample-rate sample-rate))))))
+
+(defun response-bin (r hz who)
+  "HZ as a fractional bin of R; signals unless 0 <= HZ <= Nyquist."
+  (let ((nyquist (/ (response-sample-rate r) 2)))
+    (unless (and (realp hz) (<= 0 hz nyquist))
+      (measurement-error "~A: ~S Hz is outside 0 to ~F Hz (Nyquist)." who hz nyquist))
+    (/ (* (float hz 1d0) (response-fft-size r)) (response-sample-rate r))))
+
+(defun interpolate-bins (fn bin last)
+  "FN (of a bin index) linearly interpolated at fractional BIN."
+  (multiple-value-bind (k frac) (floor bin)
+    (let ((k (min k last)))
+      (if (or (zerop frac) (= k last))
+          (funcall fn k)
+          (+ (* (- 1 frac) (funcall fn k)) (* frac (funcall fn (1+ k))))))))
+
+(defun magnitude-at (r hz)
+  "The magnitude of response R at HZ, in dB, interpolated linearly in dB
+between bins."
+  (let ((mag (response-magnitude-db r)))
+    (interpolate-bins (lambda (k) (aref mag k)) (response-bin r hz 'magnitude-at)
+                      (1- (length mag)))))
+
+(defun phase-at (r hz)
+  "The unwrapped phase of response R at HZ, in radians, interpolated linearly
+between bins."
+  (let ((phase (response-phase r)))
+    (interpolate-bins (lambda (k) (aref phase k)) (response-bin r hz 'phase-at)
+                      (1- (length phase)))))
+
+(defun group-delay-at (r hz)
+  "The group delay of response R at HZ in samples: -dphi/domega by central
+difference of the unwrapped phase, interpolated linearly between bins. At DC
+and Nyquist the phase's symmetry makes the central difference one-sided."
+  (let* ((phase (response-phase r))
+         (last (1- (length phase)))
+         (domega (/ (* 2 pi) (response-fft-size r))))
+    (flet ((delay (k)
+             (let ((lo (max 0 (1- k))) (hi (min last (1+ k))))
+               (- (/ (- (aref phase hi) (aref phase lo)) (* (- hi lo) domega))))))
+      (interpolate-bins #'delay (response-bin r hz 'group-delay-at) last))))
+
+;;; Distortion and aliasing: a Blackman-Harris window over the last 2^k
+;;; samples, k the largest that fits; it must cover at least 8 periods of
+;;; f0, so that the +-3-bin regions around harmonics never overlap. A signal
+;;; of 4 to 8 periods is used whole and zero-padded (:PADDED T): the window's
+;;; main lobe is then wider than 3 bins, so results are approximate. Fewer
+;;; than 4 periods signals MEASUREMENT-ERROR.
+
+(defparameter +harmonic-half-width+ 3
+  "Bins either side of a harmonic counted as that harmonic.")
+
+(defun analysis-spectrum (signal sr f0 who)
+  "(values power-spectrum fft-size padded sr) of SIGNAL for a fundamental F0."
+  (let* ((x (signal-vector signal who))
+         (sr (positive-rate sr who))
+         (len (length x)))
+    (unless (and (realp f0) (< 0 f0 (/ sr 2)))
+      (measurement-error "~A: f0 = ~S Hz is not between 0 and ~F Hz (Nyquist)." who f0 (/ sr 2)))
+    (let* ((period (/ sr f0))
+           (minimum (ceiling (* 4 period)))
+           (wanted (ceiling (* 8 period))))
+      (when (< len minimum)
+        (measurement-error "~A: ~D samples is too short: at least ~D are needed (4 periods of ~F Hz at ~F Hz)."
+                           who len minimum f0 sr))
+      (let ((largest (ash 1 (1- (integer-length len)))))
+        (multiple-value-bind (size start count padded)
+            (if (>= largest (max wanted 2))
+                (values largest (- len largest) largest nil)
+                (values (next-power-of-two (max len wanted)) 0 len t))
+          (let ((w (window :blackman-harris count))
+                (buffer (make-array size :element-type 'double-float :initial-element 0d0)))
+            (dotimes (i count)
+              (setf (aref buffer i) (* (aref w i) (aref x (+ start i)))))
+            (multiple-value-bind (re im) (fft-real buffer)
+              (values (power-spectrum re im) size padded sr))))))))
+
+(defun harmonic-bin (h f0 size sr)
+  (round (* h f0 size) sr))
+
+(defun region-energy (power center)
+  (loop for k from (max 0 (- center +harmonic-half-width+))
+          to (min (1- (length power)) (+ center +harmonic-half-width+))
+        sum (aref power k) of-type double-float))
+
+(defun thd (signal sr f0 &key (harmonics 10))
+  "Total harmonic distortion of SIGNAL (fundamental F0 Hz, sample rate SR), in
+dB relative to the fundamental: the energy of harmonics 2 to HARMONICS below
+Nyquist, each summed over +-3 bins. Returns (values dB info), info a plist
+:FFT-SIZE :PADDED."
+  (multiple-value-bind (power size padded sr) (analysis-spectrum signal sr f0 'thd)
+    (let ((fundamental (region-energy power (harmonic-bin 1 f0 size sr)))
+          (distortion (loop for h from 2 to harmonics
+                            while (< (* h f0) (/ sr 2))
+                            sum (region-energy power (harmonic-bin h f0 size sr)))))
+      (values (power-db (/ distortion (max fundamental 1d-300)))
+              (list :fft-size size :padded padded)))))
+
+(defun thd+n (signal sr f0)
+  "Total harmonic distortion plus noise of SIGNAL, in dB relative to the
+fundamental: all energy outside +-3 bins of F0 and of DC. Returns (values dB
+info) as THD."
+  (multiple-value-bind (power size padded sr) (analysis-spectrum signal sr f0 'thd+n)
+    (let* ((c (harmonic-bin 1 f0 size sr))
+           (fundamental (region-energy power c))
+           (rest (loop for k from (1+ +harmonic-half-width+) below (length power)
+                       unless (<= (abs (- k c)) +harmonic-half-width+)
+                         sum (aref power k) of-type double-float)))
+      (values (power-db (/ rest (max fundamental 1d-300)))
+              (list :fft-size size :padded padded)))))
+
+(defun fft-peak-frequency (signal sr f0 who)
+  "F0 refined to the parabolic-interpolated (in dB) peak of SIGNAL's
+Blackman-Harris spectrum within +-3 bins of F0's bin."
+  (multiple-value-bind (power size padded sr) (analysis-spectrum signal sr f0 who)
+    (declare (ignore padded))
+    (let* ((db (map 'dvec #'power-db power))
+           (c (harmonic-bin 1 f0 size sr))
+           (k (loop with best = (max 1 (- c 3))
+                    for j from (max 1 (- c 3)) to (min (- (length db) 2) (+ c 3))
+                    when (> (aref db j) (aref db best)) do (setf best j)
+                    finally (return best))))
+      (/ (* (+ k (parabolic-peak db k)) sr) size))))
+
+(defun solve-normal-equations (gram rhs m who)
+  "Solves GRAM x = RHS (M x M, symmetric positive definite, upper triangle
+used) by Cholesky after scaling every column to unit norm; returns x."
+  (declare (type dvec gram rhs) (type fixnum m))
+  (let ((scale (make-array m :element-type 'double-float))
+        (l (make-array (* m m) :element-type 'double-float :initial-element 0d0))
+        (y (make-array m :element-type 'double-float)))
+    (dotimes (i m)
+      (let ((d (aref gram (+ (* i m) i))))
+        (unless (plusp d)
+          (measurement-error "~A: the harmonic basis is degenerate (column ~D is zero)." who i))
+        (setf (aref scale i) (/ 1d0 (sqrt d)))))
+    ;; Cholesky of S G S, lower triangle in L.
+    (dotimes (j m)
+      (let ((sum (- (* (aref gram (+ (* j m) j)) (aref scale j) (aref scale j))
+                    (loop for k below j sum (expt (aref l (+ (* j m) k)) 2) of-type double-float))))
+        (unless (> sum 1d-12)
+          (measurement-error "~A: the harmonic fit is ill-conditioned (pivot ~A at column ~D)." who sum j))
+        (setf (aref l (+ (* j m) j)) (sqrt sum))
+        (loop for i from (1+ j) below m
+              do (setf (aref l (+ (* i m) j))
+                       (/ (- (* (aref gram (+ (* j m) i)) (aref scale i) (aref scale j))
+                             (loop for k below j
+                                   sum (* (aref l (+ (* i m) k)) (aref l (+ (* j m) k)))
+                                   of-type double-float))
+                          (aref l (+ (* j m) j)))))))
+    ;; L y = S rhs; L^T z = y; x = S z.
+    (dotimes (i m)
+      (setf (aref y i) (/ (- (* (aref scale i) (aref rhs i))
+                             (loop for k below i sum (* (aref l (+ (* i m) k)) (aref y k))
+                                   of-type double-float))
+                          (aref l (+ (* i m) i)))))
+    (loop for i downfrom (1- m) to 0
+          do (setf (aref y i) (/ (- (aref y i)
+                                    (loop for k from (1+ i) below m
+                                          sum (* (aref l (+ (* k m) i)) (aref y k))
+                                          of-type double-float))
+                                 (aref l (+ (* i m) i)))))
+    (dotimes (i m y)
+      (setf (aref y i) (* (aref y i) (aref scale i))))))
+
+(defun fill-harmonic-row (row tc omega harmonics previous)
+  "ROW := [1, cos w t, sin w t, ..., cos K w t, sin K w t] at centred time TC,
+and with PREVIOUS coefficients (of that layout) a last column d/dw of the
+PREVIOUS model."
+  (declare (type dvec row) (type double-float tc omega) (type fixnum harmonics)
+           (optimize speed))
+  (let* ((theta (* omega tc))
+         (c1 (cos theta)) (s1 (sin theta))
+         (c 1d0) (s 0d0) (d 0d0))
+    (declare (type double-float theta c1 s1 c s d))
+    (setf (aref row 0) 1d0)
+    (loop for k of-type fixnum from 1 to harmonics
+          do (psetf c (- (* c c1) (* s s1))
+                    s (+ (* s c1) (* c s1)))
+             (setf (aref row (- (* 2 k) 1)) c
+                   (aref row (* 2 k)) s)
+             (when previous
+               (let ((a (aref (the dvec previous) (- (* 2 k) 1)))
+                     (b (aref (the dvec previous) (* 2 k))))
+                 (incf d (* k tc (- (* b c) (* a s)))))))
+    (when previous
+      (setf (aref row (1+ (* 2 harmonics))) d))
+    row))
+
+(defun harmonic-fit (x omega harmonics previous who)
+  "Least-squares coefficients of DC and HARMONICS cos/sin pairs at OMEGA
+(radians per sample, time centred on the window) for X; with PREVIOUS, one
+more coefficient, the linearised frequency correction dw."
+  (declare (type dvec x) (type double-float omega) (type fixnum harmonics))
+  (let* ((n (length x))
+         (m (+ 1 (* 2 harmonics) (if previous 1 0)))
+         (centre (/ (1- n) 2d0))
+         (row (make-array m :element-type 'double-float))
+         (gram (make-array (* m m) :element-type 'double-float :initial-element 0d0))
+         (rhs (make-array m :element-type 'double-float :initial-element 0d0)))
+    (declare (type fixnum n m))
+    (dotimes (tt n)
+      (fill-harmonic-row row (- tt centre) omega harmonics previous)
+      (let ((v (aref x tt)))
+        (dotimes (i m)
+          (let ((ri (aref row i)))
+            (declare (type double-float ri))
+            (incf (aref rhs i) (* ri v))
+            (loop for j of-type fixnum from i below m
+                  do (incf (aref gram (+ (* i m) j)) (* ri (aref row j))))))))
+    (solve-normal-equations gram rhs m who)))
+
+(defparameter +fit-max-iterations+ 50)
+
+(defun alias-energy (signal sr f0)
+  "The energy of SIGNAL that is neither DC nor harmonic of F0, in dB relative
+to SIGNAL's total energy.
+
+Method: a least-squares harmonic fit in the style of IEEE 1057's
+four-parameter sine fit, over the whole signal. F0 is first refined to the
+parabolic-interpolated Blackman-Harris FFT peak near it. Then, repeatedly, DC
+and a cos/sin pair for every harmonic k f0 below Nyquist are fitted together
+with a linearised frequency term (the derivative of the previous fit's
+harmonic model with respect to omega); omega moves by that term's coefficient
+until the correction drifts the phase over the window by under 1e-10 rad. The
+final fit at the converged frequency is subtracted; the residual's energy over
+the total is the result. So an oscillator slightly off F0 is not counted as
+aliasing; anything between harmonics is. Normal equations are solved in double
+float by Cholesky on unit-norm columns (the basis is near orthogonal over a
+window of at least 4 periods). Fewer than 4 periods of F0 signals
+MEASUREMENT-ERROR, as does a fit that does not converge.
+
+Returns (values dB info), info a plist :F0 (the fitted frequency in Hz)
+:HARMONICS :ITERATIONS :SAMPLES. (The spec's sweep form arrives with
+rate-varying wrappers.)"
+  (let* ((x (signal-vector signal 'alias-energy))
+         (n (length x))
+         (sr (positive-rate sr 'alias-energy))
+         (start (fft-peak-frequency x sr f0 'alias-energy))
+         (harmonics (loop for k from 1 while (< (* k start) (/ sr 2)) finally (return (1- k))))
+         (omega (/ (* 2 pi start) sr))
+         (total (loop for v across x sum (* v v) of-type double-float))
+         (iterations 0))
+    (when (zerop total)
+      (measurement-error "alias-energy: the signal is silent."))
+    (let ((coefs (harmonic-fit x omega harmonics nil 'alias-energy)))
+      (loop
+        (when (>= iterations +fit-max-iterations+)
+          (measurement-error "alias-energy: the frequency fit did not converge in ~D iterations (at ~F Hz)."
+                             iterations (/ (* omega sr) (* 2 pi))))
+        (incf iterations)
+        (let* ((extended (harmonic-fit x omega harmonics coefs 'alias-energy))
+               (dw (aref extended (1- (length extended)))))
+          (incf omega dw)
+          (when (>= (* harmonics omega) pi)
+            (measurement-error "alias-energy: the fitted frequency ~F Hz puts harmonic ~D at Nyquist."
+                               (/ (* omega sr) (* 2 pi)) harmonics))
+          (setf coefs (harmonic-fit x omega harmonics nil 'alias-energy))
+          (when (< (abs (* dw n)) 1d-10) (return))))
+      (let ((row (make-array (length coefs) :element-type 'double-float))
+            (centre (/ (1- n) 2d0))
+            (residual 0d0))
+        (dotimes (tt n)
+          (fill-harmonic-row row (- tt centre) omega harmonics nil)
+          (let ((e (- (aref x tt) (loop for i below (length coefs)
+                                        sum (* (aref coefs i) (aref row i)) of-type double-float))))
+            (incf residual (* e e))))
+        (values (power-db (/ residual total))
+                (list :f0 (/ (* omega sr) (* 2 pi)) :harmonics harmonics
+                      :iterations iterations :samples n))))))
+
+;;; Time domain
+
+(defun snr (signal reference)
+  "Signal-to-noise ratio of SIGNAL against REFERENCE in dB: reference
+energy over the energy of their difference (+infinity if identical)."
+  (let ((x (signal-vector signal 'snr))
+        (r (signal-vector reference 'snr)))
+    (unless (= (length x) (length r))
+      (measurement-error "snr: the signal has ~D samples and the reference ~D; they must match."
+                         (length x) (length r)))
+    (when (zerop (length x))
+      (measurement-error "snr: empty signals: at least 1 sample is needed."))
+    (let ((signal-energy (loop for v across r sum (* v v) of-type double-float))
+          (noise (loop for a across x for b across r sum (expt (- a b) 2) of-type double-float)))
+      (if (zerop noise)
+          sb-ext:double-float-positive-infinity
+          (power-db (/ signal-energy noise))))))
+
+(defun dc-offset (signal)
+  "The mean of SIGNAL."
+  (let ((x (signal-vector signal 'dc-offset)))
+    (when (zerop (length x))
+      (measurement-error "dc-offset: empty signal: at least 1 sample is needed."))
+    (/ (loop for v across x sum v of-type double-float) (length x))))
+
+(defun measured-latency (output input)
+  "The lag in samples (>= 0) at which OUTPUT best matches INPUT: the peak of
+|cross-correlation|, by FFT. Returns (values lag info), info a plist
+:FFT-SIZE :PADDED."
+  (let ((y (signal-vector output 'measured-latency))
+        (x (signal-vector input 'measured-latency)))
+    (when (or (zerop (length y)) (zerop (length x)))
+      (measurement-error "measured-latency: output has ~D samples and input ~D: at least 1 each is needed."
+                         (length y) (length x)))
+    (let* ((needed (+ (length y) (length x) -1))
+           (size (next-power-of-two needed))
+           (py (make-array size :element-type 'double-float :initial-element 0d0))
+           (px (make-array size :element-type 'double-float :initial-element 0d0)))
+      (replace py y)
+      (replace px x)
+      (multiple-value-bind (yr yi) (fft-real py)
+        (multiple-value-bind (xr xi) (fft-real px)
+          ;; Y conj(X): c[m] = sum_t y[t+m] x[t].
+          (let ((cr (make-array (length yr) :element-type 'double-float))
+                (ci (make-array (length yr) :element-type 'double-float)))
+            (dotimes (k (length yr))
+              (setf (aref cr k) (+ (* (aref yr k) (aref xr k)) (* (aref yi k) (aref xi k)))
+                    (aref ci k) (- (* (aref yi k) (aref xr k)) (* (aref yr k) (aref xi k)))))
+            (let* ((c (inverse-fft-real cr ci size))
+                   (best 0) (peak -1d0))
+              (dotimes (m (length y))
+                (when (> (abs (aref c m)) peak)
+                  (setf peak (abs (aref c m)) best m)))
+              (when (<= peak 0d0)
+                (measurement-error "measured-latency: no correlation: a signal is silent."))
+              (values best (list :fft-size size :padded (/= size needed))))))))))
+
+(defun onset-sample (signal &key (threshold 1d-9))
+  "The index of the first sample of SIGNAL with |x| > THRESHOLD, or NIL."
+  (position-if (lambda (v) (> (abs v) threshold)) (signal-vector signal 'onset-sample)))
+
+(defun stable-p (signal &key (bound 1d6))
+  "True if every sample of SIGNAL is finite and |x| <= BOUND."
+  (every (lambda (v)
+           (and (not (sb-ext:float-nan-p v))
+                (not (sb-ext:float-infinity-p v))
+                (<= (abs v) bound)))
+         (signal-vector signal 'stable-p)))
+
+;;; Cost
+
+(defun cost-ns-per-sample (ugen-spec &key (sample-rate *sample-rate*) (frames 1048576) (repeat 5))
+  "The wall time of UGEN-SPEC's test wrapper per sample, in nanoseconds: the
+best of REPEAT runs of FRAMES frames (white noise on audio inputs), timed by
+ah_now_ns around ah_run alone. Returns (values ns info), info a plist
+:FRAMES :REPEAT :TIMES-NS."
+  (unless (typep repeat '(integer 1))
+    (measurement-error "cost-ns-per-sample: repeat = ~S: at least 1 is needed." repeat))
+  (let* ((noise (and (typep frames '(integer 1)) (white-noise frames)))
+         (times (loop repeat repeat
+                      collect (call-with-ugen-run ugen-spec sample-rate frames
+                                                  (lambda (i) (declare (ignore i)) noise)
+                                                  'cost-ns-per-sample
+                                                  (lambda (out elapsed)
+                                                    (declare (ignore out))
+                                                    elapsed)))))
+    (values (/ (float (reduce #'min times) 1d0) frames)
+            (list :frames frames :repeat repeat :times-ns times))))
+
+;;; Characteristic frequencies
+
+(defun parabolic-peak (values k)
+  "The fractional offset of the vertex of the parabola through VALUES at
+K-1, K, K+1."
+  (if (or (zerop k) (>= k (1- (length values))))
+      0d0
+      (let ((a (aref values (1- k))) (b (aref values k)) (c (aref values (1+ k))))
+        (let ((d (+ a (* -2 b) c)))
+          (if (zerop d) 0d0 (/ (* 0.5d0 (- a c)) d))))))
+
+(defun peak-bin (values start)
+  (let ((best start))
+    (loop for k from start below (length values)
+          when (> (aref values k) (aref values best)) do (setf best k))
+    best))
+
+(defparameter +half-power-db+ (* 10 (log 2d0 10d0)) "3.0103 dB.")
+
+(defun cutoff-frequency (r)
+  "Where R's magnitude falls 3.01 dB below its passband: DC if the response
+is lowpass (DC at least Nyquist), else Nyquist; by bisection on MAGNITUDE-AT."
+  (let* ((mag (response-magnitude-db r))
+         (last (1- (length mag)))
+         (bin-hz (/ (response-sample-rate r) (response-fft-size r)))
+         (lowpass (>= (aref mag 0) (aref mag last)))
+         (target (- (aref mag (if lowpass 0 last)) +half-power-db+))
+         (crossing (if lowpass
+                       (loop for k from 1 to last when (< (aref mag k) target) return k)
+                       (loop for k downfrom (1- last) to 0 when (< (aref mag k) target) return k))))
+    (unless crossing
+      (measurement-error "characteristic-frequency: the response never falls 3.01 dB below its ~:[Nyquist~;DC~] level."
+                         lowpass))
+    ;; Bisect between the last passband bin and CROSSING.
+    (let ((pass (* bin-hz (if lowpass (1- crossing) (1+ crossing))))
+          (stop (* bin-hz crossing)))
+      (loop repeat 60
+            do (let ((mid (/ (+ pass stop) 2)))
+                 (if (>= (magnitude-at r mid) target)
+                     (setf pass mid)
+                     (setf stop mid))))
+      (/ (+ pass stop) 2))))
+
+(defun characteristic-frequency (ugen-spec kind &key (sample-rate *sample-rate*))
+  "UGEN-SPEC's characteristic frequency in Hz. KIND :FUNDAMENTAL is the
+parabolic-interpolated peak (in dB, Blackman-Harris window, above DC's main
+lobe) of 65536 samples of its output; :CUTOFF the -3.01 dB point of its
+response relative to the passband (DC for lowpass, Nyquist for highpass);
+:CENTER the frequency of maximum magnitude, parabolic-interpolated."
+  (ecase kind
+    (:fundamental
+     (let* ((n 65536)
+            (out (ugen-output ugen-spec n :sample-rate sample-rate))
+            (w (window :blackman-harris n))
+            (x (make-array n :element-type 'double-float)))
+       (dotimes (i n) (setf (aref x i) (* (aref w i) (aref out i))))
+       (multiple-value-bind (re im) (fft-real x)
+         (let* ((power (power-spectrum re im))
+                (db (map 'dvec #'power-db power))
+                (k (peak-bin db 4)))
+           (/ (* (+ k (parabolic-peak db k)) sample-rate) n)))))
+    (:cutoff
+     (cutoff-frequency (measure-response ugen-spec :sample-rate sample-rate)))
+    (:center
+     (let* ((r (measure-response ugen-spec :sample-rate sample-rate))
+            (mag (response-magnitude-db r))
+            (k (peak-bin mag 0)))
+       (/ (* (+ k (parabolic-peak mag k)) (response-sample-rate r)) (response-fft-size r))))))
+
+;;; Assertions
+
+(defun assert-db (actual expected &key (tolerance 0.1d0) at-most at-least)
+  "Checks a level in dB: ACTUAL within TOLERANCE of EXPECTED, or with
+AT-MOST, ACTUAL <= EXPECTED, or with AT-LEAST, ACTUAL >= EXPECTED. Inside a
+Parachute test it records a result like PARACHUTE:TRUE and returns its value;
+elsewhere it returns T or signals MEASUREMENT-ERROR."
+  (when (and at-most at-least)
+    (measurement-error "assert-db: give at most one of :at-most and :at-least."))
+  (let* ((ok (and (realp actual)
+                  (cond (at-most (<= actual expected))
+                        (at-least (>= actual expected))
+                        (t (<= (abs (- actual expected)) tolerance)))))
+         (description (cond (at-most (format nil "~A dB, expected at most ~A dB" actual expected))
+                            (at-least (format nil "~A dB, expected at least ~A dB" actual expected))
+                            (t (format nil "~A dB, expected ~A ± ~A dB" actual expected tolerance))))
+         (parachute (find-package '#:org.shirakumo.parachute))
+         (context (and parachute (symbol-value (find-symbol "*CONTEXT*" parachute)))))
+    (cond (context
+           (funcall (find-symbol "EVAL-IN-CONTEXT" parachute)
+                    context
+                    (make-instance (find-symbol "COMPARISON-RESULT" parachute)
+                                   :expression `(assert-db ,actual ,expected
+                                                           ,@(cond (at-most '(:at-most t))
+                                                                   (at-least '(:at-least t))
+                                                                   (t `(:tolerance ,tolerance))))
+                                   :value-form 'actual
+                                   :body (lambda () ok)
+                                   :expected t
+                                   :comparison 'eq
+                                   :description description)))
+          (ok t)
+          (t (measurement-error "assert-db failed: ~A." description)))))
