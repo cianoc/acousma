@@ -20,7 +20,7 @@ package harness
 //   ah_def_info(lib, i, out: ^Def_Info) -> i32  pointers in Def_Info live as long as lib
 //   ah_new(lib, def) -> inst                    aligned zeroed state, then prepare
 //   ah_start(inst, start_offset, start_frac, nargs, idx, vals) -> i32
-//   ah_set_ftz(inst, enabled) -> i32            flush subnormals to zero during this instance's ah_start and ah_run (default on)
+//   ah_set_ftz(inst, enabled) -> i32            flush-to-zero (default) or forced off during this instance's ah_start and ah_run
 //   ah_ftz_enabled() -> i32                     1 if the calling thread flushes subnormals now
 //   ah_run(inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac) -> i32
 //   ah_free(inst)                               safe on nil
@@ -144,7 +144,10 @@ ah_open :: proc "c" (path: cstring, sample_rate: f64, block_size: i32) -> rawptr
 		sample_rate = sample_rate,
 		block_size  = int(block_size),
 	}
+	// As the engine's main thread: descriptor `load` code runs with flush-to-zero.
+	old_fp := fpenv.enable_ftz()
 	err, msg := core.load_library(string(path), &lib.env, &lib.defs)
+	fpenv.restore(old_fp)
 	defer delete(msg)
 	if err != .None {
 		set_error(AH_ERR_ARG, "%s", msg)
@@ -223,7 +226,10 @@ ah_new :: proc "c" (lib: rawptr, def: i32) -> rawptr {
 	if size := ld.desc.state_size(l.sample_rate); size > 0 {
 		inst.state, _ = mem.alloc(size, max(ld.desc.state_align, core.BUFFER_ALIGN)) // zeroed
 	}
+	// As the engine: `prepare` runs with flush-to-zero (the instance's default).
+	old_fp := fpenv.enable_ftz()
 	ld.desc.prepare(inst.state, ld.shared)
+	fpenv.restore(old_fp)
 	return inst
 }
 
@@ -238,9 +244,10 @@ ah_free :: proc "c" (inst: rawptr) {
 	free(n)
 }
 
-// Turns flush-to-zero during ah_start and ah_run of this instance on (enabled
-// nonzero, the default) or off. Off means the harness leaves the calling
-// thread's mode alone, so the code runs in whatever mode the caller has.
+// Sets the mode of this instance's ah_start and ah_run: flush-to-zero on
+// (enabled nonzero, the default) or forced off, whatever the caller's mode;
+// the caller's mode is restored on return. (ah_new always runs prepare with
+// flush-to-zero, as the engine does.)
 @(export)
 ah_set_ftz :: proc "c" (inst: rawptr, enabled: i32) -> i32 {
 	context = runtime.default_context()
@@ -268,9 +275,8 @@ ah_start :: proc "c" (inst: rawptr, start_offset: i32, start_frac: f64, nargs: i
 	if nargs < 0 || (nargs > 0 && (idx == nil || vals == nil)) {
 		return set_error(AH_ERR_ARG, "ah_start: bad arguments (nargs %d)", nargs)
 	}
-	old_fp: u64
-	if n.ftz {old_fp = fpenv.enable_ftz()}
-	defer if n.ftz {fpenv.restore(old_fp)}
+	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	defer fpenv.restore(old_fp)
 	d := n.def.desc
 	for i in 0 ..< int(nargs) {
 		if int(idx[i]) >= d.num_params {
@@ -328,9 +334,8 @@ ah_run :: proc "c" (
 	n := (^Instance)(inst)
 	if n == nil {return set_error(AH_ERR_ARG, "ah_run: instance is null")}
 	if !n.started {return set_error(AH_ERR_STATE, "ah_run: ah_start was not called")}
-	old_fp: u64
-	if n.ftz {old_fp = fpenv.enable_ftz()}
-	defer if n.ftz {fpenv.restore(old_fp)}
+	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	defer fpenv.restore(old_fp)
 	if frames < 0 || frames > i64(max(i32)) {return set_error(AH_ERR_ARG, "ah_run: frames %d out of range", frames)}
 	bs := int(block_size)
 	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "ah_run: block size %d is not a power of two", block_size)}

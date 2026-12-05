@@ -93,7 +93,7 @@ rt-probe:
 
 # Capture side of the loopback latency test (macOS only for now):
 # build/loopback-probe --device <substring>.
-loopback-probe: ma-info
+loopback-probe: ma-info fpenv
 	@mkdir -p build
 	$(ODIN) build engine/tests/loopback $(COLLECTION) -out:build/loopback-probe
 

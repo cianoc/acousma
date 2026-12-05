@@ -44,6 +44,14 @@ uint64_t acousma_fp_enable_ftz(void) {
 	return old;
 }
 
+// Clears flush-to-zero (and denormals-are-zero on x86-64); returns the previous
+// mode for acousma_fp_restore. Everything else in the environment is kept.
+uint64_t acousma_fp_disable_ftz(void) {
+	uint64_t old = acousma_read_env();
+	if ((old & ACOUSMA_FTZ_BITS) != 0) acousma_write_env(old & ~ACOUSMA_FTZ_BITS);
+	return old;
+}
+
 // Restores a mode returned by acousma_fp_enable_ftz.
 void acousma_fp_restore(uint64_t old) {
 	if (acousma_read_env() != old) acousma_write_env(old);

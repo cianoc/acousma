@@ -282,11 +282,13 @@ float operation may set."
         (am:close-synthdef-library lib)))))
 
 (define-test ftz-keeps-reference-tests-exact
-  ;; The per-ugen reference comparisons with FTZ explicitly on (their default):
-  ;; every sample bit-equal to its Lisp reference. The engine-side
-  ;; MATCHES-REFERENCE and MATCHES-GOLDEN run with the engine's FTZ threads.
+  ;; The reference signals reach no subnormal, so flushing changes nothing:
+  ;; each ugen's output with FTZ on and with FTZ forced off is bit-equal to its
+  ;; Lisp reference, hence to each other. The engine-side MATCHES-REFERENCE and
+  ;; MATCHES-GOLDEN run with the engine's FTZ threads.
   (dolist (ugen '(sin-osc saw pulse lpf hpf bpf onepole))
-    (check-ugen-matches-reference ugen :ftz t)))
+    (check-ugen-matches-reference ugen :ftz t)
+    (check-ugen-matches-reference ugen :ftz nil)))
 
 (define-test subtraction-and-division-match
   ;; Audio-rate (saw) and control-rate operands, n-ary -, and / by a parameter.

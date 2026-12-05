@@ -58,7 +58,9 @@ test_engine_threads_ftz :: proc(t: ^testing.T) {
 		count: int
 		descs := (cast(proc "c" (count: ^int) -> [^]^abi.Synth_Desc)sym)(&count)
 		d := descs[0]
-		state: [64]f64
+		state: struct #align(64) {
+			x: [8]f64,
+		}
 		d.prepare(&state, nil)
 		out: [8]f64
 		outs := [1][^]f64{raw_data(out[:])}

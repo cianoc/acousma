@@ -145,12 +145,12 @@ test_harness_fft_and_window :: proc(t: ^testing.T) {
 // fp_probe outputs the smallest normal double times 0.25: +0 under FTZ, the
 // subnormal 2^-1024 without.
 @(private = "file")
-probe_first_sample :: proc(t: ^testing.T, ftz: Maybe(i32)) -> (bits: u64, ok: bool) {
+probe_first_sample :: proc(t: ^testing.T, ftz: Maybe(i32), def: i32 = 0) -> (bits: u64, ok: bool) {
 	path := fmt.ctprintf("build/fixtures/fp_probe.%s", core.dylib_ext())
 	lib := ah_open(path, 48000, 64)
 	if !testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error()) {return}
 	defer ah_close(lib)
-	inst := ah_new(lib, 0)
+	inst := ah_new(lib, def)
 	if !testing.expect(t, inst != nil) {return}
 	defer ah_free(inst)
 	if v, set := ftz.?; set {testing.expect_value(t, ah_set_ftz(inst, v), 0)}
@@ -184,12 +184,30 @@ test_harness_ftz_off_per_instance :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_harness_restores_callers_ftz :: proc(t: ^testing.T) {
-	// A caller that already flushes keeps flushing, even through an instance with FTZ off.
+test_harness_ftz_off_overrides_callers :: proc(t: ^testing.T) {
+	// A caller with FTZ on, running with ftz=0: subnormal output, and FTZ still on afterwards.
 	old := fpenv.enable_ftz()
 	defer fpenv.restore(old)
-	_, ok := probe_first_sample(t, i32(0))
+	bits, ok := probe_first_sample(t, i32(0))
 	if !ok {return}
+	testing.expect_value(t, bits, u64(1) << 50)
 	testing.expect(t, fpenv.ftz_enabled(), "the caller's FTZ is still on after ah_run")
 	testing.expect_value(t, ah_ftz_enabled(), i32(1))
+	bits, ok = probe_first_sample(t, nil)
+	if !ok {return}
+	testing.expect_value(t, bits, u64(0))
+	testing.expect(t, fpenv.ftz_enabled())
+}
+
+@(test)
+test_harness_load_and_prepare_flush :: proc(t: ^testing.T) {
+	// load and prepare compute 2^-1024 * ... and store it; with FTZ it is +0.
+	// (def 1: fp_probe_load, def 2: fp_probe_prepare; the caller's mode is off.)
+	testing.expect(t, !fpenv.ftz_enabled())
+	for def in i32(1) ..= 2 {
+		bits, ok := probe_first_sample(t, nil, def)
+		if !ok {return}
+		testing.expectf(t, bits == 0, "def %d: bits %x, want +0", def, bits)
+	}
+	testing.expect(t, !fpenv.ftz_enabled())
 }

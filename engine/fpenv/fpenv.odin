@@ -12,6 +12,10 @@ foreign fpenv {
 	@(link_name = "acousma_fp_enable_ftz")
 	enable_ftz :: proc() -> u64 ---
 
+	// Clears flush-to-zero and returns the previous mode for `restore`.
+	@(link_name = "acousma_fp_disable_ftz")
+	disable_ftz :: proc() -> u64 ---
+
 	// Restores a mode returned by `enable_ftz`.
 	@(link_name = "acousma_fp_restore")
 	restore :: proc(old: u64) ---

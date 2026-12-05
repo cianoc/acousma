@@ -257,8 +257,10 @@ any other signals HARNESS-ERROR before any foreign call.
 FTZ (default T) runs the synthdef with flush-to-zero, as the engine does
 (arm64 FPCR.FZ; x86-64 FTZ and DAZ): subnormal results and inputs are zero. The
 harness sets the mode for the duration of ah_start and ah_run and restores the
-caller's, so SBCL's own mode never changes. With FTZ NIL the harness leaves the
-mode alone, so a caller that does not flush gets subnormal values."
+caller's, so SBCL's own mode never changes. With FTZ NIL the harness forces
+flush-to-zero off for those calls, whatever the caller's mode, so subnormal
+values appear. (The synthdef's `load` and `prepare` always run flushing, as
+the engine's do.)"
   (unless (eql block-size (library-block-size lib))
     (harness-error "run-synthdef: ~A was built for block size ~D, not ~D."
                    (file-namestring (library-path lib)) (library-block-size lib) block-size))
@@ -323,9 +325,10 @@ mode alone, so a caller that does not flush gets subnormal values."
         (let ((inst (ah-call "ah_new" :pointer pointer :int32 def :pointer)))
           (when (cffi:null-pointer-p inst)
             (harness-error "run-synthdef: ah_new: ~A" (last-error)))
-          (check-status (ah-call "ah_set_ftz" :pointer inst :int32 (if ftz 1 0) :int32)
-                        "run-synthdef: ah_set_ftz")
           (unwind-protect
+               (progn
+                 (check-status (ah-call "ah_set_ftz" :pointer inst :int32 (if ftz 1 0) :int32)
+                               "run-synthdef: ah_set_ftz")
                ;; As in the engine, the synthdef's code runs with floating-point
                ;; traps masked: NaN or infinity in its inputs propagates as values
                ;; instead of trapping (SBCL enables :invalid, :overflow and
@@ -350,7 +353,7 @@ mode alone, so a caller that does not flush gets subnormal values."
                                     :pointer ev-val :pointer ev-frac :int32))
                            (t1 (cffi:foreign-funcall-pointer clock () :uint64)))
                       (setf elapsed (- t1 t0))
-                      (check-status status "run-synthdef: ah_run")))))
+                      (check-status status "run-synthdef: ah_run"))))))
             (ah-call "ah_free" :pointer inst :void)))))
     (values out-vectors elapsed)))
 

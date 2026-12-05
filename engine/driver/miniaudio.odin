@@ -240,7 +240,7 @@ miniaudio_largest_callback :: proc "contextless" (d: ^Miniaudio_Driver) -> int {
 // The RT thread. pOutput holds frame_count interleaved f32 frames of
 // adapter.channels channels.
 miniaudio_data_callback :: proc "c" (dev: ^ma.device, pOutput, pInput: rawptr, frame_count: u32) {
-	// Flush-to-zero on the RT thread: one register write per callback (miniaudio owns the thread).
+	// Flush-to-zero on the RT thread: a register read, and a write only if the mode differs (miniaudio owns the thread).
 	fpenv.enable_ftz()
 	d := (^Miniaudio_Driver)(ma_info_device_user_data(dev))
 	n := int(frame_count)
