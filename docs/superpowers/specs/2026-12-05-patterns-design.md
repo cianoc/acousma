@@ -1,0 +1,306 @@
+# Acousma Patterns, Timelines and Scores — Design
+
+Status: draft for review (2026-12-05). Approach C was chosen: a separate track of plans that starts now, beside the engine work.
+
+## Intent
+
+A musical layer for Acousma, written in Common Lisp, for both live-coded loops changed while they play and longer composed forms. One description of the music drives four outputs: the live engine, offline renders, MIDI files and notation (MusicXML and LilyPond).
+
+It succeeds and replaces the user's two earlier libraries:
+- `sc-sequencers`, a stream-based pattern library for cl-collider;
+- `music-scales`, a sketch of a tunings, scales and modes model.
+
+It keeps their good ideas and drops the stream model that caused friction.
+
+Why: SuperCollider's pattern system becomes inconsistent and hard to reason about in real work. It hides behaviour in default events, makes swing a hack, has no time signatures, and combines rhythm with pitch awkwardly. `sc-sequencers` fixed some of this (immutable typed partial events, no hidden conversions), but it kept the stream model. Under that model, combining rhythm and values needs special patterns (`pat-with-beats`), and there is nowhere for swing, bars or harmony to live.
+
+## Goals
+
+1. **Functional patterns.** A pattern is an immutable value describing what happens over time. Combining patterns follows a small set of principled rules, and patterns are black boxes: you need the rules, not the internals.
+2. **Rhythm and values combine cleanly**, by operators that state which side provides the structure (as in TidalCycles), rather than by special patterns.
+3. **Loose typing.** Values say what they are: durations in beats, rhythms, note names (`:c4`), scale degrees, chord tones, ratios, frequencies. Nothing is converted implicitly.
+4. **Musical time is first-class:** beats, bars, time signatures, tempo changes and swing.
+5. **Timelines.** A global, time-varying context holds harmony, scale and tuning, meter and tempo at bar positions. Any pattern or client can ask it where it is (bar, beat, position in the bar) and what the harmony and scale are at a given moment. Several timelines can run at once, for polymeter, polyrhythm and polyharmony.
+6. **DAW-like loops** with sensible defaults. A 4-bar loop with nothing else said is bars 1–4. Saying "this is bar 9" is possible but never required. The engine's clocks implement the loop, so synths, step sequencers and patterns all see the same bar and beat (see "Engine changes").
+7. **Scales as flexible as possible**: any tuning (ratios, cents, EDO, Scala files, non-octave periods), scales and modes over it, note names with spellings, fractional degrees, exact just-intonation ratios.
+8. **Four outputs from one neutral description:**
+   - live engine control;
+   - offline renders;
+   - Standard MIDI Files and live MIDI;
+   - notation as MusicXML and LilyPond, including microtonal accidentals.
+9. **Light on garbage.** Rendering steady-state loops must not put real load on SBCL's garbage collector, because collector pauses delay events.
+
+## Non-goals
+
+- Compatibility with SuperCollider patterns, cl-patterns or `sc-sequencers`. Good ideas are ported; APIs are not.
+- Driving anything other than Acousma. The library is part of Acousma. MIDI and notation are outputs, not other synthesis back-ends.
+- A graphical editor or piano roll.
+- Engraving beyond what MusicXML and LilyPond themselves do. We produce correct musical structure; layout is the notation program's job.
+
+## Anti-goals (failure even if it works)
+
+- **Hidden defaults** that change musical content. For example, a pattern silently assuming C major or a default amplitude. (Defaults for time itself, such as 4/4 at 120 bpm for a fresh timeline, are allowed; see "Defaults".)
+- **Functions hidden inside events.** Events are plain data.
+- **Patterns whose output depends on the order or number of times they are queried.** The same query must always give the same answer.
+- **Floating-point drift in musical time.** Beat positions are exact rationals from end to end.
+- **Separate, disagreeing notions of "where we are".** Everything that follows the same timeline (patterns, synths, step sequencers, notation) must agree on its bar and beat. Different timelines can of course disagree, with different meters, tempos or loops; that is what they are for. But they all share one underlying time, so converting a position on one timeline to the same moment on another is exact.
+
+## Constraints
+
+- **Part of the Acousma repository.** New ASDF systems live under `lisp/`; the pattern core has no dependency on the engine or client.
+- **The engine spec (`docs/spec.md`) is authoritative** for clocks, tempo maps, meter maps, transport, tuning objects and scheduling. This design adds to it only where stated in "Engine changes".
+- **Exact time.** All positions and durations are Lisp rationals (beats). Seconds and samples appear only in renderers.
+- **SBCL, Parachute for tests,** and the project's standing rules (spec changes approved first; never weaken a test; Linux check per plan).
+- **Licensing:** GPL-compatible, like the engine.
+
+## Approaches considered
+
+| Approach | Trade-off | Decision |
+|---|---|---|
+| **A. Fold into plans 5 and 6** (loops in plan 5, patterns replace plan 6) | Least bookkeeping; nothing usable until plan 6, which becomes huge | Rejected |
+| **B. Own track after plan 5** | Clean design; still waits for plan 5 | Rejected |
+| **C. Own track starting now, beside the engine work** | Usable soonest (notation, MIDI files, and sound through an interim renderer); the design is tested on real music early; two sessions to supervise, and the event and timing interface must be fixed early | **Chosen by the user** |
+
+Within the core, three pattern models were considered:
+- **Functions of time (as in TidalCycles):** chosen as the core.
+- **Lazy streams** (SuperCollider, cl-patterns, `sc-sequencers`): rejected as the core because of the friction above, but kept as a kind of pattern; see "Generators".
+- **Score algebra** (Euterpea): its sequential and parallel combinators are included for composed passages.
+
+## Design
+
+### Time and events
+
+- **Time** is measured in beats, as exact rationals. A **span** is a half-open interval `[start, end)` of beats.
+- **Querying.** A pattern is queried with a span and a **context**: the timeline, the loop pass, the seed and anything else a pattern may consult. The query returns events.
+- **Events.** An event has a **whole** (its full extent in beats) and a **part** (the fragment inside the queried span), as in Tidal. A query that cuts a note still knows where it really starts and ends. An event carries a **value**: an immutable map of typed fields. Events contain data only, never functions.
+- **Partial events merge with `<>`** (carried over from `sc-sequencers`). A rhythm contributes timing, a pitch pattern contributes pitch, an instrument pattern contributes the instrument. When keys collide, the later one wins.
+- **Purity.** A query is a pure function of `(pattern, span, context)`. Asking twice gives the same events.
+
+### Beats, bars and cycles
+
+- **A beat** is the timeline's tempo unit: a quarter note unless the timeline says otherwise. A meter n/d gives a bar of n × (4/d) beats, so 6/8 is 3 beats and 7/8 is 3½ beats. This matches the engine's clocks, where quantum is bar length in beats.
+- **A cycle** is the unit that `cat`, `<>` alternation and the mini-notation fit into. A pattern chooses its cycle, as one of:
+  - **the bar** (default): one bar of the pattern's timeline, so it follows the time signature. A four-step string in a 7/8 bar gives four even steps over 3½ beats.
+  - **a fixed length** in beats (`:cycle (beats 5)`), regardless of meter.
+  - **free**: no cycle at all. A finite passage has its own natural length and runs across bar or tala boundaries; a korvai spanning several tala cycles is the typical case.
+- **Meters are general cycles,** not only Western bars:
+  - **Additive groupings,** such as 2+2+3 for a Balkan 7/8.
+  - **Named talas** with their angas: Adi (4+2+2), Rupaka, Misra chapu (3+2+2), Khanda chapu, and the 35-tala system's structures. A tala is a meter with grouping; sam is beat 1 of its cycle; position queries report the anga and beat within it.
+  - **Nadai (gati)**, the subdivision of the beat (tisra 3, chatusra 4, khanda 5, misra 7, sankeerna 9), is a timeline property like swing, which patterns and step strings can follow, and which can change mid-cycle.
+- **Alignment operators** place passages relative to the cycle rather than by start time:
+  - `land-on`: end a finite passage exactly on a target (the next sam, or bar 5 beat 1), working out its start.
+  - **Offsets** from sam (eduppu): start a passage a given number of beats or subdivisions after or before the cycle start.
+  - **Tihai and korvai helpers:** a phrase repeated three times with a gap, sized so the last note lands on the target. Gaps and phrase lengths are exact rationals, so the landing is exact.
+
+### From events to synths
+
+- **Field names are parameter names.** An event's fields map to synthdef parameters by name, with nothing renamed and nothing implicit. A field the synthdef doesn't have is an error naming both, never silently dropped.
+- **Reserved fields** are not sent: `:instrument` (the synthdef), `:part`, `:voice`, `:rest`, and the timing fields.
+- **Pitch resolution.** A symbolic pitch resolves to Hz in the field the synthdef declares as its pitch parameter (`freq` by convention). A synth that wants note numbers, or degrees, declares that instead.
+- **Duration.** An event's whole is its sounding duration. Gaps and overlaps come from the rhythm; `:legato` scales the duration explicitly when wanted.
+
+### Combining patterns
+
+- **Structure operators.** Combining two patterns says where the structure (the event boundaries) comes from:
+  - from the left: the rhythm drives and the right side is sampled at its onsets;
+  - from the right;
+  - from both: events where both overlap.
+
+  This replaces `pat-with-beats`. The operator names are the builder's choice, but all three must exist for `<>` and for arithmetic.
+- **Time combinators:**
+  - `cat` (sequence one pattern per cycle or bar);
+  - `fastcat`/`seq` (fit into one span);
+  - `stack` (parallel);
+  - `fast`, `slow`, `shift`, `every`, `when`;
+  - `fit` to a number of bars;
+  - Euterpea-style sequential and parallel composition of finite passages, for composed forms.
+- **Tidal's standard transformations,** with the same meanings: `rev`, `every`, `whenmod`, `sometimesBy` and its family, `degradeBy`, `iter`, `palindrome`, `off`, `superimpose`, `jux` (once panning exists), `ply`, `linger`, `chunk`, `segment`, `range`, `swingBy`, `nudge`, and continuous signals (`sine`, `saw`, `tri`, `square`, `rand`, `perlin`) sampled at event times. Sample-slicing ones (`chop`, `striate`, `slice`) come once samples exist (engine plan 7).
+- **Multichannel tuples** for chords are kept from `sc-sequencers`: a tuple value expands into simultaneous events. The wrap rule is SuperCollider's, as in the engine's language.
+
+### Rhythm
+
+Rhythm inputs, all producing patterns:
+- step strings (`"x-x_ |x--x"`), as in `sc-sequencers`;
+- rhythm trees (Common Music/OpenMusic style), which also give notation its tuplets directly;
+- Euclidean rhythms with rotation;
+- Tidal's mini-notation, as a string syntax for quick live coding.
+
+The mini-notation covers Tidal's core syntax: sequences, `~` rests, `[ ]` subdivision, `.` grouping, `< >` alternation per cycle, `{ }` polymetric sequences (including `{ }%n`), `*` and `/`, `!` repeat, `@` and `_` elongation, `?` chance, `|` random choice, `,` stacking, `(k,n,r)` Euclidean, and `:` for indexed values (such as sample variants). The test suite includes examples taken from Tidal's own documentation, with their expected events.
+
+### Generators (stateful, sequence-style)
+
+- **Random choices** are a function of the seed and the event's position, so they don't depend on query order: the same position gives the same value.
+- **Stateful generators** (random walks, Markov chains, counters, any "next value depends on the last") are a kind of pattern that unfolds event by event from the start of its region. It caches its state at checkpoints (each loop pass or cycle) so that random access doesn't replay from the beginning every time.
+- **Per-pass behaviour**: by default, randomness and generator state follow elapsed time, so each loop pass differs, as in Tidal. A `:repeat-each-pass t` option makes a pattern identical on every pass, as in a DAW clip. The context provides the pass number, so patterns can also vary per pass deliberately.
+
+### Pitch and scales
+
+The `music-scales` model is ported into `acousma/scales` and extended:
+- **Layers.** A **tuning** (ratios as exact rationals where given, cents, EDO, Scala `.scl`/`.kbm`, any period) underlies a **scale** (a tuning plus a root frequency, note names with alternative spellings and offsets), which underlies a **mode** (a subset of degrees with a root).
+- **Fractional degrees** interpolate in cents, as in the sketch.
+- **To add:** scale subsets, frequency → nearest note, and Scala import. The Scala parser is shared with the engine's tuning loader, or matches it.
+- **Symbolic pitch types:**
+  - note name with spelling (`:c4`, `:c+4`, `:d-4`, microtonal accidentals);
+  - degree of a mode, given or "the current one from the timeline";
+  - chord tone: a note of the current harmony, chosen by
+    - **position,** counting the chord's notes upwards from the root, starting at 1. So 2 in C minor is E♭. Positions beyond the chord's size continue into the next octave (4 in a C minor triad is the C an octave above the root), and positions below 1 go down.
+    - **function,** such as `:third`, `:fifth`, `:seventh` or `:ninth`: the member with that function. Asking for one the chord doesn't have is an error.
+
+    An octave offset can be added to either, and the harmony entry or the event sets the root's octave;
+  - ratio above a reference;
+  - cents;
+  - MIDI number;
+  - frequency.
+
+  A pitch stays symbolic in events. It is **resolved at render time** against the timeline at the event's position. That makes modulation and harmonic context work, and lets notation keep spellings.
+- **Harmony values** are chords: a root and either a quality symbol (`:c9`, `:fmaj7#11`) or explicit intervals in the current tuning. The chord-symbol grammar covers common jazz and classical symbols; the exact grammar is the builder's choice, with a test list.
+- **Engine tuning tables** are produced from these objects (the per-key table the engine expects), so MIDI, sample maps and stacks in the engine use the same tuning.
+
+### Timelines
+
+- **What a timeline holds: lanes.** A timeline is a set of named lanes. Each lane holds values at bar positions, and all lanes are read the same way.
+  - **Built-in lanes,** which the system itself understands:
+    - meter (time signature, with grouping, or a tala);
+    - tempo;
+    - swing;
+    - nadai;
+    - harmony;
+    - scale, mode or tuning;
+    - the loop region.
+  - **User lanes,** any name you choose, holding any value: a sample, a number, a list, a function, a pattern. `(timeline-set tl :kick-sample (bar 5) buf)` sets one; `(lane-at tl :kick-sample pos)`, or `(ctx :kick-sample)` inside a pattern, reads it. A pattern asks a user lane exactly as it asks for the harmony.
+  - **How a lane's value changes over time,** chosen per entry:
+    - **held** until the next entry (the default, and the only kind for non-numbers);
+    - **ramped** to the next entry, linear, exponential or along a named curve (for numbers);
+    - **computed:** a function of position, such as the position within the bar, the beat, the pass number or the section. A velocity curve over the bar is one function, read like any other value. Functions in lanes must be pure, because lanes, like patterns, are queried and must answer the same way every time. Events still never contain functions: the function's result is what goes into an event.
+    - **patterned:** the lane's value is itself a pattern, queried at the position (an accent pattern, say).
+  - **Derived timelines** inherit their parent's lanes unless they set their own.
+- **Suggested standard lanes.** These come with the library because many pieces want them, but they're ordinary lanes, not special cases:
+  - **Sections and markers:** labels such as `:verse`, `:a` or `:outro`, so patterns can switch on the section. They also become rehearsal marks in notation.
+  - **Intensity:** a 0–1 "energy" curve that patterns can use to scale density, velocity or brightness. This is the main tool for shaping a form from one place.
+  - **Metric weight:** strong and weak beats, derived from the meter's grouping by default and overridable. It's the basis for accents and velocity.
+  - **Groove:** microtiming and velocity templates per subdivision, a generalisation of swing (as DAW groove templates are).
+  - **Density:** a probability that generative patterns thin out by.
+  - **Transposition:** a global transposition in steps or as a ratio, applied to symbolic pitch at resolution.
+  - **Register:** ranges per part, which generative pitch patterns can stay within.
+  - **Cues:** named points that run an action when reached live, such as starting a player, switching a scene or sending OSC, for installations and structured performances. Actions run only in live playback, never in offline queries, so queries stay pure.
+  - **Key signature:** the key signature notation shows, kept separate from the scale because a microtonal or non-diatonic scale may still be notated in a conventional key. When no entry is set, the notation writer derives one from the scale lane if the scale is diatonic, and writes none otherwise.
+  - Not included, at the user's choice: an orchestration lane (active parts per section) and other notation-only lanes (dynamics marks, hairpins, tempo text, lyrics). User lanes can add them later.
+- **Several timelines** can exist. Each pattern player is bound to one, and patterns can also ask another explicitly. Timelines can be independent, or derived from another with a ratio (as engine clocks are), for polyrhythm.
+- **Queries**, each at a beat or bar position:
+  - `bar-at` and `beat-in-bar`;
+  - position in the bar as a fraction;
+  - `meter-at`, `tempo-at`, `harmony-at`, `scale-at`;
+  - beats ↔ bars ↔ seconds conversion.
+
+  Bars are numbered from 1, as in the engine spec.
+- **Loops:** a region `[bar a, bar b)` that repeats.
+  - Creating a loop of n bars with no position means bars 1 to n.
+  - `(locate tl (bar 9))` and similar set the position explicitly.
+  - Entries inside the region repeat each pass.
+  - Two counts exist, as in the engine change below: **elapsed beats** (monotonic) and **position** (bar and beat, wrapping).
+- **Swing** is a time warp. Within each subdivision, the second half's onset moves later by the swing amount. The warp is the same function the engine's `beat-trig :swing` uses, so engine-side triggers and patterns agree.
+  - **Levels, as in a DAW.** Different parts can swing by different amounts. Each event's swing is resolved from the most specific setting that exists:
+    1. the pattern's own swing;
+    2. the player's setting (`(play-pattern … :swing 0.6)`, like a channel's swing in a DAW);
+    3. the part's entry in the timeline's swing lane, which can hold a single value or a value per part (`'(:drums 0.6 :bass 0.3)`);
+    4. the timeline's overall swing.
+
+    Any of these can also scale the level above it rather than replace it (`:swing (:scale 0.5)`, half the timeline's swing), so one swing change in the timeline still moves every part.
+  - **Per-entry subdivision.** Each setting carries its own subdivision (eighths, sixteenths), so the hats can swing sixteenths while the bass swings eighths.
+  - **Engine-side swing matches.** The step sequencer's per-track swing (spec) and `beat-trig :swing` take the same amounts, so a part played by an engine sequencer swings the same as the same part played by a pattern.
+- **Defaults**: a fresh timeline is 4/4 at 120 bpm, with no swing and no loop. This is DAW-like and required for "no need to be explicit". Musical content has **no** default: asking for the harmony or scale where none is set is an error naming the position and timeline, not C major.
+
+### Live use
+
+- **Named players.** `(play-pattern :name pattern :timeline tl :quant :bar)` starts or replaces a pattern. A replacement takes effect at the next quantisation boundary, not mid-note, and only once it has passed its trial query (see "Errors").
+- **Changes to a timeline** (harmony, tempo, loop) take effect for everything not yet rendered.
+- **Query window.** The live renderer queries a short window ahead of the clock (the scheduler lookahead) and sends events. Redefinitions therefore become audible within one window.
+
+### Errors
+
+The same problems are detected the same way everywhere: an unknown event field, a harmony or scale asked for where none is set, a chord function the chord doesn't have, a bug in a user's pattern function. Each signals a Lisp condition with full context: the player or pattern, the timeline, the position (bar and beat) and the event. What changes between modes is the handling. Wherever this document says something "is an error", it means this.
+
+- **Offline rendering, MIDI files and notation:** every error signals immediately and stops the render, with restarts offered (skip this event, use a value, abort). At the REPL you can choose interactively; an unattended render fails.
+- **Live playback: nothing ever stops the music.** The live renderer handles each error at the smallest scope possible, logs it and continues:
+  - **One bad event** (an unknown field, an unresolvable pitch, a missing harmony): that event is dropped; everything else plays.
+  - **A whole pattern failing** when queried: that player plays nothing for that window; every other player continues.
+  - **Redefinitions are tried before they take effect.** A redefined pattern is queried over its next window before it replaces the playing version. If that trial errors, the previous version keeps playing and the error is reported at the REPL. The new version takes over only once it works (confirmed by the user). Errors that appear only later (say, a harmony first needed at bar 9) follow the rules above.
+  - **Logging is rate-limited.** A fault that repeats every bar is logged once, then as a count, rather than flooding the REPL. The log entry carries the same context as the condition.
+- **Evaluation at the REPL** (a malformed pattern, an unknown function, a bad argument) signals normally at the REPL, because the user is there, and never touches what is already playing.
+- **Engine-side errors** are handled by the engine as the engine spec describes (mute the node and report), and arrive in Lisp as notifications that go to the same log.
+
+### Renderers
+
+Every renderer consumes the same neutral **score**: resolved events with exact beat spans, the timeline, symbolic and resolved pitch, and parts.
+
+1. **Interim engine renderer (now, before plan 5).** It converts beats to seconds in Lisp, using the timeline's tempo map, and schedules through the existing client: `play`, `set-param` and `free` with times in seconds, both live and in offline renders. This gives sound now. Until plan 3c, notes end with a timed `free`; once the lifecycle work lands, with a release.
+2. **Engine renderer (after plan 5).** Timelines map onto engine clocks: tempo, meter and loop region. Events are scheduled in beats on those clocks, so the engine's sample-accurate beat scheduling, tempo ramps and transport apply. It replaces renderer 1 for live use.
+3. **MIDI.**
+   - **Standard MIDI Files** (type 1): one track per part, with tempo and time-signature meta events from the timeline. Microtones go out as per-note pitch bend on rotating channels (MPE-style) or as MIDI Tuning Standard messages. MPE-style is the default; MTS is an option, for instruments that support it..
+   - **Live MIDI** goes through the engine's MIDI output once that exists (plan 9b), with the same resolution.
+4. **Notation.** A neutral notation model of parts, measures (from the timeline's meters), voices, tuplets, ties and spelled pitches with microtonal accidentals, then two writers:
+   - **MusicXML:** fractional `alter` plus accidental names for quarter-tones and common microtonal symbols.
+   - **LilyPond:** quarter-tone accidentals built in, and extended accidental sets where available.
+
+   Pitches that neither format can represent get the nearest accidental plus a cents annotation. The quantiser uses exact rational durations and rhythm-tree structure for tuplets, so it detects tuplets rather than approximating them. Voices come from an explicit `:voice` field, or from separate parts. Where overlapping notes in one part have no voice marked, a simple, predictable rule applies, with no automatic voice separation beyond it: notes that start and end together become a chord; any other overlapping note goes into the next free voice, in order of onset.
+
+### Garbage
+
+Steady-state rendering of a loop must allocate little:
+- events and values use structs or simple vectors, not a CLOS instance per event;
+- the query path avoids building intermediate lists where it can;
+- a benchmark reports bytes consed per event (`sb-ext:get-bytes-consed`) for a reference loop, and the number is tracked across plans.
+
+There is no fixed target yet; the first plan measures and proposes one.
+
+### Packaging
+
+ASDF systems under `lisp/`:
+- `acousma/scales`: tunings, scales, modes, pitch types, chords.
+- `acousma/patterns`: time, events, patterns, rhythm, generators, timelines. Depends on `acousma/scales`; no engine dependency.
+- `acousma/score`: the neutral score, notation model, MusicXML and LilyPond writers, and SMF writer.
+- `acousma/play`: the engine renderers and named players. Depends on `acousma` (the client).
+
+## Engine changes (spec additions, for plan 5)
+
+1. **Loop regions on clocks.**
+   - A clock has a loop region `[start, end)` in bars.
+   - It keeps **elapsed beats** (monotonic, used for scheduling) and a **position** (bar and beat, which wraps sample-accurately at the loop end).
+   - Tempo and meter maps are laid out in positions, so changes inside a loop repeat each pass.
+   - Synth-side `bar-position`, `bar-trig`, `beat-trig` and step sequencers follow the position.
+   - Loops extend the transport (stop, play, locate). With no loop set, position and elapsed beats coincide, offset by the start position.
+2. **Two kinds of time value.** `(beats n)` keeps meaning elapsed beats. Bar positions (`(bar 5)`) are positions; scheduling at a position inside a loop means its next occurrence.
+3. **A shared swing definition** between `beat-trig :swing` and the pattern layer, written once in the spec.
+
+These go into `docs/spec.md` (Time, scheduling and clocks; Transport) when the user approves them, before plan 5 is written.
+
+## Plan sequence for this track (proposed)
+
+| Plan | Contents | Needs the engine? |
+|---|---|---|
+| **P1. Core** | Rational time, spans, events with whole/part, `<>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
+| **P2. Pitch, harmony and timelines** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords, timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice, alignment operators (`land-on`, eduppu offsets, tihai and korvai), mini-notation | No |
+| **P3. Scores, MIDI files, interim sound** | Neutral score, SMF writer, interim engine renderer in seconds (live and offline), named players | Uses the current client only |
+| **P4. Notation** | Notation model, quantiser, MusicXML and LilyPond writers with microtonal accidentals | No |
+| **P5. Engine integration** | After engine plan 5: timelines on engine clocks with loop regions, beat scheduling, step-sequencer interplay, live MIDI when available | Yes |
+
+## Left to the builder
+
+- Internal representations (struct layouts, map implementation) within the garbage constraint.
+- Operator and function names, except where fixed above (`<>`, `play-pattern`, `locate`, the query names).
+- The exact chord-symbol grammar and mini-notation details beyond the listed subset.
+- LilyPond and MusicXML formatting details, and which extended accidental sets to support beyond quarter-tones.
+- Checkpoint spacing for stateful generators.
+
+## Decisions made while drafting
+
+These were decided while drafting, without explicit direction. All of them have now been confirmed by the user.
+
+1. Per-pass behaviour: randomness and generator state differ each loop pass by default; `:repeat-each-pass t` makes them identical. *(Confirmed.)*
+2. Time defaults (4/4, 120 bpm) are allowed for timelines; musical content (harmony, scale) has no default. *(Confirmed.)*
+3. Microtones in MIDI files: MPE-style pitch bend by default, MTS as an option. *(Confirmed.)*
+4. Voices in notation come from explicit `:voice` fields or parts; unmarked overlaps become chords (same start and end) or go into the next free voice, in order. *(Confirmed.)*
+5. `sc-sequencers` and `music-scales` are ported in spirit, not kept compatible. *(Confirmed.)*
+6. A beat is a quarter note unless the timeline says otherwise, so 6/8 bars are 3 beats. *(Confirmed.)*
+7. Event fields map to synthdef parameters by name; unknown fields are errors; pitch resolves into the synthdef's declared pitch parameter (`freq` by convention); an event's whole is its sounding duration. *(Confirmed.)*
+8. A cycle is one bar of the pattern's timeline by default; a pattern can choose a fixed length or no cycle at all. Meters include additive groupings and named talas with nadai, and alignment operators (`land-on`, offsets from sam, tihai and korvai helpers) are part of P2. *(Confirmed.)*
