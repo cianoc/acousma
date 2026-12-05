@@ -54,6 +54,15 @@
       (true (search "block-size" (ac:engine-start-failed-stderr c))))
     (is eq before ac:*server*)))
 
+;;; :DEVICE is for :MINIAUDIO only and must be a non-empty string; both are
+;;; refused before any engine starts (tests never open the audio device).
+(define-test boot-device-argument-checks
+  (let ((before ac:*server*))
+    (fail (ac:boot :driver :null :device "BlackHole"))
+    (fail (ac:boot :driver :miniaudio :device ""))
+    (fail (ac:boot :driver :miniaudio :device 3))
+    (is eq before ac:*server*)))
+
 (define-test boot-without-engine-executable
   (let ((ac:*engine-path* #p"/nonexistent/acousma-engine"))
     (fail (ac:boot :driver :null) 'ac:engine-start-failed)))

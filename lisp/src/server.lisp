@@ -309,11 +309,21 @@ ENGINE-GONE instead of waiting forever."
 (defun format-number-arg (x)
   (if (integerp x) (princ-to-string x) (format nil "~F" (float x 1d0))))
 
-(defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2))
+(defun plusp-length (string)
+  (plusp (length string)))
+
+(defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device)
   "Starts an engine process, connects to it and says HELLO. Returns the
-server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. Signals
-ENGINE-START-FAILED if the engine does not start."
+server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. DEVICE (a string,
+:MINIAUDIO only) picks the playback device by a case-insensitive match on its
+name: a name equal to DEVICE, else the one name containing it; NIL is the
+default device. Signals ENGINE-START-FAILED if the engine does not start
+(the engine's message lists the device names when DEVICE matches none, or
+several)."
   (check-type driver (member :miniaudio :null))
+  (check-type device (or null (and string (satisfies plusp-length))))
+  (when (and device (not (eq driver :miniaudio)))
+    (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
   (load-client-library)
   (let ((engine (uiop:native-namestring (engine-path)))
         (name (next-shm-name)))
@@ -321,11 +331,12 @@ ENGINE-START-FAILED if the engine does not start."
       (error 'engine-start-failed
              :message (format nil "~A not found (run `make engine`, or set ~S)" engine '*engine-path*)))
     (let* ((process (uiop:launch-program
-                     (list engine "--shm" name
-                           "--sample-rate" (format-number-arg sample-rate)
-                           "--block-size" (format-number-arg block-size)
-                           "--outputs" (format-number-arg outputs)
-                           "--driver" (string-downcase (symbol-name driver)))
+                     (list* engine "--shm" name
+                            "--sample-rate" (format-number-arg sample-rate)
+                            "--block-size" (format-number-arg block-size)
+                            "--outputs" (format-number-arg outputs)
+                            "--driver" (string-downcase (symbol-name driver))
+                            (when device (list "--device" device)))
                      :input :stream :output :stream :error-output :stream))
            (server (%make-server :process process :shm-name name :log *error-output*))
            (ok nil))

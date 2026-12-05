@@ -16,7 +16,11 @@ import "engine:driver"
 // through the shared region (see core/shm.odin):
 //
 //   acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64]
-//                  [--outputs 2] [--driver null|miniaudio]
+//                  [--outputs 2] [--driver null|miniaudio] [--device NAME]
+//
+// --device (miniaudio only) picks the playback device by a case-insensitive
+// match on its name: a name equal to NAME, else the one name containing it.
+// No match, or several, is an error that lists the device names.
 //
 // On start it creates the shm object NAME (default /acm-<pid>; never reuses an
 // existing one), binds a Unix datagram socket at /tmp/acm-<pid>.sock and prints
@@ -70,6 +74,7 @@ Options :: struct {
 	block_size:  int,
 	outputs:     int,
 	driver:      string,
+	device:      string, // "" = the default playback device
 }
 
 Server :: struct {
@@ -85,7 +90,7 @@ Server :: struct {
 g_server: ^Server
 g_signal: i32 // atomic; the signal that asked us to stop, or 0
 
-USAGE :: "usage: acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64] [--outputs 2] [--driver null|miniaudio]\n"
+USAGE :: "usage: acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64] [--outputs 2] [--driver null|miniaudio] [--device NAME]\n"
 
 eprintf :: proc(format: string, args: ..any) {
 	fmt.eprintf("acousma-engine: ")
@@ -99,7 +104,7 @@ parse_options :: proc(args: []string) -> (o: Options, ok: bool) {
 	for i := 0; i < len(args); i += 1 {
 		flag := args[i]
 		switch flag {
-		case "--shm", "--sample-rate", "--block-size", "--outputs", "--driver":
+		case "--shm", "--sample-rate", "--block-size", "--outputs", "--driver", "--device":
 		case:
 			eprintf("unknown argument %q", flag)
 			fmt.eprint(USAGE)
@@ -149,7 +154,17 @@ parse_options :: proc(args: []string) -> (o: Options, ok: bool) {
 				return
 			}
 			o.driver = v
+		case "--device":
+			if v == "" {
+				eprintf("--device needs a non-empty name")
+				return
+			}
+			o.device = v
 		}
+	}
+	if o.device != "" && o.driver != "miniaudio" {
+		eprintf("--device needs --driver miniaudio")
+		return
 	}
 	return o, true
 }
@@ -187,7 +202,7 @@ run :: proc() -> int {
 	ma_driver: ^driver.Miniaudio_Driver
 	if opts.driver == "miniaudio" {
 		ma_driver = new(driver.Miniaudio_Driver)
-		if !driver.miniaudio_open(ma_driver, opts.sample_rate, opts.block_size, opts.outputs) {
+		if !driver.miniaudio_open(ma_driver, opts.sample_rate, opts.block_size, opts.outputs, opts.device) {
 			free(ma_driver)
 			return 1
 		}

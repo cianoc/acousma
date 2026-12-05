@@ -54,6 +54,18 @@ and play a tone; run them with `make test-realtime`, not `make test`."
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
                  (error "acousma/realtime-tests failed")))))
 
+(defsystem "acousma/loopback-tests"
+  :description "The loopback latency test: plays clicks on a loopback device
+(BlackHole) and captures them with build/loopback-probe. It opens audio
+devices; run it with `make test-loopback`, not `make test`."
+  :depends-on ("acousma" "acousma/tests" "parachute")
+  :pathname "tests/"
+  :components ((:file "loopback-tests"))
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :acousma/loopback-tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "acousma/loopback-tests failed")))))
+
 (defsystem "acousma/measure"
   :description "Measurement tools for Acousma: the offline synthdef harness
 (harness/harness.odin) and, built on it, test signals and measurements."

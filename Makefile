@@ -18,8 +18,12 @@ COLLECTION := -collection:engine=engine
 FIXTURE_DIRS := $(patsubst engine/testdata/%/,%,$(wildcard engine/testdata/*/))
 FIXTURE_LIBS := $(foreach d,$(FIXTURE_DIRS),build/fixtures/$(d).$(EXT))
 TEST_PKGS    := $(wildcard engine/core engine/dsp engine/driver engine/tests harness)
+ifeq ($(OS),darwin)
+# The loopback probe's onset detector (the probe itself is macOS only for now).
+TEST_PKGS    += engine/tests/loopback
+endif
 
-.PHONY: all engine client harness fixtures rt-probe bench-build test-odin test-lisp test-realtime test clean
+.PHONY: all engine client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
 
 all: engine client harness
 
@@ -42,6 +46,12 @@ fixtures: $(FIXTURE_LIBS)
 rt-probe:
 	@mkdir -p build
 	$(ODIN) build engine/tests/rt_probe $(COLLECTION) -out:build/rt-probe
+
+# Capture side of the loopback latency test (macOS only for now):
+# build/loopback-probe --device <substring>.
+loopback-probe:
+	@mkdir -p build
+	$(ODIN) build engine/tests/loopback $(COLLECTION) -out:build/loopback-probe
 
 # Each fixture rebuilds when its own sources, the engine packages it may import, or the flags file change.
 ENGINE_SRCS := $(wildcard engine/abi/*.odin engine/core/*.odin)
@@ -76,6 +86,15 @@ test-realtime: engine client fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma/realtime-tests) (error (e) (format *error-output* "~&test-realtime: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(uiop:quit 0)'
+
+# Plays clicks through a loopback device (BlackHole 2ch: `brew install
+# blackhole-2ch`) and compares their arrival with the timing record's
+# prediction (macOS only for now); not part of `make test`.
+test-loopback: engine client fixtures loopback-probe
+	$(SBCL) --noinform --non-interactive \
+	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
+	  --eval '(handler-case (asdf:test-system :acousma/loopback-tests) (error (e) (format *error-output* "~&test-loopback: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
 # Best-of-5 clean build times of an empty library and test-tone.

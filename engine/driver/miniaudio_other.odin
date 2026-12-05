@@ -18,7 +18,7 @@ Miniaudio_Driver :: struct {
 	output_latency: i64,
 }
 
-miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, channels: int) -> bool {
+miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, channels: int, device := "") -> bool {
 	fmt.eprintln("acousma-engine: driver miniaudio is not built for this platform (vendor:miniaudio has no library here)")
 	return false
 }

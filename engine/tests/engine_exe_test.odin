@@ -258,6 +258,9 @@ test_engine_exe_bad_flags :: proc(t: ^testing.T) {
 		{"--shm", "/12345678901234567890123456789012"},
 		{"--bogus"},
 		{"--outputs"},
+		{"--device", "x"}, // --device needs --driver miniaudio
+		{"--driver", "null", "--device", "x"},
+		{"--device", "", "--driver", "miniaudio"}, // empty name
 	}
 	for args in cases {
 		e, ok := engine_start(t, ..args)
