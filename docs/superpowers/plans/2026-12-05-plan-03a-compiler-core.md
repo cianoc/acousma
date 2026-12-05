@@ -214,7 +214,7 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
 - Produces: the ugen registry's reserved names (`register-ugen`) include every new operator.
 
 - [ ] **Step 1: Write failing tests:**
-  - `if-both-branches`: (written in Task 11 once stateful calls inside `if` exist; recorded here so it is not forgotten) see Task 11's `if-untaken-branch-advances`.
+  - `if-untaken-branch-advances`: `(if gate (saw 100) 0)` with `gate` a parameter set to 0 for the first 4800 samples, then 1: from sample 4800 the output equals a `saw` at 100 Hz that has run from sample 0 (its phase advanced while the branch was not selected), not one starting at phase 0. (Task 11 repeats it with a user `defugen` in the branch.)
   - For each operator, a synthdef applying it to one or two test signals (a sine sweep from -3 to 3 and a seeded noise; for `log` and `sqrt`, values from 0 to 10 including 0) renders bit-equal to the same expression evaluated in Lisp sample by sample (SBCL's `floor`/`sin`/… on doubles call the same libm). `let` shadowing a parameter uses the local; `let*` sees earlier bindings; `let` does not; an unbound name is a compile error naming it; `(if c a b)` with `c` = NaN picks `a` (NaN != 0).
 - [ ] **Step 2: Run** `make test-lisp`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Bump `*compiler-version*`.
@@ -360,7 +360,7 @@ lisp/measure/contracts.lisp, measurements.lisp   # (Tasks 12, 14, 15)
   - `defugen-keywords-defaults`: `(lpf x :q 2)` equals `(lpf x 1000 2)`; a missing required input and an unknown keyword are compile errors naming the ugen.
   - `defugen-expands`: a `defugen` called with a width-2 input gives two channels with their own state.
   - `state-init-in-image`: a `defugen` with `(state (x 0.25))` has 0.25 in the image (`ah_state_equals_image` is 1 right after `ah_start`), and the emitted `start` does not assign it.
-  - `if-untaken-branch-advances`: `(if gate (saw 100) 0)` with `gate` a parameter set to 0 for the first 4800 samples, then 1: from sample 4800 the output equals a `saw` at 100 Hz that has run from sample 0 (its phase advanced while the branch was not selected), not one starting at phase 0.
+  - `if-untaken-branch-advances-defugen`: the same with a user `defugen` oscillator in the branch: `(if gate (saw 100) 0)` with `gate` a parameter set to 0 for the first 4800 samples, then 1: from sample 4800 the output equals a `saw` at 100 Hz that has run from sample 0 (its phase advanced while the branch was not selected), not one starting at phase 0.
   - `builtins-still-exact`: every built-in's `matches-reference`, the golden test and every contract test pass unchanged.
 - [ ] **Step 2: Run** `make test`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Bump `*compiler-version*`. **If any built-in cannot be made bit-equal to its reference, stop and report** the ugen, the sample and both values.
