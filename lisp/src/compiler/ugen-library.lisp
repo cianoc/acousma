@@ -101,9 +101,7 @@ expression of the output."
         "$v2 := ($ic2 + ($a2 * $ic1)) + ($a3 * $v3)"
         "$ic1 = (2 * $v1) - $ic1"
         "$ic2 = (2 * $v2) - $ic2"
-        ;; Not FORMAT: that makes a base-string, which prints differently
-        ;; in the content hash than the literal lpf had before.
-        (concatenate 'string "$out := " output)))
+        (format nil "$out := ~A" output)))
 
 (defun svf-reference-coefficients (freq q sr)
   "(values a1 a2 a3 k) of the Cytomic SVF, in the emitted order."

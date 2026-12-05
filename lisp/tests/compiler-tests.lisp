@@ -378,3 +378,40 @@ string) of UGEN's metadata."
             (princ-to-string c))))
   (fail (ac:defsynth bad ((x 1)) (out 0 (/ x 0d0))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad ((x 1)) (out 0 (/ x -0d0))) 'ac:synth-compile-error))
+
+;;; The hash input prints strings by their characters, whatever their element
+;;; type: FORMAT makes base-strings, the reader character strings.
+
+(defun register-hash-probe (line)
+  "Registers the scratch ugen HASH-PROBE (one :signal input) whose sample code is LINE."
+  (ac::register-ugen 'hash-probe '((x))
+                     :sample (lambda (x) (declare (ignore x)) (list line))
+                     :reference (lambda (sr) (declare (ignore sr)) (lambda (inputs) (first inputs)))))
+
+(define-test hash-ignores-string-element-type
+  (unwind-protect
+       (let ((literal "$out := 0.5 * <0>")
+             (formatted (format nil "$out := ~A * <~D>" "0.5" 0)))
+         (true (typep formatted 'base-string))
+         (false (typep literal 'base-string))
+         (is string= literal formatted)
+         (register-hash-probe literal)
+         (eval '(ac:defsynth hash-probe-synth () (out 0 (hash-probe 1d0))))
+         (let ((a (ac:synthdef-hash 'hash-probe-synth 64)))
+           (register-hash-probe formatted)
+           (is string= a (ac:synthdef-hash 'hash-probe-synth 64))
+           ;; Different code still hashes differently.
+           (register-hash-probe "$out := 0.25 * <0>")
+           (isnt string= a (ac:synthdef-hash 'hash-probe-synth 64))))
+    (remhash "HASH-PROBE" ac::*ugens*)))
+
+(define-test hash-of-nan-literal
+  ;; A NaN or infinite literal in the IR prints in the hash input (not
+  ;; readably), so hashing it does not signal PRINT-NOT-READABLE.
+  (let ((nan (sb-kernel:make-double-float #x7FF80000 0))) ; a quiet NaN
+    (true (sb-ext:float-nan-p nan))
+    (eval `(ac:defsynth nan-literal-synth () (out 0 (saw ,nan))))
+    (eval `(ac:defsynth inf-literal-synth () (out 0 (saw ,sb-ext:double-float-positive-infinity))))
+    (let ((h (ac:synthdef-hash 'nan-literal-synth 64)))
+      (is = 64 (length h))
+      (isnt string= h (ac:synthdef-hash 'inf-literal-synth 64)))))

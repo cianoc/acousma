@@ -155,10 +155,13 @@ lines whose first non-blank character is #."
 
 (defun synthdef-hash-input (name block-size flags-text)
   "What the content hash covers. Not the synthdef's name: identical bodies
-under different names share one library."
+under different names share one library. Printed with standard syntax but
+not readably, so a base-string (as FORMAT makes) and a character string with
+the same characters print alike, and a NaN or infinity in the IR prints
+instead of signalling PRINT-NOT-READABLE."
   (let ((synthdef (find-synthdef name)))
     (with-standard-io-syntax
-      (let ((*print-readably* t))
+      (let ((*print-readably* nil))
         (prin1-to-string
          (list :ir (%synthdef-ir synthdef)
                :ugens (mapcar #'ugen-fingerprint (ugens-used (%synthdef-ir synthdef)))
