@@ -54,5 +54,6 @@ the library's parameter name (a lowercase string) and the double-float default."
   (%synthdef-num-outputs (find-synthdef name)))
 
 (defun synthdef-library-name (name)
-  "The synthdef's name in its library: the symbol name, lowercased."
+  "The synthdef's display name in the engine: the symbol name, lowercased.
+The library itself is named by its content hash."
   (string-downcase (symbol-name (%synthdef-name (find-synthdef name)))))

@@ -16,7 +16,7 @@
 ;;;; tan is libm's (declared as foreign procs from libm), the same function SBCL's TAN calls
 ;;;; for a double, so the reference renderer can match bit for bit.
 
-(defparameter *compiler-version* "0.2.0"
+(defparameter *compiler-version* "0.3.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 (defparameter *ugen-arities*

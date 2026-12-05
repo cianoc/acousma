@@ -17,21 +17,36 @@ Load_Error :: enum {
 	Struct_Too_Small,
 	Cpu_Features_Missing,
 	Missing_Proc,
+	Duplicate_Name,
 }
 
-// One per opened library. Every Loaded_Def of that library holds a reference.
-// The library is never dlclose'd once loaded; unloading is not part of this plan.
+// One per opened library. Every Loaded_Def of that library holds a reference;
+// unload_def closes the library when the last one goes.
 Loaded_Lib :: struct {
 	handle:   posix.Symbol_Table,
 	refcount: int,
 }
 
 // One per synthdef in a library. Allocated with context.allocator, owned by the caller.
+// A synthdef is identified by its descriptor name, which for libraries the Lisp
+// compiler builds is its content hash in lowercase hex (def_hash).
 Loaded_Def :: struct {
 	desc:     ^abi.Synth_Desc,
 	lib:      rawptr, // ^Loaded_Lib
 	shared:   rawptr, // desc.shared_size(sample_rate) bytes, 64-aligned, zeroed; nil when the size is 0
-	refcount: int,
+	refcount: int, // kept by the owner (Control: one per display name bound to it, one per node); 0 after loading
+}
+
+// The key a def is registered under: its descriptor name (the hex content hash).
+// Points into the library, so it is valid while the def is loaded.
+def_hash :: proc(d: ^Loaded_Def) -> string {
+	return string(d.desc.name)
+}
+
+// How errors name a node or a synthdef: display name plus the first 6 characters
+// of the hash, e.g. "test-tone@0b41c2". Allocated with `allocator`.
+def_label :: proc(display_name: string, hash: string, allocator := context.allocator) -> string {
+	return fmt.aprintf("%s@%s", display_name, hash[:min(6, len(hash))], allocator = allocator)
 }
 
 SHARED_ALIGN :: 64
@@ -117,11 +132,20 @@ validate_desc :: proc(path: string, d: ^abi.Synth_Desc, i: int, host: u64) -> (L
 	return .None, ""
 }
 
-// Open `path`, validate every descriptor, then load each synthdef and append it to `out`.
+// Open `path`, validate every descriptor, then append one def per descriptor to `out`,
+// in order. A descriptor whose name is already a key of `known` is not loaded again:
+// the def from `known` is appended. The others are loaded (shared data allocated,
+// `load` called) into one new Loaded_Lib, with refcount 0. When every descriptor
+// is known the library is closed again and nothing new is created.
 // All-or-nothing: on any error nothing is appended, no `load` has been called, and the
 // library is closed. The returned message names the file (and the synthdef for descriptor
 // errors) and is allocated with context.allocator; the caller owns it. On success it is "".
-load_library :: proc(path: string, env: ^abi.Load_Env, out: ^[dynamic]^Loaded_Def) -> (Load_Error, string) {
+load_library :: proc(
+	path: string,
+	env: ^abi.Load_Env,
+	out: ^[dynamic]^Loaded_Def,
+	known: map[string]^Loaded_Def = nil,
+) -> (Load_Error, string) {
 	// Darwin defaults to RTLD_GLOBAL; keep each synthdef library's symbols private.
 	handle := posix.dlopen(fmt.ctprintf("%s", path), posix.RTLD_LOCAL + {.NOW})
 	if handle == nil {
@@ -148,16 +172,29 @@ load_library :: proc(path: string, env: ^abi.Load_Env, out: ^[dynamic]^Loaded_De
 			posix.dlclose(handle) // after formatting: names in msg were copied, descriptors live in the library
 			return err, msg
 		}
+		for j in 0 ..< i {
+			if string(descs[j].name) == string(descs[i].name) {
+				msg := fmt.aprintf("%s: synthdefs %d and %d are both named %s", path, j, i, desc_label(descs[i], i))
+				posix.dlclose(handle)
+				return .Duplicate_Name, msg
+			}
+		}
 	}
 
-	lib := new(Loaded_Lib)
-	lib.handle = handle
+	lib: ^Loaded_Lib
 	for i in 0 ..< count {
 		d := descs[i]
+		if old, found := known[string(d.name)]; found {
+			append(out, old)
+			continue
+		}
+		if lib == nil {
+			lib = new(Loaded_Lib)
+			lib.handle = handle
+		}
 		def := new(Loaded_Def)
 		def.desc = d
 		def.lib = lib
-		def.refcount = 1
 		if size := d.shared_size(env.sample_rate); size > 0 {
 			def.shared, _ = mem.alloc(size, SHARED_ALIGN) // zeroed
 		}
@@ -165,5 +202,24 @@ load_library :: proc(path: string, env: ^abi.Load_Env, out: ^[dynamic]^Loaded_De
 		lib.refcount += 1
 		append(out, def)
 	}
+	if lib == nil {
+		posix.dlclose(handle) // every synthdef was loaded already: this open only read the descriptors
+	}
 	return .None, ""
+}
+
+// Frees a def nothing refers to any more (the caller has checked its refcount
+// and dropped it from any registry): its shared data and the def itself, and its
+// library once the library's last def is gone (closed_lib: it was closed and
+// freed). Control side, never while the RT side may still run one of the def's nodes.
+unload_def :: proc(d: ^Loaded_Def) -> (closed_lib: bool) {
+	lib := (^Loaded_Lib)(d.lib)
+	free(d.shared)
+	free(d)
+	if lib == nil {return false}
+	lib.refcount -= 1
+	if lib.refcount > 0 {return false}
+	posix.dlclose(lib.handle)
+	free(lib)
+	return true
 }

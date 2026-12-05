@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "engine:abi"
 
@@ -51,8 +52,19 @@ import "engine:abi"
 //   3. late reports from late_out are written; if the ring is full they are
 //      dropped and counted in late_reports_dropped (notifications, not memory).
 // overflow_used counts overflow episodes: +1 each time the list goes from
-// empty to non-empty. It is the spec's overflow warning for now: protocol v1
+// empty to non-empty. It is the spec's overflow warning for now: the protocol
 // has no notification message to carry it (see the Task 7 report).
+//
+// Synthdefs (spec: Synthdef identity) are keyed by content hash: the loader
+// registers each descriptor under its name, which compiler-built libraries set
+// to the hash in hex. Two control-side maps: by_hash (hash -> Loaded_Def) and
+// names (display name -> the hash bound to it last). Loading a hash that is
+// already loaded only rebinds the name. A def's refcount counts the names
+// bound to it and the nodes using it; when it drops to 0 (a rebind, or
+// control_poll reclaiming the def's last node) the def is unloaded, and its
+// library closed with its last def. So an old version stays loaded while its
+// nodes run, even after its name has moved on. A node records the display
+// name it was started with, and every error about it names it with def_label.
 //
 // HELLO: replies HELLO_OK (client_id 1, the engine config) or ERROR
 // protocol_version when the client's version differs.
@@ -110,9 +122,10 @@ Control :: struct {
 	quit:                 bool,
 
 	// Control side
-	defs:                 map[string]^Loaded_Def, // name -> latest def with that name (keys point into library rodata)
-	all_defs:             [dynamic]^Loaded_Def, // every def ever loaded, replaced ones included (no unloading in plan 1)
-	libs:                 [dynamic]rawptr, // ^Loaded_Lib bookkeeping, one per successful load
+	by_hash:              map[string]^Loaded_Def, // hash -> loaded def (keys are def_hash, in library memory)
+	names:                map[string]string, // display name (owned) -> hash bound to it (a by_hash key)
+	libs:                 [dynamic]rawptr, // ^Loaded_Lib of every open library
+	libs_opened:          int, // libraries opened so far (a load of a known hash opens none)
 	// Node ids are client-allocated. Once a node is reclaimed its id may be used
 	// again, and Set/Free messages still queued for the old node (pending heap,
 	// ring, carry) would then apply to the new one. The Lisp client allocates ids
@@ -192,7 +205,7 @@ control_init :: proc(c: ^Control, cfg: Control_Config, reply: Reply_Sink, user: 
 }
 
 // Run only when no RT thread is active. Frees every node in the table (wherever
-// it is), every def and the libraries' bookkeeping (libraries are never closed).
+// it is), then unloads every def and closes the libraries.
 control_destroy :: proc(c: ^Control) {
 	// Every node the engine still links is also in the table; free each once, here.
 	c.engine.num_nodes = 0
@@ -200,14 +213,11 @@ control_destroy :: proc(c: ^Control) {
 	engine_destroy(&c.engine)
 	for _, n in c.nodes {engine_free_node(n)}
 	delete(c.nodes)
-	for d in c.all_defs {
-		free(d.shared)
-		free(d)
-	}
-	delete(c.all_defs)
-	for l in c.libs {free(l)}
+	for name in c.names {delete(name)}
+	delete(c.names)
+	for _, d in c.by_hash {unload_def(d)}
+	delete(c.by_hash)
 	delete(c.libs)
-	delete(c.defs)
 	delete(c.to_rt_backlog)
 	free(c.to_rt)
 	free(c.from_rt)
@@ -226,6 +236,46 @@ reply_ok :: proc(c: ^Control, rid: u64) {
 reply_error :: proc(c: ^Control, rid: u64, kind: Error_Kind, node_id: u64, message: string) {
 	c.reply(c, rid, Reply_Error{kind = kind, node_id = node_id, message = message})
 	delete(message)
+}
+
+// Drops one reference on `d`; unloads it (and maybe its library) when none is left.
+@(private = "file")
+release_def :: proc(c: ^Control, d: ^Loaded_Def) {
+	d.refcount -= 1
+	if d.refcount > 0 {return}
+	unload_if_unused(c, d)
+}
+
+@(private = "file")
+unload_if_unused :: proc(c: ^Control, d: ^Loaded_Def) {
+	if d.refcount > 0 {return}
+	delete_key(&c.by_hash, def_hash(d))
+	lib := d.lib
+	if unload_def(d) {
+		for l, i in c.libs {
+			if l == lib {
+				unordered_remove(&c.libs, i)
+				break
+			}
+		}
+	}
+}
+
+// Binds display name `name` to `d` (the latest bind wins), moving the name's
+// reference from the def it named before.
+@(private = "file")
+bind_name :: proc(c: ^Control, name: string, d: ^Loaded_Def) {
+	hash := def_hash(d)
+	if old_hash, found := c.names[name]; found {
+		if old_hash == hash {return}
+		old := c.by_hash[old_hash]
+		c.names[name] = hash
+		d.refcount += 1
+		release_def(c, old)
+		return
+	}
+	c.names[strings.clone(name)] = hash
+	d.refcount += 1
 }
 
 // -1 (ASAP) -> RT_ASAP; otherwise speaker time -> render time.
@@ -264,34 +314,59 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 	rid := request_id
 	switch v in cmd {
 	case Cmd_Load_Synthdef:
-		first := len(c.all_defs)
-		err, msg := load_library(v.path, &c.load_env, &c.all_defs)
+		defs: [dynamic]^Loaded_Def
+		defer delete(defs)
+		err, msg := load_library(v.path, &c.load_env, &defs, c.by_hash)
 		if err != .None {
 			reply_error(c, rid, .load_failed, 0, msg)
 			return
 		}
 		delete(msg)
-		if len(c.all_defs) > first {append(&c.libs, c.all_defs[first].lib)}
-		// Later loads replace the name mapping; older defs stay alive for their nodes.
-		for d in c.all_defs[first:] {c.defs[string(d.desc.name)] = d}
+		// Register the newly loaded defs (a known hash came back as its existing def).
+		new_lib: rawptr
+		for d in defs {
+			if def_hash(d) in c.by_hash {continue}
+			c.by_hash[def_hash(d)] = d
+			new_lib = d.lib
+		}
+		if new_lib != nil {
+			append(&c.libs, new_lib)
+			c.libs_opened += 1
+		}
+		if v.display_name == "" {
+			for d in defs {bind_name(c, def_hash(d), d)}
+		} else if len(defs) == 1 {
+			bind_name(c, v.display_name, defs[0])
+		} else {
+			for d in defs {unload_if_unused(c, d)} // the new ones, still unreferenced
+			reply_error(c, rid, .load_failed, 0, fmt.aprintf(
+				"%s: a display name needs a library with one synthdef; it has %d", v.path, len(defs),
+			))
+			return
+		}
 		reply_ok(c, rid)
 
 	case Cmd_New_Node:
-		if v.node_id in c.nodes {
-			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf("node %d already exists", v.node_id))
+		if old, exists := c.nodes[v.node_id]; exists {
+			label := def_label(old.def_name, def_hash(old.def))
+			defer delete(label)
+			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf("node %d (%s) already exists", v.node_id, label))
 			return
 		}
-		def, found := c.defs[v.def_name]
-		if !found {
+		hash, bound := c.names[v.def_name]
+		if !bound {
 			reply_error(c, rid, .unknown_synthdef, v.node_id, fmt.aprintf("unknown synthdef '%s'", v.def_name))
 			return
 		}
+		def := c.by_hash[hash]
 		d := def.desc
 		for i in 0 ..< int(v.count) {
 			index, _ := new_node_param(v, i)
 			if int(index) >= d.num_params {
+				label := def_label(v.def_name, hash)
+				defer delete(label)
 				reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf(
-					"synthdef '%s' has %d parameters; index %d is out of range", v.def_name, d.num_params, index,
+					"synthdef %s has %d parameters; index %d is out of range", label, d.num_params, index,
 				))
 				return
 			}
@@ -299,7 +374,11 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 		// Bounding the table by max_nodes keeps the RT node list from ever refusing a Start
 		// (the table holds every node the RT side still links).
 		if len(c.nodes) >= c.engine.cfg.max_nodes {
-			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf("node limit reached (max_nodes %d)", c.engine.cfg.max_nodes))
+			label := def_label(v.def_name, hash)
+			defer delete(label)
+			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf(
+				"node limit reached (max_nodes %d); node %d (%s) not started", c.engine.cfg.max_nodes, v.node_id, label,
+			))
 			return
 		}
 		params := make([]Param_Value, int(v.count))
@@ -309,6 +388,7 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 			params[i] = {index, value}
 		}
 		n := engine_make_node(&c.engine, def, v.node_id, params, speaker_to_render(c, v.time), v.frac)
+		n.def_name = strings.clone(v.def_name)
 		c.nodes[v.node_id] = n
 		post_to_rt(c, Rt_Start{node = n})
 		reply_ok(c, rid)
@@ -320,9 +400,10 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 			return
 		}
 		if np := n.def.desc.num_params; int(v.index) >= np {
+			label := def_label(n.def_name, def_hash(n.def))
+			defer delete(label)
 			reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf(
-				"node %d (synthdef '%s') has %d parameters; index %d is out of range",
-				v.node_id, n.def.desc.name, np, v.index,
+				"node %d (%s) has %d parameters; index %d is out of range", v.node_id, label, np, v.index,
 			))
 			return
 		}
@@ -461,7 +542,9 @@ control_poll :: proc(c: ^Control) {
 				delete_key(&c.nodes, node.id)
 			}
 			if c.on_reclaim != nil {c.on_reclaim(c, node.id)}
-			engine_free_node(node)
+			def := node.def
+			engine_free_node(node) // drops the node's reference on its def
+			unload_if_unused(c, def)
 			c.nodes_reclaimed += 1
 		case .Late:
 			c.reply(c, 0, Reply_Late{node_id = r.late.node_id, late_by = r.late.late_by})

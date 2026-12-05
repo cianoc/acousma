@@ -2,7 +2,7 @@ package core
 
 import "core:encoding/endian"
 
-// Wire protocol v1 (client <-> engine), carried over the SPSC byte rings.
+// Wire protocol v2 (client <-> engine), carried over the SPSC byte rings.
 //
 // Everything is little-endian. A message is a packed byte stream, not a
 // struct image: fields are NOT aligned (after a string the next i64 sits at
@@ -21,7 +21,8 @@ import "core:encoding/endian"
 // fit, and the payload must be consumed exactly. Encoders return 0 when the
 // buffer is too small and never write past it.
 
-PROTOCOL_VERSION :: 1
+// v2: LOAD_SYNTHDEF carries the display name to bind to the library's hash.
+PROTOCOL_VERSION :: 2
 HEADER_SIZE :: 16
 NEW_NODE_PARAM_SIZE :: 10 // index u16 + value f64
 
@@ -63,12 +64,16 @@ Error_Kind :: enum u16 {
 Cmd_Hello :: struct {
 	protocol_version: u32,
 }
+// Loads the library at `path` unless its hash is loaded already, then binds
+// `display_name` to that hash (the latest LOAD wins). An empty display name
+// binds each synthdef in the library to its own descriptor name instead.
 Cmd_Load_Synthdef :: struct {
-	path: string,
+	path:         string,
+	display_name: string,
 }
 Cmd_New_Node :: struct {
 	node_id:    u64,
-	def_name:   string,
+	def_name:   string, // a display name, resolved to the hash currently bound to it
 	time:       i64,
 	frac:       f64,
 	count:      u16,
@@ -320,7 +325,10 @@ decode_command :: proc "contextless" (bytes: []u8) -> (request_id: u64, c: Comma
 	case MSG_HELLO:
 		c = Cmd_Hello{protocol_version = rd_u32(&r)}
 	case MSG_LOAD_SYNTHDEF:
-		c = Cmd_Load_Synthdef{path = rd_str(&r)}
+		l: Cmd_Load_Synthdef
+		l.path = rd_str(&r)
+		l.display_name = rd_str(&r)
+		c = l
 	case MSG_NEW_NODE:
 		n: Cmd_New_Node
 		n.node_id = rd_u64(&r)
@@ -385,6 +393,7 @@ encode_command :: proc "contextless" (buf: []u8, request_id: u64, c: Command) ->
 	case Cmd_Load_Synthdef:
 		wr_header(&w, MSG_LOAD_SYNTHDEF, request_id)
 		wr_str(&w, v.path)
+		wr_str(&w, v.display_name)
 	case Cmd_New_Node:
 		if len(v.params_raw) != int(v.count) * NEW_NODE_PARAM_SIZE {return 0}
 		wr_header(&w, MSG_NEW_NODE, request_id)

@@ -110,7 +110,7 @@
         (is = written (file-write-date path)))
       (with-null-server (s)
         ;; An OK reply resolves the future with T; an ERROR reply signals.
-        (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path))
+        (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path) "test-tone")
                            :timeout 10))))))
 
 (define-test concurrent-builds-of-one-synthdef
@@ -136,7 +136,8 @@
         (true (every (lambda (p) (equal p (first results))) results))
         (true (probe-file (first results)))
         (with-null-server (s)
-          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring (first results)))
+          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring (first results))
+                                             "test-tone")
                              :timeout 10))))
       ;; No scratch file is left behind.
       (is equal '() (remove-if (lambda (p) (member (pathname-name p) '("synth") :test #'string=))
@@ -181,7 +182,7 @@
           (wav (scratch-wav "test-tone")))
       (unwind-protect
            (with-null-server (s)
-             (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path)) :timeout 10)
+             (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path) "test-tone") :timeout 10)
              (ac:await (ac:send-command s :new-node 1 "test-tone" -1 0 '(0 440)))
              (ac:await (ac:send-command s :render 4800 (uiop:native-namestring wav) :f64) :timeout 10)
              (let* ((samples (read-wav-f64 wav))
@@ -204,7 +205,8 @@
     (with-null-server (s)
       (dolist (name '(const-saw-freq const-output const-lpf-args))
         (let ((path (ac:build-synthdef name :block-size 64)))
-          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path))
+          (is eq t (ac:await (ac:send-command s :load-synthdef (uiop:native-namestring path)
+                                             (string-downcase (symbol-name name)))
                              :timeout 10)
               "~S did not load" name))))
     ;; The constant output renders exactly 0.25 on bus 0.
@@ -212,7 +214,8 @@
       (unwind-protect
            (with-null-server (s)
              (ac:await (ac:send-command s :load-synthdef
-                                        (uiop:native-namestring (ac:build-synthdef 'const-output :block-size 64)))
+                                        (uiop:native-namestring (ac:build-synthdef 'const-output :block-size 64))
+                                        "const-output")
                        :timeout 10)
              (ac:await (ac:send-command s :new-node 1 "const-output" -1 0 '()))
              (ac:await (ac:send-command s :render 128 (uiop:native-namestring wav) :f64) :timeout 10)
@@ -220,6 +223,35 @@
                (is = 256 (length samples))
                (true (loop for i below 256 by 2 always (= 0.25d0 (aref samples i))))))
         (uiop:delete-file-if-exists wav)))))
+
+;;; Identity: a synthdef's hash covers its body, not its name.
+
+(defun define-tone-pair ()
+  "Defines TONE-A and TONE-B with identical bodies: amp * saw(freq) on two channels."
+  (ac:defsynth tone-a ((freq 220d0) (amp 0.25d0))
+    (out 0 (list (* amp (saw freq)) (* amp (saw freq)))))
+  (ac:defsynth tone-b ((freq 220d0) (amp 0.25d0))
+    (out 0 (list (* amp (saw freq)) (* amp (saw freq))))))
+
+(define-test shared-library-for-identical-bodies
+  (define-tone-pair)
+  (is string= (ac:synthdef-hash 'tone-a 64) (ac:synthdef-hash 'tone-b 64))
+  (isnt string= (ac:synthdef-hash 'tone-a 64) (ac:synthdef-hash 'tone-a 128))
+  (with-scratch-synthdef-cache (cache)
+    (let* ((before (ac::odin-build-count))
+           (a (ac:build-synthdef 'tone-a :block-size 64))
+           (b (ac:build-synthdef 'tone-b :block-size 64)))
+      (is equal a b)
+      (is = 1 (- (ac::odin-build-count) before) "Odin ran ~D times"
+          (- (ac::odin-build-count) before))
+      ;; The library holds the hash, as its name and its bytes, and no
+      ;; user-chosen name.
+      (let ((hash (ac:synthdef-hash 'tone-a 64))
+            (source (uiop:read-file-string (merge-pathnames "synth.odin" a))))
+        (true (search (format nil "name          = \"~A\"," hash) source))
+        (true (search (format nil "hash          = {0x~A, 0x~A," (subseq hash 0 2) (subseq hash 2 4))
+                      source))
+        (false (search "tone" (string-downcase source)))))))
 
 (defun emitted-test-tone-source ()
   (define-test-tone)

@@ -211,6 +211,91 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
                                   from (+ from 63) want from (aref ch from)))))))
         (uiop:delete-file-if-exists path)))))
 
+;;; Synthdef identity: names are display only, libraries are keyed by hash.
+
+(defun add-saw-reference (out freq amp from below &key (sample-rate 48000d0))
+  "Adds AMP * saw(FREQ), a node started at sample FROM and ended at BELOW, into
+the double-float array OUT, with the emitted operation order (ugens.lisp)."
+  (let ((phase 0d0)
+        (inc (/ freq sample-rate)))
+    (loop for i from from below below
+          do (let ((x (- (* 2d0 phase) 1d0)))
+               (incf phase inc)
+               (decf phase (ffloor phase))
+               (incf (aref out i) (* amp x))))
+    out))
+
+(define-test two-names-one-library-render
+  ;; TONE-A and TONE-B share one library. TONE-A plays [0, 1000) and TONE-B
+  ;; [500, 2000): freeing TONE-A must leave TONE-B as it was. Then TONE-A is
+  ;; redefined (a new hash, rebinding only its name) and plays [2000, 3000)
+  ;; beside a second TONE-B node: each sounds as its own definition.
+  (define-tone-pair)
+  (with-scratch-synthdef-cache (cache)
+    (let ((path (scratch-wav "two-names"))
+          (frames 3200))
+      (unwind-protect
+           (progn
+             (ac:render-offline
+              (lambda ()
+                (ac:free (ac:play 'tone-a :at (ac:samples 0) :args '(:freq 220))
+                         :at (ac:samples 1000))
+                (ac:free (ac:play 'tone-b :at (ac:samples 500) :args '(:freq 330))
+                         :at (ac:samples 2000))
+                (ac:defsynth tone-a ((freq 220d0) (amp 0.25d0))
+                  (out 0 (list (* amp 0.5d0) (* amp 0.5d0))))
+                (ac:free (ac:play 'tone-a :at (ac:samples 2000)) :at (ac:samples 3000))
+                (ac:free (ac:play 'tone-b :at (ac:samples 2000) :args '(:freq 330))
+                         :at (ac:samples 3000)))
+              path :duration (ac:samples frames) :format :f64)
+             (let ((want (make-array frames :element-type 'double-float :initial-element 0d0))
+                   (channels (read-wav path)))
+               (add-saw-reference want 220d0 0.25d0 0 1000)
+               (add-saw-reference want 330d0 0.25d0 500 2000)
+               (loop for i from 2000 below 3000 do (incf (aref want i) 0.125d0))
+               (add-saw-reference want 330d0 0.25d0 2000 3000)
+               (is = 2 (length channels))
+               (dolist (ch channels)
+                 (is = frames (length ch))
+                 (when (= frames (length ch))
+                   (loop for (from below what) in '((0 500 "tone-a alone")
+                                                    (500 1000 "tone-a + tone-b")
+                                                    (1000 2000 "tone-b after tone-a is freed")
+                                                    (2000 3000 "new tone-a + second tone-b")
+                                                    (3000 3200 "silence"))
+                         do (let ((err (loop for i from from below below
+                                             maximize (abs (- (aref ch i) (aref want i))))))
+                              (true (<= err 1d-9) "~A [~D, ~D): differs from the reference by ~,3E"
+                                    what from below err)))
+                   ;; The windows are not silent where nodes play.
+                   (true (> (loop for i from 1000 below 2000 maximize (abs (aref ch i))) 0.1d0))))))
+        (uiop:delete-file-if-exists path)))))
+
+(define-test errors-carry-node-name
+  ;; Two names bound to one hash, a node each: an engine error about a node
+  ;; names it as it was started, name@short-hash.
+  (define-tone-pair)
+  (with-scratch-synthdef-cache (cache)
+    (with-null-server (s)
+      (let* ((a (ac:play 'tone-a))
+             (b (ac:play 'tone-b))
+             (hash6 (subseq (ac:synthdef-hash 'tone-a (ac:server-block-size s)) 0 6))
+             (bad-index (length (ac:synthdef-params 'tone-a))))
+        (is string= hash6 (subseq (ac:synthdef-hash 'tone-b (ac:server-block-size s)) 0 6))
+        (loop for node in (list a b)
+              for name in '("tone-a" "tone-b")
+              do (let ((c (handler-case
+                              (progn (ac:await (ac:send-command s :set-param node -1 0 bad-index 1)
+                                               :timeout 10)
+                                     nil)
+                            (ac:engine-error (e) e))))
+                   (true c "no engine-error for ~A" name)
+                   (when c
+                     (is eq :bad-param (ac:engine-error-kind c))
+                     (is = node (ac:engine-error-node-id c))
+                     (true (search (format nil "~A@~A" name hash6) (ac:engine-error-message c))
+                           "~S does not name ~A@~A" (ac:engine-error-message c) name hash6))))))))
+
 ;;; NOW and the scheduling conversion (spec: Time, scheduling and clocks)
 
 (define-test now-agrees-with-scheduling

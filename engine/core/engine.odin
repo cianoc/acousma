@@ -104,7 +104,8 @@ Node_Status :: enum u8 {
 // the RT side only links and unlinks nodes.
 Node :: struct {
 	id:             u64,
-	def:            ^Loaded_Def,
+	def:            ^Loaded_Def, // the version it started with; the node holds a reference on it
+	def_name:       string, // display name it was started with (owned; control side only, for messages)
 	state:          rawptr,
 	start_time:     i64, // render time; RT_ASAP = as soon as possible
 	start_frac:     f64,
@@ -306,7 +307,8 @@ engine_free_node :: proc(n: ^Node) {
 	free(n.scratch)
 	free(n.events)
 	delete(n.channels)
-	n.def.refcount -= 1
+	delete(n.def_name)
+	n.def.refcount -= 1 // the def's owner unloads it once nothing refers to it
 	free(n)
 }
 

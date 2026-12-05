@@ -1,5 +1,7 @@
 package core
 
+import "core:encoding/endian"
+import "core:mem"
 import "core:testing"
 
 @(private = "file")
@@ -287,4 +289,66 @@ test_command_request_id :: proc(t: ^testing.T) {
 	testing.expect_value(t, rid, 0x1122334455667788)
 	_, ok = command_request_id(buf[:HEADER_SIZE - 1])
 	testing.expect(t, !ok)
+}
+
+@(test)
+test_protocol_v2_roundtrip :: proc(t: ^testing.T) {
+	testing.expect_value(t, PROTOCOL_VERSION, 2)
+	buf: [256]u8
+
+	n := encode_command(buf[:], 7, Cmd_Load_Synthdef{path = "/cache/0b41c2/synth.dylib", display_name = "test-tone"})
+	// header 16 + (2 + 25) + (2 + 9)
+	testing.expect_value(t, n, HEADER_SIZE + 2 + 25 + 2 + 9)
+	rid, c, ok := decode_command(buf[:n])
+	testing.expect(t, ok)
+	testing.expect_value(t, rid, 7)
+	l, is_load := c.(Cmd_Load_Synthdef)
+	testing.expect(t, is_load)
+	testing.expect_value(t, l.path, "/cache/0b41c2/synth.dylib")
+	testing.expect_value(t, l.display_name, "test-tone")
+	// A v1 LOAD_SYNTHDEF (path only) is malformed now.
+	{
+		v1: [64]u8
+		m := encode_command(v1[:], 7, Cmd_Load_Synthdef{path = "/a.dylib", display_name = ""})
+		// Drop the empty display name's length and patch the size: path only.
+		endian.put_u32(v1[0:4], .Little, u32(m - 2))
+		_, _, ok1 := decode_command(v1[:m - 2])
+		testing.expect(t, !ok1)
+	}
+
+	params: [10]u8
+	put_new_node_param(params[:], 0, 3, 0.5)
+	n = encode_command(buf[:], 8, Cmd_New_Node{node_id = 42, def_name = "test-tone", time = 100, frac = 0.25, count = 1, params_raw = params[:]})
+	rid, c, ok = decode_command(buf[:n])
+	testing.expect(t, ok)
+	testing.expect_value(t, rid, 8)
+	nn, is_new := c.(Cmd_New_Node)
+	testing.expect(t, is_new)
+	testing.expect_value(t, nn.node_id, 42)
+	testing.expect_value(t, nn.def_name, "test-tone")
+	testing.expect_value(t, nn.time, 100)
+	testing.expect_value(t, nn.frac, 0.25)
+	i0, v0 := new_node_param(nn, 0)
+	testing.expect_value(t, i0, 3)
+	testing.expect_value(t, v0, 0.5)
+}
+
+@(test)
+test_hello_v1_refused :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	control_handle_command(&h.c, 1, Cmd_Hello{protocol_version = 1})
+	expect_error(t, &h, 1, .protocol_version, 0)
+	control_handle_command(&h.c, 2, Cmd_Hello{protocol_version = 2})
+	r, ok := last_reply(t, &h, 2)
+	if ok {
+		hello, is_hello := r.(Reply_Hello_Ok)
+		testing.expect(t, is_hello)
+		testing.expect_value(t, hello.protocol_version, 2)
+	}
 }

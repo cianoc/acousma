@@ -1,6 +1,6 @@
 (in-package #:acousma)
 
-;;;; Wire protocol v1, the Lisp side of engine/core/protocol.odin, which it
+;;;; Wire protocol v2, the Lisp side of engine/core/protocol.odin, which it
 ;;;; must match byte for byte.
 ;;;;
 ;;;; Little-endian, packed (no alignment). Header, 16 bytes: size u32 (whole
@@ -10,7 +10,7 @@
 ;;;; equal the length, every field must fit and the payload must be consumed
 ;;;; exactly; anything else signals MALFORMED-MESSAGE.
 
-(defconstant +protocol-version+ 1)
+(defconstant +protocol-version+ 2)
 (defconstant +header-size+ 16)
 
 (defparameter *command-types*
@@ -82,7 +82,7 @@
 keyword; FIELDS are, in order:
 
   1 :hello          protocol-version
-  2 :load-synthdef  path (string or pathname)
+  2 :load-synthdef  path (string or pathname) display-name
   3 :new-node       node-id def-name time frac params
   4 :set-param      node-id time frac index value
   5 :free-node      node-id time frac
@@ -94,7 +94,7 @@ TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
 accepts any real and is converted to double-float."
   (let* ((code (command-type-code type))
          (out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
-         (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0))))
+         (arity (ecase code (1 1) (2 2) (3 5) (4 5) (5 3) (6 3) (7 0))))
     (unless (= (length fields) arity)
       (error "Command ~S takes ~D field~:P, got ~D: ~S." type arity (length fields) fields))
     (check-type request-id (unsigned-byte 64))
@@ -105,7 +105,7 @@ accepts any real and is converted to double-float."
     (destructuring-bind (&optional a b c d e) fields
       (ecase code
         (1 (put-u32 out a))
-        (2 (put-str out a))
+        (2 (put-str out a) (put-str out b))
         (3 (check-type e list)
          (unless (evenp (length e))
            (error "NEW_NODE parameters must alternate index and value: ~S." e))

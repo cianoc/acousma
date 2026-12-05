@@ -124,23 +124,25 @@ list of NEW_NODE."
 ;;; Synthdef libraries
 
 (defun ensure-synthdef-loaded (server synthdef)
-  "Builds SYNTHDEF for SERVER's block size and makes sure the engine's name
-for it maps to that library, loading it (and awaiting the reply) unless the
-last library loaded under that name on SERVER is this one. The engine maps a
-name to the library loaded last under it, so after a redefinition, a revert
-or a same-named synthdef from another package the library is loaded again.
-The caller holds SERVER's load lock until it has sent the NEW_NODE that
-relies on the mapping."
-  (let* ((library (build-synthdef synthdef :block-size (server-block-size server)))
-         (key (uiop:native-namestring library))
-         (name (synthdef-library-name synthdef)))
-    (unless (equal key (gethash name (server-def-libraries server)))
-      ;; Forget the old mapping first: if the load fails, the engine's
-      ;; mapping is unknown, and the next PLAY loads again.
-      (remhash name (server-def-libraries server))
-      (await (send-command server :load-synthdef key) :timeout 60)
-      (setf (gethash name (server-def-libraries server)) key))
-    library))
+  "Builds SYNTHDEF for SERVER's block size and makes sure the engine binds
+its display name (SYNTHDEF-LIBRARY-NAME) to that build's hash, sending
+LOAD_SYNTHDEF (and awaiting the reply) unless the hash last sent for that
+name on SERVER is this one. The engine keys libraries by hash: a hash it has
+loaded already is only rebound to the name, so a redefinition, a revert, a
+same-named synthdef from another package or another name with an identical
+body costs one cheap LOAD. The caller holds SERVER's load lock until it has
+sent the NEW_NODE that relies on the binding. Returns the library's path."
+  (multiple-value-bind (library hash)
+      (build-synthdef synthdef :block-size (server-block-size server))
+    (let ((name (synthdef-library-name synthdef)))
+      (unless (equal hash (gethash name (server-def-hashes server)))
+        ;; Forget the old binding first: if the load fails, the engine's
+        ;; binding is unknown, and the next PLAY loads again.
+        (remhash name (server-def-hashes server))
+        (await (send-command server :load-synthdef (uiop:native-namestring library) name)
+               :timeout 60)
+        (setf (gethash name (server-def-hashes server)) hash))
+      library)))
 
 ;;; Nodes
 

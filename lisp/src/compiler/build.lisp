@@ -154,12 +154,13 @@ lines whose first non-blank character is #."
           collect flag))
 
 (defun synthdef-hash-input (name block-size flags-text)
+  "What the content hash covers. Not the synthdef's name: identical bodies
+under different names share one library."
   (let ((synthdef (find-synthdef name)))
     (with-standard-io-syntax
       (let ((*print-readably* t))
         (prin1-to-string
-         (list :synthdef (synthdef-library-name synthdef)
-               :ir (%synthdef-ir synthdef)
+         (list :ir (%synthdef-ir synthdef)
                :compiler *compiler-version*
                :abi +synth-abi-version+
                :odin (odin-version)
@@ -169,8 +170,9 @@ lines whose first non-blank character is #."
 
 (defun synthdef-hash (name block-size)
   "The content hash of synthdef NAME built for BLOCK-SIZE: lowercase hex
-SHA-256 of its name in the library, its graph IR, *COMPILER-VERSION*, the
-ABI version, the Odin version, the flags file, the block size and the target."
+SHA-256 of its graph IR, *COMPILER-VERSION*, the ABI version, the Odin
+version, the flags file, the block size and the target. The name is not
+part of it, so identical bodies under different names have one hash."
   (check-type block-size (integer 1))
   (sha-256-hex (synthdef-hash-input name block-size (odin-flags-text))))
 
@@ -207,12 +209,22 @@ the pid keeps it apart from other processes sharing the cache."
       (write-string string s))
     (rename-file tmp path)))
 
+(defvar *odin-builds* (list 0)
+  "Its CAR counts the `odin build` runs of BUILD-SYNTHDEF in this process.")
+
+(defun odin-build-count ()
+  "How many times BUILD-SYNTHDEF has run `odin build` in this process."
+  (car *odin-builds*))
+
 (defun build-synthdef (name &key (block-size (default-block-size)))
   "Builds synthdef NAME for BLOCK-SIZE and returns the library's path:
-<cache>/<hash>/synth.<ext>. When that library exists it is returned without
-building. Otherwise writes <cache>/<hash>/synth.odin and runs `odin build`
-(at low priority, one thread); a failure signals SYNTH-BUILD-ERROR with
-Odin's output. The library appears under its final name only once complete."
+<cache>/<hash>/synth.<ext>, and the hash as a second value. When that
+library exists it is returned without building, so identical bodies under
+different names share one build. Otherwise writes <cache>/<hash>/synth.odin
+and runs `odin build` (at low priority, one thread); a failure signals
+SYNTH-BUILD-ERROR with Odin's output. The library appears under its final
+name only once complete. Its descriptor's name is the hash, so the library
+holds no user-chosen name."
   (check-type block-size (integer 1))
   (let* ((synthdef (find-synthdef name))
          (flags-text (odin-flags-text))
@@ -222,7 +234,7 @@ Odin's output. The library appears under its final name only once complete."
          (ext (shared-library-extension))
          (library (merge-pathnames (format nil "synth.~A" ext) dir)))
     (when (probe-file library)          ; a cache hit (only complete libraries get this name)
-      (return-from build-synthdef library))
+      (return-from build-synthdef (values library hash)))
     (ensure-directories-exist dir)
     (let ((source (merge-pathnames "synth.odin" dir))
           (scratch (merge-pathnames (format nil "build-~A.~A" (scratch-suffix) ext) dir)))
@@ -230,7 +242,7 @@ Odin's output. The library appears under its final name only once complete."
        source
        (with-output-to-string (s)
          (with-standard-io-syntax
-           (emit-synthdef s :name (synthdef-library-name synthdef)
+           (emit-synthdef s :name hash
                             :ir (%synthdef-ir synthdef)
                             :num-outputs (%synthdef-num-outputs synthdef)
                             :hash hash
@@ -248,6 +260,7 @@ Odin's output. The library appears under its final name only once complete."
                                     (format nil "-out:~A" (uiop:native-namestring scratch)))
                               flags
                               *extra-odin-flags*)))
+        (sb-ext:atomic-incf (car *odin-builds*))
         (multiple-value-bind (output error-output code)
             (handler-case
                 (uiop:run-program command :output :string :error-output :string
@@ -263,4 +276,4 @@ Odin's output. The library appears under its final name only once complete."
                                       :output (concatenate 'string output error-output)
                                       :source (uiop:native-namestring source)))
           (rename-file scratch library)
-          library)))))
+          (values library hash))))))

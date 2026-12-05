@@ -387,7 +387,7 @@ test_control_errors :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_reload_replaces_names :: proc(t: ^testing.T) {
+test_reload_same_hash_is_a_rebind :: proc(t: ^testing.T) {
 	tr: mem.Tracking_Allocator
 	context.allocator = track_begin(&tr)
 	defer track_end(t, &tr)
@@ -399,11 +399,166 @@ test_reload_replaces_names :: proc(t: ^testing.T) {
 	new_node(&h, 2, 1, "fixture_level")
 	old := h.c.nodes[1].def
 	if !load_fixture(t, &h) {return}
-	testing.expect(t, h.c.defs["fixture_level"] != old)
+	// The same descriptors (same hashes): nothing is loaded again.
+	testing.expect_value(t, h.c.libs_opened, 1)
+	testing.expect(t, h.c.by_hash["fixture_level"] == old)
 	new_node(&h, 3, 2, "fixture_level")
-	testing.expect(t, h.c.nodes[2].def == h.c.defs["fixture_level"])
-	rt_tick(&h.c) // the old def stays alive for node 1
+	testing.expect(t, h.c.nodes[2].def == old)
+	rt_tick(&h.c)
 	testing.expect_value(t, h.c.engine.outputs[0][0], 1.0) // 0.5 + 0.5
+}
+
+HASHED_HEX :: "0b41c20000000000000000000000000000000000000000000000000000000000"
+HASHED_B_HEX :: "7e57b00000000000000000000000000000000000000000000000000000000000"
+
+load_as :: proc(t: ^testing.T, h: ^Harness, rid: u64, fixture: string, name: string, loc := #caller_location) -> bool {
+	control_handle_command(&h.c, rid, Cmd_Load_Synthdef{path = fixture_path(fixture), display_name = name})
+	return expect_ok(t, h, rid, loc)
+}
+
+@(test)
+test_load_by_hash :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	if !load_as(t, &h, 1, "hashed", "a") {return}
+	if !load_as(t, &h, 2, "hashed", "b") {return}
+	// One library opened, one Loaded_Def, two names bound to its hash.
+	testing.expect_value(t, h.c.libs_opened, 1)
+	testing.expect_value(t, len(h.c.libs), 1)
+	testing.expect_value(t, len(h.c.by_hash), 1)
+	testing.expect(t, HASHED_HEX in h.c.by_hash)
+	testing.expect_value(t, h.c.names["a"], HASHED_HEX)
+	testing.expect_value(t, h.c.names["b"], HASHED_HEX)
+
+	new_node(&h, 3, 1, "a")
+	expect_ok(t, &h, 3)
+	new_node(&h, 4, 2, "b")
+	expect_ok(t, &h, 4)
+	testing.expect(t, h.c.nodes[1].def == h.c.nodes[2].def)
+	testing.expect_value(t, h.c.nodes[1].def_name, "a")
+	testing.expect_value(t, h.c.nodes[2].def_name, "b")
+
+	new_node(&h, 5, 3, "unbound")
+	if msg, ok := expect_error(t, &h, 5, .unknown_synthdef, 3); ok {
+		testing.expectf(t, strings.contains(msg, "unbound"), "message %q does not name the def", msg)
+	}
+	testing.expect_value(t, len(h.c.nodes), 2)
+
+	rt_tick(&h.c)
+	testing.expect_value(t, h.c.engine.outputs[0][0], 1.0) // 0.5 + 0.5
+}
+
+@(test)
+test_errors_carry_node_name :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	if !load_as(t, &h, 1, "hashed", "a") {return}
+	if !load_as(t, &h, 2, "hashed", "b") {return}
+	new_node(&h, 3, 1, "a")
+	expect_ok(t, &h, 3)
+	new_node(&h, 4, 2, "b")
+	expect_ok(t, &h, 4)
+
+	control_handle_command(&h.c, 5, Cmd_Set_Param{node_id = 1, time = -1, index = 1, value = 1})
+	if msg, ok := expect_error(t, &h, 5, .bad_param, 1); ok {
+		testing.expectf(t, strings.contains(msg, "a@0b41c2"), "message %q does not name a@0b41c2", msg)
+	}
+	control_handle_command(&h.c, 6, Cmd_Set_Param{node_id = 2, time = -1, index = 1, value = 1})
+	if msg, ok := expect_error(t, &h, 6, .bad_param, 2); ok {
+		testing.expectf(t, strings.contains(msg, "b@0b41c2"), "message %q does not name b@0b41c2", msg)
+	}
+
+	// NEW_NODE with an out-of-range index names the synthdef the same way.
+	params: [NEW_NODE_PARAM_SIZE]u8
+	put_new_node_param(params[:], 0, 1, 0.5)
+	control_handle_command(&h.c, 7, Cmd_New_Node{node_id = 3, def_name = "b", time = -1, count = 1, params_raw = params[:]})
+	if msg, ok := expect_error(t, &h, 7, .bad_param, 3); ok {
+		testing.expectf(t, strings.contains(msg, "b@0b41c2"), "message %q does not name b@0b41c2", msg)
+	}
+	testing.expect_value(t, len(h.c.nodes), 2)
+}
+
+@(test)
+test_rebind_keeps_old_version_for_its_nodes :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	if !load_as(t, &h, 1, "hashed", "a") {return}
+	new_node(&h, 2, 1, "a") // level 0.5
+	expect_ok(t, &h, 2)
+	if !load_as(t, &h, 3, "hashed_b", "a") {return}
+	testing.expect_value(t, h.c.names["a"], HASHED_B_HEX)
+	testing.expect_value(t, len(h.c.by_hash), 2) // the old version stays for node 1
+	new_node(&h, 4, 2, "a") // level 0.25
+	expect_ok(t, &h, 4)
+	rt_tick(&h.c)
+	testing.expect_value(t, h.c.engine.outputs[0][0], 0.75)
+
+	// Node 1's errors still name the version it started with.
+	control_handle_command(&h.c, 5, Cmd_Set_Param{node_id = 1, time = -1, index = 1, value = 1})
+	if msg, ok := expect_error(t, &h, 5, .bad_param, 1); ok {
+		testing.expectf(t, strings.contains(msg, "a@0b41c2"), "message %q does not name a@0b41c2", msg)
+	}
+
+	// Once node 1 is reclaimed nothing refers to the old version: it is unloaded.
+	control_handle_command(&h.c, 6, Cmd_Free_Node{node_id = 1, time = -1})
+	expect_ok(t, &h, 6)
+	rt_tick(&h.c)
+	control_poll(&h.c)
+	testing.expect_value(t, len(h.c.nodes), 1)
+	testing.expect_value(t, len(h.c.by_hash), 1)
+	testing.expect(t, HASHED_B_HEX in h.c.by_hash)
+	testing.expect_value(t, len(h.c.libs), 1)
+
+	// Loading the old hash again opens it again.
+	if !load_as(t, &h, 7, "hashed", "b") {return}
+	testing.expect_value(t, h.c.libs_opened, 3)
+	testing.expect_value(t, len(h.c.by_hash), 2)
+}
+
+@(test)
+test_load_with_name_needs_one_synthdef :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	// The fixture holds two synthdefs: a display name cannot pick one.
+	control_handle_command(&h.c, 1, Cmd_Load_Synthdef{path = fixture_path("fixture"), display_name = "x"})
+	expect_error(t, &h, 1, .load_failed, 0)
+	testing.expect_value(t, len(h.c.by_hash), 0)
+	testing.expect_value(t, len(h.c.libs), 0)
+	testing.expect_value(t, len(h.c.names), 0)
+}
+
+@(test)
+test_def_label :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+
+	label := def_label("test-tone", "0b41c2d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00")
+	defer delete(label)
+	testing.expect_value(t, label, "test-tone@0b41c2")
+	short := def_label("x", "ab")
+	defer delete(short)
+	testing.expect_value(t, short, "x@ab")
 }
 
 @(test)
@@ -445,7 +600,7 @@ test_hello :: proc(t: ^testing.T) {
 
 	control_handle_command(&h.c, 8, Cmd_Hello{protocol_version = 99})
 	if msg, eok := expect_error(t, &h, 8, .protocol_version, 0); eok {
-		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "1"), "message %q does not name both versions", msg)
+		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "2"), "message %q does not name both versions", msg)
 	}
 }
 

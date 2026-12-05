@@ -33,12 +33,19 @@
                              #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x80 #x6b #x40))))
 
 (define-test encode-load-synthdef
-  (true (octet-equal (ac:encode-command 2 3 "/a.dylib")
-                     (octets #x1a #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
-                             #x08 #x00 #x2f #x61 #x2e #x64 #x79 #x6c #x69 #x62)))
+  ;; Protocol v2: path, then the display name bound to the library's hash.
+  (true (octet-equal (ac:encode-command 2 3 "/a.dylib" "x")
+                     (octets #x1d #x00 #x00 #x00 #x02 #x00 #x00 #x00 #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                             #x08 #x00 #x2f #x61 #x2e #x64 #x79 #x6c #x69 #x62
+                             #x01 #x00 #x78)))
   ;; Keyword type names and pathnames work too.
-  (true (octet-equal (ac:encode-command :load-synthdef 3 #p"/a.dylib")
-                     (ac:encode-command 2 3 "/a.dylib"))))
+  (true (octet-equal (ac:encode-command :load-synthdef 3 #p"/a.dylib" "x")
+                     (ac:encode-command 2 3 "/a.dylib" "x")))
+  ;; The path alone is a v1 message.
+  (fail (ac:encode-command :load-synthdef 3 "/a.dylib")))
+
+(define-test protocol-version-2
+  (is = 2 ac:+protocol-version+))
 
 (define-test encode-new-node-no-params
   (true (octet-equal (ac:encode-command :new-node 2 1 "x" -1 0d0 '())
