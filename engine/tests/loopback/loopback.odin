@@ -88,8 +88,8 @@ detect_onsets :: proc "contextless" (d: ^Onset_Detector, samples: []f32, stride:
 }
 
 Probe :: struct {
-	ma_context:       ma.context_type,
-	device:           ma.device,
+	ma_context:       driver.Ma_Context_Storage, // Odin reads no miniaudio field: see driver/ma_info.odin
+	device:           driver.Ma_Device_Storage,
 	detector:         Onset_Detector,
 	channels:         int,
 	ns_per_frame:     f64,
@@ -104,7 +104,7 @@ Probe :: struct {
 
 capture_callback :: proc "c" (dev: ^ma.device, pOutput, pInput: rawptr, frame_count: u32) {
 	t_cb := core.host_now_ns() // the one clock read of this callback
-	p := (^Probe)(dev.pUserData)
+	p := (^Probe)(driver.ma_info_device_user_data(dev))
 	n := int(frame_count)
 	if n == 0 || pInput == nil {return}
 	sync.atomic_add_explicit(&p.callbacks, 1, .Relaxed)
@@ -144,32 +144,30 @@ run :: proc() -> int {
 		return 2
 	}
 	query := os.args[2]
+	if !driver.ma_check_storage("loopback-probe") {return 1}
 	p := new(Probe) // the device and context must not move
-	if r := ma.context_init(nil, 0, nil, &p.ma_context); r != .SUCCESS {
+	ctx := driver.ma_context_ptr(&p.ma_context)
+	dev := driver.ma_device_ptr(&p.device)
+	if r := ma.context_init(nil, 0, nil, ctx); r != .SUCCESS {
 		eprintf("cannot initialise the audio context: %s", ma.result_description(r))
 		return 1
 	}
-	defer ma.context_uninit(&p.ma_context)
-	id: ma.device_id
-	if !driver.miniaudio_find_device(&p.ma_context, true, query, &id) {return 1}
+	defer ma.context_uninit(ctx)
+	id, found := driver.miniaudio_find_device(ctx, true, query)
+	if !found {return 1}
 
-	cfg := ma.device_config_init(.capture)
-	cfg.capture.pDeviceID = &id
-	cfg.capture.format = .f32
-	cfg.capture.channels = 0 // native: see above
-	cfg.sampleRate = SAMPLE_RATE
-	cfg.periodSizeInFrames = PERIOD_FRAMES
-	cfg.noFixedSizedCallback = true // the HAL's buffers as they come: t_cb is the end of the buffer
-	cfg.dataCallback = capture_callback
-	cfg.pUserData = p
-	if r := ma.device_init(&p.ma_context, &cfg, &p.device); r != .SUCCESS {
+	// f32, the device's own channel count (0: native, see above), and
+	// noFixedSizedCallback: the HAL's buffers as they come, so t_cb is the end
+	// of the buffer (ma_info.c sets the config).
+	if r := driver.ma_info_device_init(ctx, .capture, id, 0, SAMPLE_RATE, PERIOD_FRAMES, capture_callback, p, dev); r != .SUCCESS {
 		eprintf("cannot open the capture device: %s", ma.result_description(r))
 		return 1
 	}
-	defer ma.device_uninit(&p.device)
+	defer ma.device_uninit(dev)
 
-	cap := &p.device.capture
-	name := string(cstring(&cap.name[0]))
+	cap: driver.Ma_Device_Side
+	driver.ma_info_device_get_side(dev, .capture, &cap)
+	name := string(cap.name)
 	p.channels = int(cap.channels)
 	p.ns_per_frame = 1e9 / f64(SAMPLE_RATE)
 	parts, ok := driver.coreaudio_latency_parts(name, true)
@@ -179,19 +177,19 @@ run :: proc() -> int {
 	}
 	// Not coreaudio_latency_total: the buffer is already in the (n − i) term (see above).
 	latency_frames := parts.device + parts.safety_offset + parts.stream
-	device_rate := f64(cap.internalSampleRate)
+	device_rate := f64(cap.internal_sample_rate)
 	p.input_latency_ns = f64(latency_frames) * 1e9 / device_rate
 	onset_detector_init(&p.detector, THRESHOLD, int(HOLDOFF_SECONDS * SAMPLE_RATE))
 	eprintf(
 		"device %q, %d Hz, %d ch (analysing channel 0), period %d frames x %d periods, input correction %d frames (%.3f ms: latency %d + safety offset %d + stream %d; buffer %d not included)",
-		name, cap.internalSampleRate, p.channels, cap.internalPeriodSizeInFrames, cap.internalPeriods,
+		name, cap.internal_sample_rate, p.channels, cap.internal_period_frames, cap.internal_periods,
 		latency_frames, p.input_latency_ns / 1e6, parts.device, parts.safety_offset, parts.stream, parts.buffer_frames,
 	)
-	if cap.internalSampleRate != SAMPLE_RATE {
-		eprintf("warning: the device runs at %d Hz, not %d: miniaudio resamples, and onset times are not sample-accurate", cap.internalSampleRate, SAMPLE_RATE)
+	if cap.internal_sample_rate != SAMPLE_RATE {
+		eprintf("warning: the device runs at %d Hz, not %d: miniaudio resamples, and onset times are not sample-accurate", cap.internal_sample_rate, SAMPLE_RATE)
 	}
 
-	if r := ma.device_start(&p.device); r != .SUCCESS {
+	if r := ma.device_start(dev); r != .SUCCESS {
 		eprintf("cannot start the capture device: %s", ma.result_description(r))
 		return 1
 	}
@@ -213,7 +211,7 @@ run :: proc() -> int {
 		if closed {break}
 		time.sleep(2 * time.Millisecond)
 	}
-	ma.device_stop(&p.device)
+	ma.device_stop(dev)
 	eprintf("stopped after %d callbacks, %d onsets", sync.atomic_load(&p.callbacks), read)
 	return 0
 }

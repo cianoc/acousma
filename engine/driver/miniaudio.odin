@@ -14,7 +14,8 @@ import "engine:core"
 // whatever frame count the device asks for, and converts f64 planar to the
 // device's f32 interleaved at this boundary.
 //
-// Device config: playback, f32, num_outputs channels, the engine sample rate,
+// Device config (set in ma_info.c: Odin touches no miniaudio struct field, see
+// ma_info.odin): playback, f32, num_outputs channels, the engine sample rate,
 // periodSizeInFrames = 4 × block_size (a period that is a multiple of the block
 // size, so every callback renders the same number of blocks).
 // - noFixedSizedCallback = true: the callback receives whatever frame count the
@@ -49,8 +50,8 @@ import "engine:core"
 // unmapped).
 
 Miniaudio_Driver :: struct {
-	ma_context:     ma.context_type, // must not move either
-	device:         ma.device, // must not move after miniaudio_open (allocate the driver with new)
+	ma_context:     Ma_Context_Storage, // must not move either
+	device:         Ma_Device_Storage, // must not move after miniaudio_open (allocate the driver with new)
 	adapter:        Adapter,
 	control:        ^core.Control, // set by miniaudio_start, read by the callback
 	output_latency: i64,
@@ -71,36 +72,28 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 		eprintf("miniaudio: %d outputs, but miniaudio supports at most %d channels", channels, ma.MAX_CHANNELS)
 		return false
 	}
+	if !ma_check_storage("acousma-engine: miniaudio") {return false}
 	rate := u32(math.round(sample_rate))
 	if f64(rate) != sample_rate {
 		eprintf("warning: miniaudio: sample rate %v is not a whole number; asking the device for %d Hz", sample_rate, rate)
 	}
-	if r := ma.context_init(nil, 0, nil, &d.ma_context); r != .SUCCESS {
+	ctx := ma_context_ptr(&d.ma_context)
+	dev := ma_device_ptr(&d.device)
+	if r := ma.context_init(nil, 0, nil, ctx); r != .SUCCESS {
 		eprintf("miniaudio: cannot initialise the audio context: %s", ma.result_description(r))
 		return false
 	}
 	d.context_open = true
-	device_id: ma.device_id
-	have_id := false
+	device_id: ^ma.device_id // nil: the default device
 	if device != "" {
-		have_id = miniaudio_find_device(&d.ma_context, false, device, &device_id)
-		if !have_id {
+		found: bool
+		device_id, found = miniaudio_find_device(ctx, false, device)
+		if !found {
 			miniaudio_close(d)
 			return false
 		}
 	}
-	cfg := ma.device_config_init(.playback)
-	if have_id {cfg.playback.pDeviceID = &device_id}
-	cfg.playback.format = .f32
-	cfg.playback.channels = u32(channels)
-	cfg.sampleRate = rate
-	cfg.periodSizeInFrames = u32(4 * block_size)
-	cfg.noFixedSizedCallback = true
-	cfg.noPreSilencedOutputBuffer = true
-	cfg.noClip = false
-	cfg.dataCallback = miniaudio_data_callback
-	cfg.pUserData = d
-	if r := ma.device_init(&d.ma_context, &cfg, &d.device); r != .SUCCESS {
+	if r := ma_info_device_init(ctx, .playback, device_id, u32(channels), rate, u32(4 * block_size), miniaudio_data_callback, d, dev); r != .SUCCESS {
 		eprintf("miniaudio: cannot open the output device: %s", ma.result_description(r))
 		miniaudio_close(d)
 		return false
@@ -108,11 +101,12 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 	d.opened = true
 	adapter_init(&d.adapter, channels, block_size, sample_rate)
 
-	pb := &d.device.playback
-	period := int(pb.internalPeriodSizeInFrames)
-	periods := int(pb.internalPeriods)
+	pb: Ma_Device_Side
+	ma_info_device_get_side(dev, .playback, &pb)
+	period := int(pb.internal_period_frames)
+	periods := int(pb.internal_periods)
 	estimated := period * periods
-	name := string(cstring(&pb.name[0]))
+	name := string(pb.name)
 
 	ms :: proc(frames: int, sr: f64) -> f64 {return 1000 * f64(frames) / sr}
 	queried, queried_ok := 0, false
@@ -134,7 +128,7 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 
 	eprintf(
 		"miniaudio: device %q (backend %s), %d Hz, %d ch, period %d frames x %d periods, block %d, device latency D %d samples (%.2f ms; %s; estimate period x periods %d samples, %.2f ms), output latency L %d samples (%.2f ms)",
-		name, ma.get_backend_name(d.ma_context.backend), pb.internalSampleRate, pb.internalChannels, period, periods, block_size,
+		name, ma.get_backend_name(ma_info_context_backend(ctx)), pb.internal_sample_rate, pb.internal_channels, period, periods, block_size,
 		d.adapter.device_latency_frames, ms(d.adapter.device_latency_frames, sample_rate),
 		queried_text, estimated, ms(estimated, sample_rate),
 		d.output_latency, 1000 * f64(d.output_latency) / sample_rate,
@@ -144,10 +138,10 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 			eprintf("warning: miniaudio: cannot query CoreAudio for the latency of %q; using the estimate period x periods = %d samples", name, estimated)
 		}
 	}
-	if pb.internalSampleRate != rate {
+	if pb.internal_sample_rate != rate {
 		eprintf(
 			"warning: miniaudio: the device runs at %d Hz, the engine at %d Hz: miniaudio resamples (callback sizes vary; the reported latency counts device frames as engine samples)",
-			pb.internalSampleRate, rate,
+			pb.internal_sample_rate, rate,
 		)
 	}
 	if period <= 0 || period % block_size != 0 {
@@ -166,7 +160,7 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 miniaudio_start :: proc(d: ^Miniaudio_Driver, c: ^core.Control) -> bool {
 	assert(d.opened && !d.started)
 	d.control = c
-	if r := ma.device_start(&d.device); r != .SUCCESS {
+	if r := ma.device_start(ma_device_ptr(&d.device)); r != .SUCCESS {
 		eprintf("miniaudio: cannot start the output device: %s", ma.result_description(r))
 		return false
 	}
@@ -178,7 +172,7 @@ miniaudio_start :: proc(d: ^Miniaudio_Driver, c: ^core.Control) -> bool {
 // run again. Safe to call when not started.
 miniaudio_stop :: proc(d: ^Miniaudio_Driver) {
 	if !d.started {return}
-	ma.device_stop(&d.device)
+	ma.device_stop(ma_device_ptr(&d.device))
 	d.started = false
 }
 
@@ -186,12 +180,12 @@ miniaudio_stop :: proc(d: ^Miniaudio_Driver) {
 // Also releases the context (after a failed open too).
 miniaudio_close :: proc(d: ^Miniaudio_Driver) {
 	defer if d.context_open {
-		ma.context_uninit(&d.ma_context)
+		ma.context_uninit(ma_context_ptr(&d.ma_context))
 		d.context_open = false
 	}
 	if !d.opened {return}
 	miniaudio_stop(d)
-	ma.device_uninit(&d.device)
+	ma.device_uninit(ma_device_ptr(&d.device))
 	d.opened = false
 	if n := adapter_overruns(&d.adapter); n > 0 {
 		eprintf("miniaudio: %d overruns (callbacks larger than %d frames; the excess was played as silence)", n, d.adapter.max_callback_frames)
@@ -202,24 +196,26 @@ miniaudio_close :: proc(d: ^Miniaudio_Driver) {
 
 // Finds the playback (capture = false) or capture device for `query` among
 // the context's devices (device_match: case-insensitive, an equal name first,
-// else the one name containing it) and writes its id to `id`. On no match or
-// an ambiguous one prints an error listing the device names and returns false.
-miniaudio_find_device :: proc(ctx: ^ma.context_type, capture: bool, query: string, id: ^ma.device_id) -> bool {
+// else the one name containing it) and returns its id, which points into the
+// context's device list: valid until the next ma.context_get_devices on `ctx`
+// (pass it straight to ma_info_device_init). On no match or an ambiguous one
+// prints an error listing the device names and returns ok = false.
+miniaudio_find_device :: proc(ctx: ^ma.context_type, capture: bool, query: string) -> (id: ^ma.device_id, ok: bool) {
 	kind := "capture" if capture else "playback"
 	playback_infos, capture_infos: [^]ma.device_info
 	playback_count, capture_count: u32
 	if r := ma.context_get_devices(ctx, &playback_infos, &playback_count, &capture_infos, &capture_count); r != .SUCCESS {
 		eprintf("miniaudio: cannot list the audio devices: %s", ma.result_description(r))
-		return false
+		return nil, false
 	}
-	infos := capture_infos[:capture_count] if capture else playback_infos[:playback_count]
-	names := make([]string, len(infos), context.temp_allocator)
-	for &info, i in infos {names[i] = string(cstring(&info.name[0]))}
+	infos := capture_infos if capture else playback_infos
+	count := capture_count if capture else playback_count
+	names := make([]string, count, context.temp_allocator)
+	for i in 0 ..< count {names[i] = string(ma_info_device_info_name(infos, i))}
 	i, result := device_match(names, query)
 	switch result {
 	case .found:
-		id^ = infos[i].id
-		return true
+		return ma_info_device_info_id(infos, u32(i)), true
 	case .none:
 		eprintf("miniaudio: no %s device matches --device %q; the %s devices are:\n%s", kind, query, kind, device_list(names))
 	case .ambiguous:
@@ -229,7 +225,7 @@ miniaudio_find_device :: proc(ctx: ^ma.context_type, capture: bool, query: strin
 		}
 		eprintf("miniaudio: --device %q matches several %s devices; give more of the name:\n%s", query, kind, device_list(matching[:]))
 	}
-	return false
+	return nil, false
 }
 
 miniaudio_callbacks :: proc "contextless" (d: ^Miniaudio_Driver) -> int {
@@ -243,7 +239,7 @@ miniaudio_largest_callback :: proc "contextless" (d: ^Miniaudio_Driver) -> int {
 // The RT thread. pOutput holds frame_count interleaved f32 frames of
 // adapter.channels channels.
 miniaudio_data_callback :: proc "c" (dev: ^ma.device, pOutput, pInput: rawptr, frame_count: u32) {
-	d := (^Miniaudio_Driver)(dev.pUserData)
+	d := (^Miniaudio_Driver)(ma_info_device_user_data(dev))
 	n := int(frame_count)
 	if n == 0 || pOutput == nil {return}
 	// Single writer: plain load/store pairs are enough.

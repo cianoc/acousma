@@ -7,6 +7,8 @@ it through shared-memory rings.
 ## Prerequisites
 
 - Odin `dev-2026-12` (see `tools/odin-version`).
+- A C compiler (`cc`) and `ar`: `make` compiles `engine/driver/ma_info.c`, the
+  small helper through which the engine reads miniaudio's structs.
 - SBCL.
 - Quicklisp, with these libraries available: `cffi` and `bordeaux-threads`
   (needed by `acousma`), and `parachute` (needed only by the tests).

@@ -34,8 +34,13 @@ test_miniaudio_callback_matches_direct :: proc(t: ^testing.T) {
 	adapter_init(&d.adapter, 2, BS, 48000)
 	defer adapter_destroy(&d.adapter)
 
-	dev: ma.device
-	dev.pUserData = d
+	// The device is only storage here: the user data is set through ma_info.c,
+	// at the real C offset.
+	if !testing.expect(t, ma_check_storage("test"), "the C miniaudio structs must fit the storage") {return}
+	dev_storage := new(Ma_Device_Storage)
+	defer free(dev_storage)
+	dev := ma_device_ptr(dev_storage)
+	ma_info_device_set_user_data(dev, d)
 	got := make([]f32, TOTAL * 2)
 	defer delete(got)
 	{
@@ -45,7 +50,7 @@ test_miniaudio_callback_matches_direct :: proc(t: ^testing.T) {
 		done := 0
 		for i := 0; done < TOTAL; i += 1 {
 			n := min(sizes[i % len(sizes)], TOTAL - done)
-			miniaudio_data_callback(&dev, &got[done * 2], nil, u32(n))
+			miniaudio_data_callback(dev, &got[done * 2], nil, u32(n))
 			done += n
 		}
 	}

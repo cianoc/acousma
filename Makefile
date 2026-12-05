@@ -23,11 +23,11 @@ ifeq ($(OS),darwin)
 TEST_PKGS    += engine/tests/loopback
 endif
 
-.PHONY: all engine miniaudio-lib client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
+.PHONY: all engine miniaudio-lib ma-info client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
 
 all: engine client harness
 
-engine: miniaudio-lib
+engine: miniaudio-lib ma-info
 	@mkdir -p build
 	$(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine
 
@@ -36,8 +36,9 @@ engine: miniaudio-lib
 # this builds <odin root>/vendor/miniaudio/lib/miniaudio.a with the script
 # Odin ships for it (vendor/miniaudio/src/build_miniaudio.sh; there is no
 # Makefile there) if it is missing. On macOS it does nothing.
+ODIN_ROOT = $(shell $(ODIN) root)
 ifeq ($(OS),linux)
-MINIAUDIO_LIB = $(shell $(ODIN) root)vendor/miniaudio/lib/miniaudio.a
+MINIAUDIO_LIB = $(ODIN_ROOT)vendor/miniaudio/lib/miniaudio.a
 miniaudio-lib:
 	@lib='$(MINIAUDIO_LIB)'; if [ ! -f "$$lib" ]; then \
 	  echo "building $$lib"; \
@@ -46,6 +47,19 @@ miniaudio-lib:
 else
 miniaudio-lib:
 endif
+
+# engine/driver/ma_info.c: the only code that reads miniaudio's struct fields,
+# compiled against Odin's miniaudio.h (the Odin declarations of ma_context and
+# ma_device are wrong on linux-arm64; see engine/driver/ma_info.odin). Every
+# platform; engine/driver imports build/libacousma_ma_info.a.
+CC ?= cc
+AR ?= ar
+ma-info: build/libacousma_ma_info.a
+build/libacousma_ma_info.a: engine/driver/ma_info.c
+	@mkdir -p build
+	$(CC) -c -O2 -fPIC -I'$(ODIN_ROOT)vendor/miniaudio/src' engine/driver/ma_info.c -o build/ma_info.o
+	rm -f $@
+	$(AR) rcs $@ build/ma_info.o
 
 client:
 	@mkdir -p build
@@ -65,7 +79,7 @@ rt-probe:
 
 # Capture side of the loopback latency test (macOS only for now):
 # build/loopback-probe --device <substring>.
-loopback-probe:
+loopback-probe: ma-info
 	@mkdir -p build
 	$(ODIN) build engine/tests/loopback $(COLLECTION) -out:build/loopback-probe
 
