@@ -425,11 +425,16 @@ Hermitian spectrum split as real and imaginary parts)."
 
 (define-test onepole-cutoff
   ;; b = exp(-2 pi f/sr); |H|^2 = (1-b)^2 / (1 - 2b cos w + b^2) = 1/2 at
-  ;; cos w = (1 + b^2 - 2(1-b)^2) / 2b: 1001.5 Hz for f = 1000 at 48 kHz.
+  ;; cos w = (1 + b^2 - 2(1-b)^2) / 2b: 1001.431 Hz for f = 1000 at 48 kHz
+  ;; (between bins of the 65536-point response).
   (with-measurement-cache
-    (let ((f (am:characteristic-frequency '(onepole :freq 1000) :cutoff :sample-rate 48000)))
+    (let* ((sr 48000d0)
+           (b (exp (/ (* -2 pi 1000) sr)))
+           (want (/ (* sr (acos (/ (- (+ 1 (* b b)) (* 2 (expt (- 1 b) 2))) (* 2 b)))) (* 2 pi)))
+           (f (am:characteristic-frequency '(onepole :freq 1000) :cutoff :sample-rate 48000)))
+      (true (<= (abs (- want 1001.431d0)) 0.001d0) "exact cutoff ~A Hz" want)
       (true (<= (abs (- f 1000)) 2) "cutoff ~A Hz" f)
-      (true (<= (abs (- f 1001.5d0)) 0.1d0) "cutoff ~A Hz, want 1001.5" f))))
+      (true (<= (abs (- f want)) 0.01d0) "cutoff ~A Hz, want ~A" f want))))
 
 (define-test onepole-group-delay-at-dc
   ;; H = (1-b) / (1 - b z^-1): group delay b/(1-b) samples at DC.
@@ -474,6 +479,66 @@ Hermitian spectrum split as real and imaginary parts)."
     (true (< (am:thd+n x sr f0) -150) "pure sine THD+N ~A" (am:thd+n x sr f0))
     (let ((got (am:thd+n y sr f0)))
       (true (<= (abs (- got want)) 0.5d0) "THD+N ~A dB, want ~A" got want))))
+
+(defun sine-1000 (n &key (amp 1d0))
+  "AMP sin(2 pi 1000 i / 48000), between bins of any power-of-two FFT."
+  (let ((x (make-array n :element-type 'double-float)))
+    (dotimes (i n x)
+      (setf (aref x i) (* amp (sin (* 2 pi (/ (mod (* 1000 i) 48000) 48000d0))))))))
+
+(defun energy (x) (loop for v across x sum (* v v)))
+
+(define-test thd+n-non-bin-centred
+  ;; 1000 Hz at 48 kHz is between bins. THD+N is the energy of the noise
+  ;; added over that of the sine.
+  (let* ((n 65536)
+         (x (sine-1000 n))
+         (noise (map '(simple-array double-float (*)) (lambda (e) (* 1d-3 e)) (am:white-noise n :seed 7)))
+         (y (map '(simple-array double-float (*)) #'+ x noise))
+         (want (* 10 (log (/ (energy noise) (energy x)) 10d0))))
+    (let ((pure (am:thd+n x 48000 1000)))
+      (true (< pure -150) "pure non-bin sine THD+N ~A dB" pure))
+    (let ((got (am:thd+n y 48000 1000)))
+      (true (<= (abs (- got want)) 1) "THD+N ~A dB, want ~A" got want))))
+
+(define-test thd-non-bin-centred
+  ;; x + 0.01 x^2 at 1000 Hz: second harmonic 0.005, -46.02 dB; and a sine
+  ;; plus its second harmonic at 1e-5: -100 dB.
+  (let* ((n 65536)
+         (x (sine-1000 n))
+         (y (map '(simple-array double-float (*)) (lambda (v) (+ v (* 0.01d0 v v))) x))
+         (z (let ((v (copy-seq x)))
+              (dotimes (i n v)
+                (incf (aref v i) (* 1d-5 (sin (* 2 pi (/ (mod (* 2000 i) 48000) 48000d0)))))))))
+    (let ((got (am:thd y 48000 1000)))
+      (true (<= (abs (- got (db 0.005d0))) 0.01d0) "THD ~A dB, want ~A" got (db 0.005d0)))
+    (let ((got (am:thd z 48000 1000)))
+      (true (<= (abs (- got -100)) 0.1d0) "THD ~A dB, want -100" got))))
+
+(define-test fitted-f0-far-from-requested-errors
+  ;; The sine is at 1000 Hz; 1003 Hz is about 4 bins (of 0.73 Hz) away.
+  (let ((x (sine-1000 65536)))
+    (dolist (fn (list #'am:alias-energy #'am:thd+n))
+      (let ((msg (error-message (lambda () (funcall fn x 48000 1003)))))
+        (true msg "no measurement-error")
+        (when msg
+          (true (search "1003" msg) "~S does not name 1003" msg)
+          (true (search "1000.0" msg) "~S does not name the fitted 1000" msg))))))
+
+(define-test onepole-group-delay-non-bin-centred
+  ;; H = (1-b) / (1 - b e^-jw): group delay (b cos w - b^2) / (1 - 2b cos w + b^2).
+  (with-measurement-cache
+    (let ((r (am:measure-response '(onepole :freq 1000) :sample-rate 48000))
+          (b (exp (/ (* -2 pi 1000) 48000d0))))
+      (dolist (hz '(1000 3333.3d0))
+        (let* ((w (/ (* 2 pi hz) 48000d0))
+               (want (/ (- (* b (cos w)) (* b b)) (+ 1 (* -2 b (cos w)) (* b b))))
+               (got (am:group-delay-at r hz)))
+          (true (<= (abs (- got want)) 0.001d0) "group delay at ~A Hz ~A, want ~A" hz got want))))))
+
+(define-test cutoff-of-bandpass-errors
+  (with-measurement-cache
+    (fail (am:characteristic-frequency '(bpf :freq 2000 :q 4) :cutoff) am:measurement-error)))
 
 (define-test snr-dc-onset-stable
   (let* ((ref (am:bin-sine 4096 10))

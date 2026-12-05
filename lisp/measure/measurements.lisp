@@ -23,7 +23,7 @@
 
 (defun signal-vector (x who)
   (handler-case (coerce x 'dvec)
-    (error () (measurement-error "~A: ~S is not a vector of reals." who x))))
+    (error () (measurement-error "~(~A~): ~S is not a vector of reals." who x))))
 
 (defun next-power-of-two (n)
   "The smallest power of two >= N, and at least 2."
@@ -34,7 +34,7 @@
 
 (defun positive-rate (sr who)
   (unless (and (realp sr) (plusp sr))
-    (measurement-error "~A: sample rate ~S is not a positive number." who sr))
+    (measurement-error "~(~A~): sample rate ~S is not a positive number." who sr))
   (float sr 1d0))
 
 (defun power-spectrum (re im)
@@ -91,9 +91,9 @@ part of the build; it is given when the library is opened."
   "(ugen-name . param-plist) -> (values ugen-name plist)."
   (unless (and (consp spec) (symbolp (first spec)) (first spec)
                (listp (rest spec)) (evenp (length (rest spec))))
-    (measurement-error "~A: ~S is not a ugen spec (ugen-name :param value ...)." who spec))
+    (measurement-error "~(~A~): ~S is not a ugen spec (ugen-name :param value ...)." who spec))
   (unless (ac:ugen-metadata (first spec))
-    (measurement-error "~A: no ugen named ~S." who (first spec)))
+    (measurement-error "~(~A~): no ugen named ~S." who (first spec)))
   (values (first spec) (rest spec)))
 
 (defun call-with-ugen-run (spec sample-rate frames input-fn who fn)
@@ -102,7 +102,7 @@ I reading (FUNCALL INPUT-FN I), and calls FN with (values output elapsed-ns)
 of RUN-SYNTHDEF's channel 0."
   (multiple-value-bind (ugen args) (parse-ugen-spec spec who)
     (unless (typep frames '(integer 1))
-      (measurement-error "~A: ~S frames: at least 1 is needed." who frames))
+      (measurement-error "~(~A~): ~S frames: at least 1 is needed." who frames))
     (let* ((sr (positive-rate sample-rate who))
            (lib (open-synthdef-library (ugen-wrapper-path ugen +measure-block-size+)
                                        :sample-rate sr :block-size +measure-block-size+)))
@@ -180,7 +180,7 @@ with MAGNITUDE-AT, PHASE-AT and GROUP-DELAY-AT."
   "HZ as a fractional bin of R; signals unless 0 <= HZ <= Nyquist."
   (let ((nyquist (/ (response-sample-rate r) 2)))
     (unless (and (realp hz) (<= 0 hz nyquist))
-      (measurement-error "~A: ~S Hz is outside 0 to ~F Hz (Nyquist)." who hz nyquist))
+      (measurement-error "~(~A~): ~S Hz is outside 0 to ~F Hz (Nyquist)." who hz nyquist))
     (/ (* (float hz 1d0) (response-fft-size r)) (response-sample-rate r))))
 
 (defun interpolate-bins (fn bin last)
@@ -217,12 +217,16 @@ and Nyquist the phase's symmetry makes the central difference one-sided."
                (- (/ (- (aref phase hi) (aref phase lo)) (* (- hi lo) domega))))))
       (interpolate-bins #'delay (response-bin r hz 'group-delay-at) last))))
 
-;;; Distortion and aliasing: a Blackman-Harris window over the last 2^k
-;;; samples, k the largest that fits; it must cover at least 8 periods of
-;;; f0, so that the +-3-bin regions around harmonics never overlap. A signal
-;;; of 4 to 8 periods is used whole and zero-padded (:PADDED T): the window's
-;;; main lobe is then wider than 3 bins, so results are approximate. Fewer
-;;; than 4 periods signals MEASUREMENT-ERROR.
+;;; Distortion and aliasing. THD sums harmonic energy in a Blackman-Harris
+;;; spectrum: the window covers the last 2^k samples, k the largest that
+;;; fits; it must cover at least 8 periods of f0, so that the +-3-bin regions
+;;; around harmonics never overlap. A signal of 4 to 8 periods is used whole
+;;; and zero-padded (:PADDED T): the window's main lobe is then wider than 3
+;;; bins, so results are approximate. THD+N and alias energy are residuals of
+;;; a least-squares harmonic fit (FIT-HARMONIC-MODEL), which a windowed
+;;; spectrum cannot match between bins: the main lobe's edge (about -64 dB)
+;;; falls outside +-3 bins. The window gives only their starting frequency.
+;;; Fewer than 4 periods signals MEASUREMENT-ERROR throughout.
 
 (defparameter +harmonic-half-width+ 3
   "Bins either side of a harmonic counted as that harmonic.")
@@ -233,12 +237,12 @@ and Nyquist the phase's symmetry makes the central difference one-sided."
          (sr (positive-rate sr who))
          (len (length x)))
     (unless (and (realp f0) (< 0 f0 (/ sr 2)))
-      (measurement-error "~A: f0 = ~S Hz is not between 0 and ~F Hz (Nyquist)." who f0 (/ sr 2)))
+      (measurement-error "~(~A~): f0 = ~S Hz is not between 0 and ~F Hz (Nyquist)." who f0 (/ sr 2)))
     (let* ((period (/ sr f0))
            (minimum (ceiling (* 4 period)))
            (wanted (ceiling (* 8 period))))
       (when (< len minimum)
-        (measurement-error "~A: ~D samples is too short: at least ~D are needed (4 periods of ~F Hz at ~F Hz)."
+        (measurement-error "~(~A~): ~D samples is too short: at least ~D are needed (4 periods of ~F Hz at ~F Hz)."
                            who len minimum f0 sr))
       (let ((largest (ash 1 (1- (integer-length len)))))
         (multiple-value-bind (size start count padded)
@@ -273,19 +277,6 @@ Nyquist, each summed over +-3 bins. Returns (values dB info), info a plist
       (values (power-db (/ distortion (max fundamental 1d-300)))
               (list :fft-size size :padded padded)))))
 
-(defun thd+n (signal sr f0)
-  "Total harmonic distortion plus noise of SIGNAL, in dB relative to the
-fundamental: all energy outside +-3 bins of F0 and of DC. Returns (values dB
-info) as THD."
-  (multiple-value-bind (power size padded sr) (analysis-spectrum signal sr f0 'thd+n)
-    (let* ((c (harmonic-bin 1 f0 size sr))
-           (fundamental (region-energy power c))
-           (rest (loop for k from (1+ +harmonic-half-width+) below (length power)
-                       unless (<= (abs (- k c)) +harmonic-half-width+)
-                         sum (aref power k) of-type double-float)))
-      (values (power-db (/ rest (max fundamental 1d-300)))
-              (list :fft-size size :padded padded)))))
-
 (defun fft-peak-frequency (signal sr f0 who)
   "F0 refined to the parabolic-interpolated (in dB) peak of SIGNAL's
 Blackman-Harris spectrum within +-3 bins of F0's bin."
@@ -309,14 +300,14 @@ used) by Cholesky after scaling every column to unit norm; returns x."
     (dotimes (i m)
       (let ((d (aref gram (+ (* i m) i))))
         (unless (plusp d)
-          (measurement-error "~A: the harmonic basis is degenerate (column ~D is zero)." who i))
+          (measurement-error "~(~A~): the harmonic basis is degenerate (column ~D is zero)." who i))
         (setf (aref scale i) (/ 1d0 (sqrt d)))))
     ;; Cholesky of S G S, lower triangle in L.
     (dotimes (j m)
       (let ((sum (- (* (aref gram (+ (* j m) j)) (aref scale j) (aref scale j))
                     (loop for k below j sum (expt (aref l (+ (* j m) k)) 2) of-type double-float))))
         (unless (> sum 1d-12)
-          (measurement-error "~A: the harmonic fit is ill-conditioned (pivot ~A at column ~D)." who sum j))
+          (measurement-error "~(~A~): the harmonic fit is ill-conditioned (pivot ~A at column ~D)." who sum j))
         (setf (aref l (+ (* j m) j)) (sqrt sum))
         (loop for i from (1+ j) below m
               do (setf (aref l (+ (* i m) j))
@@ -389,62 +380,106 @@ more coefficient, the linearised frequency correction dw."
 
 (defparameter +fit-max-iterations+ 50)
 
+(defparameter +fit-max-deviation-bins+ 3
+  "How far, in bins of the analysis length (sr/N), the fitted f0 may end up
+from the requested one before the fit signals MEASUREMENT-ERROR.")
+
+(defun fit-harmonic-model (x sr f0 harmonics who)
+  "Least-squares fit to X of DC and HARMONICS cos/sin pairs (NIL: every
+harmonic of f0 below Nyquist) with f0 refined, IEEE 1057 four-parameter
+style. F0 starts at the parabolic-interpolated Blackman-Harris FFT peak near
+F0 (this also checks the 4-period minimum); then each iteration fits the
+model together with a linearised frequency term (the derivative of the
+previous fit's harmonic model with respect to omega) and moves omega by its
+coefficient, until the phase drift of the correction over the window is
+under 1e-10 rad. Time is centred on the window; the normal equations are
+solved by Cholesky on unit-norm columns.
+
+Returns (values residual-energy fundamental-energy fitted-f0 harmonics
+iterations), the energies summed over X's samples. Signals
+MEASUREMENT-ERROR if the fit does not converge, puts a harmonic at Nyquist,
+or ends more than 3 bins (of sr/N) from F0."
+  (let* ((n (length x))
+         (start (fft-peak-frequency x sr f0 who))
+         (harmonics (or harmonics
+                        (loop for k from 1 while (< (* k start) (/ sr 2)) finally (return (1- k)))))
+         (omega (/ (* 2 pi start) sr))
+         (iterations 0))
+    (let ((coefs (harmonic-fit x omega harmonics nil who)))
+      (loop
+        (when (>= iterations +fit-max-iterations+)
+          (measurement-error "~(~A~): the frequency fit did not converge in ~D iterations (at ~F Hz)."
+                             who iterations (/ (* omega sr) (* 2 pi))))
+        (incf iterations)
+        (let* ((extended (harmonic-fit x omega harmonics coefs who))
+               (dw (aref extended (1- (length extended)))))
+          (incf omega dw)
+          (when (>= (* harmonics omega) pi)
+            (measurement-error "~(~A~): the fitted frequency ~F Hz puts harmonic ~D at Nyquist."
+                               who (/ (* omega sr) (* 2 pi)) harmonics))
+          (setf coefs (harmonic-fit x omega harmonics nil who))
+          (when (< (abs (* dw n)) 1d-10) (return))))
+      (let ((fitted (/ (* omega sr) (* 2 pi))))
+        (when (> (abs (- fitted f0)) (* +fit-max-deviation-bins+ (/ sr n)))
+          (measurement-error "~(~A~): the signal's fundamental fits at ~,4F Hz, more than ~D bins (~,4F Hz) from the requested ~F Hz."
+                             who fitted +fit-max-deviation-bins+ (* +fit-max-deviation-bins+ (/ sr n)) f0))
+        (let ((row (make-array (length coefs) :element-type 'double-float))
+              (centre (/ (1- n) 2d0))
+              (residual 0d0)
+              (fundamental 0d0))
+          (dotimes (tt n)
+            (fill-harmonic-row row (- tt centre) omega harmonics nil)
+            (let ((e (- (aref x tt) (loop for i below (length coefs)
+                                          sum (* (aref coefs i) (aref row i)) of-type double-float)))
+                  (f (+ (* (aref coefs 1) (aref row 1)) (* (aref coefs 2) (aref row 2)))))
+              (incf residual (* e e))
+              (incf fundamental (* f f))))
+          (values residual fundamental fitted harmonics iterations))))))
+
 (defun alias-energy (signal sr f0)
   "The energy of SIGNAL that is neither DC nor harmonic of F0, in dB relative
 to SIGNAL's total energy.
 
-Method: a least-squares harmonic fit in the style of IEEE 1057's
-four-parameter sine fit, over the whole signal. F0 is first refined to the
-parabolic-interpolated Blackman-Harris FFT peak near it. Then, repeatedly, DC
-and a cos/sin pair for every harmonic k f0 below Nyquist are fitted together
-with a linearised frequency term (the derivative of the previous fit's
-harmonic model with respect to omega); omega moves by that term's coefficient
-until the correction drifts the phase over the window by under 1e-10 rad. The
-final fit at the converged frequency is subtracted; the residual's energy over
-the total is the result. So an oscillator slightly off F0 is not counted as
-aliasing; anything between harmonics is. Normal equations are solved in double
-float by Cholesky on unit-norm columns (the basis is near orthogonal over a
-window of at least 4 periods). Fewer than 4 periods of F0 signals
-MEASUREMENT-ERROR, as does a fit that does not converge.
+Method: FIT-HARMONIC-MODEL with every harmonic k f0 below Nyquist, a
+least-squares harmonic fit in the style of IEEE 1057's four-parameter sine
+fit over the whole signal, with f0 refined (from the parabolic-interpolated
+FFT peak, then by a linearised frequency term until it converges). The fitted
+DC and harmonics are subtracted; the residual's energy over the total is the
+result. So an oscillator slightly off F0 is not counted as aliasing; anything
+between harmonics is. Fewer than 4 periods of F0, a fit that does not
+converge, or a fitted f0 more than 3 bins from F0 signals MEASUREMENT-ERROR.
 
 Returns (values dB info), info a plist :F0 (the fitted frequency in Hz)
 :HARMONICS :ITERATIONS :SAMPLES. (The spec's sweep form arrives with
 rate-varying wrappers.)"
   (let* ((x (signal-vector signal 'alias-energy))
-         (n (length x))
          (sr (positive-rate sr 'alias-energy))
-         (start (fft-peak-frequency x sr f0 'alias-energy))
-         (harmonics (loop for k from 1 while (< (* k start) (/ sr 2)) finally (return (1- k))))
-         (omega (/ (* 2 pi start) sr))
-         (total (loop for v across x sum (* v v) of-type double-float))
-         (iterations 0))
-    (when (zerop total)
+         (total (loop for v across x sum (* v v) of-type double-float)))
+    (when (and (plusp (length x)) (zerop total))
       (measurement-error "alias-energy: the signal is silent."))
-    (let ((coefs (harmonic-fit x omega harmonics nil 'alias-energy)))
-      (loop
-        (when (>= iterations +fit-max-iterations+)
-          (measurement-error "alias-energy: the frequency fit did not converge in ~D iterations (at ~F Hz)."
-                             iterations (/ (* omega sr) (* 2 pi))))
-        (incf iterations)
-        (let* ((extended (harmonic-fit x omega harmonics coefs 'alias-energy))
-               (dw (aref extended (1- (length extended)))))
-          (incf omega dw)
-          (when (>= (* harmonics omega) pi)
-            (measurement-error "alias-energy: the fitted frequency ~F Hz puts harmonic ~D at Nyquist."
-                               (/ (* omega sr) (* 2 pi)) harmonics))
-          (setf coefs (harmonic-fit x omega harmonics nil 'alias-energy))
-          (when (< (abs (* dw n)) 1d-10) (return))))
-      (let ((row (make-array (length coefs) :element-type 'double-float))
-            (centre (/ (1- n) 2d0))
-            (residual 0d0))
-        (dotimes (tt n)
-          (fill-harmonic-row row (- tt centre) omega harmonics nil)
-          (let ((e (- (aref x tt) (loop for i below (length coefs)
-                                        sum (* (aref coefs i) (aref row i)) of-type double-float))))
-            (incf residual (* e e))))
-        (values (power-db (/ residual total))
-                (list :f0 (/ (* omega sr) (* 2 pi)) :harmonics harmonics
-                      :iterations iterations :samples n))))))
+    (multiple-value-bind (residual fundamental fitted harmonics iterations)
+        (fit-harmonic-model x sr f0 nil 'alias-energy)
+      (declare (ignore fundamental))
+      (values (power-db (/ residual total))
+              (list :f0 fitted :harmonics harmonics :iterations iterations :samples (length x))))))
+
+(defun thd+n (signal sr f0)
+  "Total harmonic distortion plus noise of SIGNAL, in dB relative to the
+fundamental: what is left after a least-squares fit of DC and the fundamental
+(FIT-HARMONIC-MODEL with one harmonic, f0 refined) is subtracted, over the
+fitted fundamental's energy. Exact for any f0, on a bin or not. Fewer than 4
+periods of F0, a fit that does not converge, or a fitted f0 more than 3 bins
+from F0 signals MEASUREMENT-ERROR. Returns (values dB info), info a plist :F0
+(fitted, Hz) :ITERATIONS :SAMPLES."
+  (let ((x (signal-vector signal 'thd+n))
+        (sr (positive-rate sr 'thd+n)))
+    (multiple-value-bind (residual fundamental fitted harmonics iterations)
+        (fit-harmonic-model x sr f0 1 'thd+n)
+      (declare (ignore harmonics))
+      (when (zerop fundamental)
+        (measurement-error "thd+n: the signal has no component at ~F Hz." f0))
+      (values (power-db (/ residual fundamental))
+              (list :f0 fitted :iterations iterations :samples (length x))))))
 
 ;;; Time domain
 
@@ -554,17 +589,29 @@ K-1, K, K+1."
 
 (defparameter +half-power-db+ (* 10 (log 2d0 10d0)) "3.0103 dB.")
 
+(defparameter +passband-max-below-peak-db+ 40
+  "The most the passband end (DC or Nyquist) may lie below the response's peak
+for :CUTOFF: a resonant filter peaks at most about 32 dB (Q 40) above its
+passband, while a bandpass falls without limit towards both ends.")
+
 (defun cutoff-frequency (r)
   "Where R's magnitude falls 3.01 dB below its passband: DC if the response
-is lowpass (DC at least Nyquist), else Nyquist; by bisection on MAGNITUDE-AT."
+is lowpass (DC at least Nyquist), else Nyquist; by bisection on MAGNITUDE-AT.
+Signals MEASUREMENT-ERROR if neither end is a passband (both more than 40 dB
+below the peak, as for a bandpass)."
   (let* ((mag (response-magnitude-db r))
          (last (1- (length mag)))
          (bin-hz (/ (response-sample-rate r) (response-fft-size r)))
          (lowpass (>= (aref mag 0) (aref mag last)))
-         (target (- (aref mag (if lowpass 0 last)) +half-power-db+))
+         (reference (aref mag (if lowpass 0 last)))
+         (peak (reduce #'max mag))
+         (target (- reference +half-power-db+))
          (crossing (if lowpass
                        (loop for k from 1 to last when (< (aref mag k) target) return k)
                        (loop for k downfrom (1- last) to 0 when (< (aref mag k) target) return k))))
+    (when (< reference (- peak +passband-max-below-peak-db+))
+      (measurement-error "characteristic-frequency: :cutoff needs a passband at DC or Nyquist, but both (~,2F and ~,2F dB) are more than ~D dB below the peak (~,2F dB); use :center for a bandpass."
+                         (aref mag 0) (aref mag last) +passband-max-below-peak-db+ peak))
     (unless crossing
       (measurement-error "characteristic-frequency: the response never falls 3.01 dB below its ~:[Nyquist~;DC~] level."
                          lowpass))
