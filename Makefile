@@ -17,7 +17,7 @@ COLLECTION := -collection:engine=engine
 
 FIXTURE_DIRS := $(patsubst engine/testdata/%/,%,$(wildcard engine/testdata/*/))
 FIXTURE_LIBS := $(foreach d,$(FIXTURE_DIRS),build/fixtures/$(d).$(EXT))
-TEST_PKGS    := $(wildcard engine/core engine/driver engine/tests)
+TEST_PKGS    := $(wildcard engine/core engine/dsp engine/driver engine/tests)
 
 .PHONY: all engine client fixtures rt-probe bench-build test-odin test-lisp test-realtime test clean
 
