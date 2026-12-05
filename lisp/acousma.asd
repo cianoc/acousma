@@ -57,22 +57,29 @@ and play a tone; run them with `make test-realtime`, not `make test`."
 (defsystem "acousma/measure"
   :description "Measurement tools for Acousma: the offline synthdef harness
 (harness/harness.odin) and, built on it, test signals and measurements."
-  :depends-on ("acousma" "cffi")
+  :depends-on ("acousma" "cffi" "parachute")
   :pathname "measure/"
   :serial t
   :components ((:file "package")
                (:file "harness")
                (:file "signals")
                (:file "export")
-               (:file "measurements"))
+               (:file "measurements")
+               (:file "contracts"))
   :in-order-to ((test-op (test-op "acousma/measure-tests"))))
 
 (defsystem "acousma/measure-tests"
-  :description "Parachute tests for acousma/measure."
+  :description "Parachute tests for acousma/measure, and the contract tests
+generated from ugen metadata (run with one scratch synthdef cache)."
   :depends-on ("acousma/measure" "acousma/tests" "parachute")
   :pathname "tests/"
-  :components ((:file "measure-tests"))
+  :serial t
+  :components ((:file "measure-tests")
+               (:file "contract-tests"))
   :perform (test-op (o c)
-             (let ((report (uiop:symbol-call :parachute :test :acousma/measure-tests)))
-               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
-                 (error "acousma/measure-tests failed")))))
+             (let ((measure (uiop:symbol-call :parachute :test :acousma/measure-tests))
+                   (contract (uiop:symbol-call :acousma/contract-tests :run)))
+               (unless (eq (uiop:symbol-call :parachute :status measure) :passed)
+                 (error "acousma/measure-tests failed"))
+               (unless (eq (uiop:symbol-call :parachute :status contract) :passed)
+                 (error "acousma/contract-tests failed")))))

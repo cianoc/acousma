@@ -282,7 +282,11 @@ any other signals HARNESS-ERROR before any foreign call."
           (when (cffi:null-pointer-p inst)
             (harness-error "run-synthdef: ah_new: ~A" (last-error)))
           (unwind-protect
-               (progn
+               ;; As in the engine, the synthdef's code runs with floating-point
+               ;; traps masked: NaN or infinity in its inputs propagates as values
+               ;; instead of trapping (SBCL enables :invalid, :overflow and
+               ;; :divide-by-zero traps, and they apply to foreign code too).
+               (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
                  (check-status (ah-call "ah_start" :pointer inst :int32 offset :double (coerce frac 'double-float)
                                         :int32 nargs :pointer idx :pointer vals :int32)
                                "run-synthdef: ah_start")

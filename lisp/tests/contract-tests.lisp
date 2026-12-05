@@ -1,0 +1,136 @@
+(defpackage #:acousma/contract-tests
+  (:use #:cl #:parachute #:acousma/measure)
+  (:local-nicknames (#:ac #:acousma) (#:at #:acousma/tests))
+  (:export #:run))
+
+(in-package #:acousma/contract-tests)
+
+;;;; Contract tests generated from ugen metadata (lisp/measure/contracts.lisp),
+;;;; the spec's DEFTEST-UGEN example, and checks that a broken ugen fails
+;;;; its contract. RUN runs them with a scratch synthdef cache, shared by
+;;;; every test so that each wrapper is built once.
+
+(defun run (&key (report 'plain))
+  "Runs this package's tests with a scratch synthdef cache; returns the report."
+  (at::with-scratch-synthdef-cache (cache)
+    (test :acousma/contract-tests :report report)))
+
+;;; Every registered ugen: contract/saw, contract/lpf, ...
+
+(define-contract-tests)
+
+(defparameter *built-in-ugens* '(saw sin-osc pulse lpf hpf bpf onepole))
+
+(define-test contract-tests-generated
+  (dolist (ugen *built-in-ugens*)
+    (true (find-test (intern (format nil "CONTRACT/~A" (symbol-name ugen))))
+          "no contract test for ~A" ugen)))
+
+;;; The spec's example (docs/spec.md, Testing and measuring ugens).
+
+(deftest-ugen lpf-basics
+  (let ((r (measure-response (lpf :freq 1000 :q 0.707) :sample-rate 48000)))
+    (assert-db (magnitude-at r 1000) -3.01 :tolerance 0.1)
+    (assert-db (magnitude-at r 10000) -40 :at-most t)))
+
+(deftest-ugen deftest-ugen-bindings
+  (is = 48000 *sample-rate*)
+  (is = 64 *block-size*)
+  ;; A ugen form evaluates to a spec; its arguments are evaluated, and a
+  ;; single float means the double of the same decimal.
+  (is equal '(lpf :freq 1000 :q 0.707) (lpf :freq (* 2 500) :q 0.707))
+  (multiple-value-bind (name params) (ugen-spec (lpf :freq 1000 :q 0.707))
+    (is eq 'lpf name)
+    (is equal '(:freq 1000d0 :q 0.707d0) params))
+  (fail (ugen-spec '(no-such-ugen :freq 1)) measurement-error)
+  (fail (ugen-spec '(lpf :freq)) measurement-error)
+  (fail (ugen-spec '(lpf :freq "x")) measurement-error))
+
+;;; Broken ugens: their generated contract tests must fail, at the check
+;;; that catches them and nowhere else.
+
+(defun define-bad-ugens ()
+  ;; y = 1e7 * x: white noise makes it exceed :max-output (1e6).
+  (ac::define-ugen bad-gain ((in))
+    :sample (lambda (x) (list (format nil "$out := ~A * ~A" (ac::odin-f64 1d7) x)))
+    :reference (lambda (sr)
+                 (declare (ignore sr))
+                 (lambda (inputs) (* 1d7 (first inputs))))
+    :description "Test only: a gain of 1e7.")
+  ;; A saw whose phase advances by freq/48000, whatever the sample rate.
+  (ac::define-ugen drifting-osc ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
+    :state (phase)
+    :sample (lambda (freq)
+              (list "$out := (2 * $phase) - 1"
+                    (format nil "$phase += ~A / ~A" freq (ac::odin-f64 48000d0))
+                    "$phase -= m_floor($phase)"))
+    :reference (lambda (sr)
+                 (declare (ignore sr))
+                 (let ((phase 0d0))
+                   (lambda (inputs)
+                     (let ((y (- (* 2 phase) 1)))
+                       (incf phase (/ (first inputs) 48000d0))
+                       (decf phase (ffloor phase))
+                       y))))
+    :characteristic (:fundamental freq)
+    :libm ("floor")
+    :description "Test only: a saw that ignores the sample rate."))
+
+(defun remove-bad-ugens ()
+  (remhash "BAD-GAIN" ac::*ugens*)
+  (remhash "DRIFTING-OSC" ac::*ugens*))
+
+(defun leaf-results (result)
+  "The results under RESULT that are not themselves parents."
+  (remove-duplicates
+   (if (typep result 'parent-result)
+       (loop for child across (results result) append (leaf-results child))
+       (list result))
+   :test #'eq))
+
+(defun run-quietly (test)
+  "Runs TEST outside the current test (its results must not count here) and
+returns (values failed-descriptions passed-descriptions)."
+  (let* ((report (let ((org.shirakumo.parachute::*parent* nil)
+                       (org.shirakumo.parachute::*context* nil))
+                   (test test :report 'quiet)))
+         (leaves (leaf-results report)))
+    (values (loop for r in leaves when (eq (status r) :failed) collect (or (description r) ""))
+            (loop for r in leaves when (eq (status r) :passed) collect (or (description r) "")))))
+
+(define-test contract-catches-a-bad-ugen
+  (let ((package (make-package (format nil "ACOUSMA/CONTRACT-TESTS/BAD-~D" (get-universal-time))
+                               :use '())))
+    (unwind-protect
+         (progn
+           (define-bad-ugens)
+           (let ((*package* package))
+             (eval '(acousma/measure:define-contract-tests
+                     :ugens (acousma/contract-tests::bad-gain acousma/contract-tests::drifting-osc))))
+           (let ((bad-gain (find-symbol "CONTRACT/BAD-GAIN" package))
+                 (drifting-osc (find-symbol "CONTRACT/DRIFTING-OSC" package)))
+             (true bad-gain "no contract/bad-gain test")
+             (true drifting-osc "no contract/drifting-osc test")
+             (when bad-gain
+               (let ((failed (run-quietly (find-test bad-gain package))))
+                 (true failed "bad-gain passed its contract")
+                 (dolist (d failed)
+                   (true (search "contract 2 (bounded)" d) "bad-gain failed elsewhere: ~A" d))
+                 (when failed
+                   (let ((d (first failed)))
+                     (true (search "BAD-GAIN" (string-upcase d)) "~A does not name the ugen" d)
+                     (true (search "white-noise" d) "~A does not name the input" d)
+                     (true (search "params" d) "~A does not give the parameters" d)
+                     (true (search "seed 1" d) "~A does not give the seed" d)))))
+             (when drifting-osc
+               (let ((failed (run-quietly (find-test drifting-osc package))))
+                 (true failed "drifting-osc passed its contract")
+                 (dolist (d failed)
+                   (true (search "contract 4 (sample rate)" d) "drifting-osc failed elsewhere: ~A" d))
+                 ;; It is right at 48 kHz only.
+                 (is = 2 (length failed) "failures: ~S" failed)
+                 (true (some (lambda (d) (search "44100" d)) failed) "44.1 kHz not reported: ~S" failed)
+                 (true (some (lambda (d) (search "96000" d)) failed) "96 kHz not reported: ~S" failed)))))
+      (remove-bad-ugens)
+      (remove-all-tests-in-package package)
+      (delete-package package))))

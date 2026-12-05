@@ -71,7 +71,8 @@ extension a + jb, by two forward transforms."
 (defvar *wrapper-paths* (make-hash-table :test 'equal)
   "(ugen name, block size, cache directory) -> (ugen object . library path).")
 
-(defparameter +measure-block-size+ 64)
+(defvar *block-size* 64
+  "The block size test wrappers of ugens are built and run at by measurements.")
 
 (defun ugen-wrapper-path (ugen block-size)
   "The library of UGEN's test wrapper for BLOCK-SIZE, built once per ugen
@@ -87,14 +88,37 @@ part of the build; it is given when the library is opened."
           (setf (gethash key *wrapper-paths*) (cons object path))
           path))))
 
-(defun parse-ugen-spec (spec who)
-  "(ugen-name . param-plist) -> (values ugen-name plist)."
+(defun spec-double (x)
+  "X as a double. A single float becomes the double of its shortest decimal
+form, so 0.707 (read as a single float) means 0.707d0, not 0.70700001...."
+  (if (typep x 'single-float)
+      (let ((*read-default-float-format* 'double-float)
+            (*read-eval* nil))
+        (coerce (read-from-string (with-standard-io-syntax (prin1-to-string x))) 'double-float))
+      (coerce x 'double-float)))
+
+(defun ugen-spec (spec &optional (who 'ugen-spec))
+  "Parses the ugen spec SPEC, (ugen-name :param value ...), e.g. (lpf :freq
+1000 :q 0.707): returns (values ugen-name plist), the values as doubles (a
+single float as the double of the same decimal). The ugen is matched by
+name. Signals MEASUREMENT-ERROR if SPEC is malformed or names no ugen. Inside
+DEFTEST-UGEN, (lpf :freq 1000 :q 0.707) written as a form evaluates to such
+a spec."
   (unless (and (consp spec) (symbolp (first spec)) (first spec)
                (listp (rest spec)) (evenp (length (rest spec))))
     (measurement-error "~(~A~): ~S is not a ugen spec (ugen-name :param value ...)." who spec))
   (unless (ac:ugen-metadata (first spec))
     (measurement-error "~(~A~): no ugen named ~S." who (first spec)))
-  (values (first spec) (rest spec)))
+  (values (first spec)
+          (loop for (key value) on (rest spec) by #'cddr
+                do (unless (and (symbolp key) key (realp value))
+                     (measurement-error "~(~A~): ~S: ~S ~S is not a parameter name and a number."
+                                        who spec key value))
+                append (list key (spec-double value)))))
+
+(defun parse-ugen-spec (spec who)
+  "(ugen-name . param-plist) -> (values ugen-name plist), by UGEN-SPEC."
+  (ugen-spec spec who))
 
 (defun call-with-ugen-run (spec sample-rate frames input-fn who fn)
   "Runs SPEC's test wrapper at SAMPLE-RATE for FRAMES frames, input channel
@@ -104,8 +128,8 @@ of RUN-SYNTHDEF's channel 0."
     (unless (typep frames '(integer 1))
       (measurement-error "~(~A~): ~S frames: at least 1 is needed." who frames))
     (let* ((sr (positive-rate sample-rate who))
-           (lib (open-synthdef-library (ugen-wrapper-path ugen +measure-block-size+)
-                                       :sample-rate sr :block-size +measure-block-size+)))
+           (lib (open-synthdef-library (ugen-wrapper-path ugen *block-size*)
+                                       :sample-rate sr :block-size *block-size*)))
       (unwind-protect
            (let ((num-in (synthdef-info-num-in (aref (library-defs lib) 0))))
              (multiple-value-bind (outs elapsed)

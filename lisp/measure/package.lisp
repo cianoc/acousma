@@ -34,7 +34,7 @@
    ;; Export (export.lisp)
    #:write-npy #:write-wav
    ;; Measurements (measurements.lisp)
-   #:*sample-rate*
+   #:*sample-rate* #:*block-size* #:ugen-spec
    #:measurement-error #:measurement-error-message
    #:ugen-output #:impulse-response
    #:measure-response #:response #:response-impulse-response #:response-sample-rate
@@ -43,4 +43,6 @@
    #:thd #:thd+n #:snr #:dc-offset #:alias-energy
    #:measured-latency #:onset-sample #:stable-p
    #:cost-ns-per-sample #:characteristic-frequency
-   #:assert-db))
+   #:assert-db
+   ;; Ugen tests and contracts (contracts.lisp)
+   #:deftest-ugen #:define-contract-tests))

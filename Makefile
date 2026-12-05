@@ -60,7 +60,8 @@ test-odin: engine client harness fixtures
 	done
 
 # Loads lisp/acousma.asd and runs (asdf:test-system :acousma) and
-# (asdf:test-system :acousma/measure); any failure or error exits nonzero. The
+# (asdf:test-system :acousma/measure), which includes the ugen contract tests
+# (lisp/tests/contract-tests.lisp); any failure or error exits nonzero. The
 # tests launch build/acousma-engine and load the client and harness libraries.
 SBCL ?= sbcl
 test-lisp: engine client harness fixtures
