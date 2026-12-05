@@ -9,7 +9,12 @@ it through shared-memory rings.
 - Odin `dev-2026-12` (see `tools/odin-version`).
 - A C compiler (`cc`) and `ar`: `make` compiles `engine/driver/ma_info.c`, the
   small helper through which the engine reads miniaudio's structs.
-- SBCL.
+- SBCL, exactly the version in `tools/sbcl-version` (`2.6.11`). It is pinned
+  like Odin because the bit-exact references depend on how SBCL compiles
+  floating point (Ubuntu's SBCL 2.2.9 fuses `(- x (* k v))` into one FMSUB on
+  arm64). Any other version, older or newer, is refused by every Lisp target
+  with a message naming both versions; `SBCL=/path/to/sbcl` selects another
+  binary.
 - Quicklisp, with these libraries available: `cffi` and `bordeaux-threads`
   (needed by `acousma`), and `parachute` (needed by the tests and, at run
   time, by `acousma/measure`, whose `deftest-ugen` and contract tests are
@@ -25,8 +30,9 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
 
 - clang and make; `libzstd-dev` (to build SBCL 2.6 from source); PulseAudio
   (`pulseaudio`, `pulseaudio-utils`) for the headless real-time check.
-- SBCL 2.6.x, built from source: Ubuntu's SBCL 2.2.9 lacks functions the client
-  uses.
+- SBCL 2.6.11 (`tools/sbcl-version`), built from source on arm64: Ubuntu's
+  SBCL 2.2.9 lacks functions the client uses and is refused by the version
+  guard.
 - Odin `dev-2026-12` for linux-arm64 or linux-amd64.
 
 ## Build and test
@@ -43,6 +49,16 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
 On Linux, `tools/linux-check.sh` runs `make && make test`, starts PulseAudio
 with a null sink (`acousma_null`) and runs `make test-realtime` against it, so
 it needs no sound card; it prints `LINUX CHECK PASSED` or the failing step.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request, in one job
+(`linux-amd64`, `ubuntu-latest`): `tools/ci-setup.sh` installs the Odin and
+SBCL releases named in `tools/odin-version` and `tools/sbcl-version`, plus
+Quicklisp and its libraries (cached by version); then `make` and `make test`.
+CI does not run the real-time checks (no audio device); run
+`tools/linux-check.sh` for those. Timing-dependent assertions are reported
+but not asserted when the `CI` environment variable is set.
 
 ## Quickstart
 
