@@ -131,7 +131,8 @@ test-loopback: engine client fixtures loopback-probe
 	  --eval '(handler-case (asdf:test-system :acousma/loopback-tests) (error (e) (format *error-output* "~&test-loopback: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
-# Best-of-5 clean build times of an empty library and test-tone.
+# Best-of-5 clean build times of an empty library and test-tone, and best-of-3
+# for 20 synthdefs at 1 job and at the :auto job count (tools/bench-build.sh).
 bench-build: engine client
 	tools/bench-build.sh build/bench-synthdefs
 

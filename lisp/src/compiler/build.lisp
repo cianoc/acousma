@@ -16,6 +16,15 @@ NIL means (uiop:xdg-cache-home \"acousma\" \"synthdefs\").")
 (defvar *extra-odin-flags* '()
   "Flags appended to the odin build command line; not part of the hash (for tests).")
 
+(defvar *build-flags-hook* nil
+  "Test only: NIL, or a function of the synthdef's name (a symbol) returning
+extra odin flags for that build; not part of the hash.")
+
+(defvar *build-qos* :utility
+  "macOS only: the QoS clamp builds run under, :UTILITY or :BACKGROUND
+(taskpolicy -c). :BACKGROUND also throttles disk and network I/O, and is
+slower; this exists for the benchmark.")
+
 (define-condition synth-build-error (error)
   ((name :initarg :name :reader synth-build-error-name)
    (command :initarg :command :reader synth-build-error-command)
@@ -192,10 +201,20 @@ part of it, so identical bodies under different names have one hash."
       (server-block-size *server*)
       64))
 
-(defun nice-command ()
-  "argv prefix running a command at lower priority, if nice is available."
+(defun priority-command ()
+  "argv prefix running a build at low priority: on macOS taskpolicy at the
+clamp *BUILD-QOS* (a QoS cap, so builds yield to the audio engine and the
+user's session without being starved); on Linux nice -n 10. NIL if the tool
+is missing."
+  #+darwin
+  (let ((tool "/usr/sbin/taskpolicy"))
+    (check-type *build-qos* (member :utility :background))
+    (and (probe-file tool)
+         (list tool "-c" (string-downcase (symbol-name *build-qos*)))))
+  #+linux
   (let ((nice (find-if #'probe-file '("/usr/bin/nice" "/bin/nice"))))
-    (and nice (list nice "-n" "10"))))
+    (and nice (list nice "-n" "10")))
+  #-(or darwin linux) nil)
 
 (defvar *scratch-counter* (list 0)
   "Its CAR numbers scratch files, so two threads of one process never share one.")
@@ -220,8 +239,36 @@ the pid keeps it apart from other processes sharing the cache."
   "How many times BUILD-SYNTHDEF has run `odin build` in this process."
   (car *odin-builds*))
 
-(defun build-synthdef (name &key (block-size (default-block-size)))
-  "Builds synthdef NAME for BLOCK-SIZE and returns the library's path:
+;;; Concurrency statistics: how many `odin build` runs are in flight.
+
+(defvar *build-running-lock* (bt2:make-lock :name "acousma build statistics"))
+(defvar *build-running* 0)
+(defvar *build-max-running* 0)
+
+(defun note-build-started ()
+  (bt2:with-lock-held (*build-running-lock*)
+    (setf *build-max-running* (max *build-max-running* (incf *build-running*)))))
+
+(defun note-build-finished ()
+  (bt2:with-lock-held (*build-running-lock*)
+    (decf *build-running*)))
+
+(defun build-statistics ()
+  "A plist: :BUILDS, the `odin build` runs in this process (as
+ODIN-BUILD-COUNT), and :MAX-CONCURRENT, the most running at once since the
+last RESET-BUILD-STATISTICS."
+  (list :builds (odin-build-count)
+        :max-concurrent (bt2:with-lock-held (*build-running-lock*) *build-max-running*)))
+
+(defun reset-build-statistics ()
+  "Forgets :MAX-CONCURRENT (to the number running now)."
+  (bt2:with-lock-held (*build-running-lock*)
+    (setf *build-max-running* *build-running*))
+  nil)
+
+(defun build-synthdef-1 (name block-size)
+  "The build behind BUILD-SYNTHDEF and BUILD-SYNTHDEFS. Builds synthdef NAME
+for BLOCK-SIZE and returns the library's path:
 <cache>/<hash>/synth.<ext>, and the hash as a second value. When that
 library exists it is returned without building, so identical bodies under
 different names share one build. Otherwise writes <cache>/<hash>/synth.odin
@@ -229,7 +276,6 @@ and runs `odin build` (at low priority, one thread); a failure signals
 SYNTH-BUILD-ERROR with Odin's output. The library appears under its final
 name only once complete. Its descriptor's name is the hash, so the library
 holds no user-chosen name."
-  (check-type block-size (integer 1))
   (let* ((synthdef (find-synthdef name))
          (flags-text (odin-flags-text))
          (hash (sha-256-hex (synthdef-hash-input synthdef block-size flags-text)))
@@ -238,7 +284,7 @@ holds no user-chosen name."
          (ext (shared-library-extension))
          (library (merge-pathnames (format nil "synth.~A" ext) dir)))
     (when (probe-file library)          ; a cache hit (only complete libraries get this name)
-      (return-from build-synthdef (values library hash)))
+      (return-from build-synthdef-1 (values library hash)))
     (ensure-directories-exist dir)
     (let ((source (merge-pathnames "synth.odin" dir))
           (scratch (merge-pathnames (format nil "build-~A.~A" (scratch-suffix) ext) dir)))
@@ -252,7 +298,7 @@ holds no user-chosen name."
                             :hash hash
                             :block-size block-size))))
       (let* ((flags (parse-odin-flags flags-text))
-             (command (append (nice-command)
+             (command (append (priority-command)
                               (list (uiop:native-namestring (odin-path))
                                     "build" (uiop:native-namestring dir))
                               (unless (member "-build-mode:dll" flags :test #'string=)
@@ -263,12 +309,18 @@ holds no user-chosen name."
                                              (merge-pathnames "engine/" (repository-root))))
                                     (format nil "-out:~A" (uiop:native-namestring scratch)))
                               flags
-                              *extra-odin-flags*)))
+                              *extra-odin-flags*
+                              (and *build-flags-hook*
+                                   (funcall *build-flags-hook* (%synthdef-name synthdef))))))
         (sb-ext:atomic-incf (car *odin-builds*))
         (multiple-value-bind (output error-output code)
             (handler-case
-                (uiop:run-program command :output :string :error-output :string
-                                          :ignore-error-status t)
+                (progn
+                  (note-build-started)
+                  (unwind-protect
+                       (uiop:run-program command :output :string :error-output :string
+                                                 :ignore-error-status t)
+                    (note-build-finished)))
               (error (e)
                 (error 'synth-build-error :name (%synthdef-name synthdef) :command command
                                           :output (princ-to-string e)

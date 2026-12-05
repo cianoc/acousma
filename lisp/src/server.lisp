@@ -86,6 +86,8 @@ notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
   (stderr-tail '())
   (unmatched-replies 0)                 ; replies with no pending future (tests check 0)
   (ring-full-retries 0)                 ; ac_send calls that found the command ring full
+  (profile :live)                       ; see profile.lisp
+  (profile-overrides '())
   sample-rate
   block-size
   num-outputs
@@ -312,15 +314,19 @@ ENGINE-GONE instead of waiting forever."
 (defun plusp-length (string)
   (plusp (length string)))
 
-(defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device)
+(defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device
+                  (profile :live) (overrides '()))
   "Starts an engine process, connects to it and says HELLO. Returns the
 server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. DEVICE (a string,
 :MINIAUDIO only) picks the playback device by a case-insensitive match on its
 name: a name equal to DEVICE, else the one name containing it; NIL is the
 default device. Signals ENGINE-START-FAILED if the engine does not start
 (the engine's message lists the device names when DEVICE matches none, or
-several)."
+several). PROFILE is a key of *SERVER-PROFILES* and OVERRIDES a plist of
+that profile's settings (see PROFILE-SETTING); an unknown one is an error
+naming the valid ones."
   (check-type driver (member :miniaudio :null))
+  (check-profile-overrides profile overrides)
   (check-type device (or null (and string (satisfies plusp-length))))
   (when (and device (not (eq driver :miniaudio)))
     (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
@@ -338,7 +344,8 @@ several)."
                             "--driver" (string-downcase (symbol-name driver))
                             (when device (list "--device" device)))
                      :input :stream :output :stream :error-output :stream))
-           (server (%make-server :process process :shm-name name :log *error-output*))
+           (server (%make-server :process process :shm-name name :log *error-output*
+                                  :profile profile :profile-overrides (copy-list overrides)))
            (ok nil))
       (start-stderr-drain server (uiop:process-info-error-output process))
       (unwind-protect

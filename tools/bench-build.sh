@@ -1,6 +1,8 @@
 #!/bin/sh
 # Best-of-5 wall time (ms) of a clean synthdef build, for an empty library and
-# for test-tone, using the exact command build-synthdef runs.
+# for test-tone, using the exact command build-synthdef runs; then best-of-3
+# for 20 distinct synthdefs at 1 job and at the :auto job count (on macOS, at
+# both the utility and background QoS clamps). Fails if SBCL does.
 # Usage: tools/bench-build.sh [cache-dir]   (default build/bench-synthdefs)
 set -e
 cd "$(dirname "$0")/.."
@@ -9,6 +11,8 @@ case "$CACHE" in /*) ;; *) CACHE="$PWD/$CACHE" ;; esac
 rm -rf "$CACHE"
 mkdir -p "$CACHE"
 SBCL="${SBCL:-sbcl}"
+OUT="$CACHE.log"
+status=0
 "$SBCL" --noinform --non-interactive \
   --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
   --eval '(asdf:load-system :acousma)' \
@@ -33,6 +37,38 @@ SBCL="${SBCL:-sbcl}"
                    (setf best (if best (min best ms) ms)))))
              (format t "~A: ~D ms~%" label best))))
     (best (quote bench-empty) "empty")
-    (best (quote test-tone) "test-tone")))' \
-  --eval '(uiop:quit 0)' 2>&1 | grep -E '^(empty|test-tone):|rror|debugger' || true
-rm -rf "$CACHE"
+    (best (quote test-tone) "test-tone"))
+  ;; 20 distinct synthdefs: test-tone scaled by 20 different constants.
+  (let ((names (loop for i from 1 to 20
+                     for name = (intern (format nil "BENCH-TONE-~D" i) :cl-user)
+                     do (eval `(ac:defsynth ,name ((freq 220d0) (cutoff 1000d0) (q 0.707d0) (amp 0.25d0))
+                                 (out 0 (list (* ,(* 0.05d0 i) amp (lpf (saw freq) cutoff q))
+                                              (* ,(* 0.05d0 i) amp (lpf (saw freq) cutoff q))))))
+                     collect name))
+        (auto (ac:resolve-compile-jobs (ac:profile-setting :compile-jobs))))
+    (flet ((run (jobs label)
+             (let ((best nil))
+               (dotimes (i 3)
+                 (uiop:delete-directory-tree ac:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
+                 (ensure-directories-exist ac:*synthdef-cache-directory*)
+                 (let ((start (get-internal-real-time)))
+                   (ac:build-synthdefs names :jobs jobs)
+                   (let ((ms (round (* 1000 (- (get-internal-real-time) start))
+                                    internal-time-units-per-second)))
+                     (setf best (if best (min best ms) ms)))))
+               (format t "~A: ~D ms~%" label best))))
+      (run 1 "20 synthdefs, 1 job")
+      (let ((ac::*build-qos* :utility))
+        (run auto (format nil "20 synthdefs, ~D jobs (utility)" auto)))
+      #+darwin
+      (let ((ac::*build-qos* :background))
+        (run auto (format nil "20 synthdefs, ~D jobs (background)" auto))))))' \
+  --eval '(uiop:quit 0)' > "$OUT" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+  cat "$OUT" >&2
+  rm -rf "$CACHE" "$OUT"
+  echo "bench-build: SBCL failed (exit code $status)" >&2
+  exit 1
+fi
+grep -E '^(empty|test-tone|20 synthdefs.*):' "$OUT"
+rm -rf "$CACHE" "$OUT"

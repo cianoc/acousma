@@ -415,3 +415,92 @@ string) of UGEN's metadata."
     (let ((h (ac:synthdef-hash 'nan-literal-synth 64)))
       (is = 64 (length h))
       (isnt string= h (ac:synthdef-hash 'inf-literal-synth 64)))))
+
+;;; Parallel builds and server profiles (compiler/jobs.lisp, profile.lisp).
+
+(define-test compile-jobs-auto
+  (loop for (cores jobs) in '((1 1) (2 1) (4 1) (6 3) (10 7) (16 8))
+        do (is = jobs (ac:resolve-compile-jobs :auto :cores cores :audio-threads 1)
+               "~D cores" cores))
+  (is = 3 (ac:resolve-compile-jobs 3 :cores 2))
+  (fail (ac:resolve-compile-jobs 0))
+  (fail (ac:resolve-compile-jobs :many)))
+
+(define-test profile-settings
+  (let ((ac:*server* nil))
+    (is eq :auto (ac:profile-setting :compile-jobs))
+    (let ((ac:*profile-overrides* '(:compile-jobs 2)))
+      (is = 2 (ac:profile-setting :compile-jobs)))
+    (let ((c (handler-case (progn (ac:profile-setting :nope) nil)
+               (error (e) e))))
+      (true c)
+      (when c (true (search ":COMPILE-JOBS" (princ-to-string c)))))
+    ;; boot rejects an unknown profile or setting before starting anything.
+    (let ((c (handler-case (progn (ac:boot :profile :nope) nil) (error (e) e))))
+      (true c)
+      (when c (true (search ":INSTALLATION" (princ-to-string c)))))
+    (let ((c (handler-case (progn (ac:boot :overrides '(:nope 1)) nil) (error (e) e))))
+      (true c)
+      (when c (true (search ":COMPILE-JOBS" (princ-to-string c)))))))
+
+(defun define-distinct-tones (n)
+  "Defines synthdefs PAR-0 ... PAR-<n-1>, each its own constant, and returns their names."
+  (loop for i below n
+        for name = (intern (format nil "PAR-~D" i) '#:acousma/tests)
+        do (eval `(ac:defsynth ,name () (out 0 ,(* 0.01d0 (1+ i)))))
+        collect name))
+
+(defun ci-p () (and (uiop:getenv "CI") t))
+
+(define-test parallel-builds
+  (let ((names (define-distinct-tones 6)))
+    (with-scratch-synthdef-cache (cache)
+      (ac:reset-build-statistics)
+      (let* ((before (getf (ac:build-statistics) :builds))
+             (results (ac:build-synthdefs names :block-size 64 :jobs 3))
+             (stats (ac:build-statistics)))
+        (is = 6 (length results))
+        (true (every (lambda (r) (probe-file (first r))) results))
+        (is = 6 (length (remove-duplicates (mapcar #'second results) :test #'string=)))
+        (is = 6 (- (getf stats :builds) before))
+        (true (<= (getf stats :max-concurrent) 3))
+        (if (ci-p)
+            (format t "~&parallel-builds: max concurrent ~D (not asserted on CI)~%"
+                    (getf stats :max-concurrent))
+            (true (>= (getf stats :max-concurrent) 2)
+                  "max concurrent ~D" (getf stats :max-concurrent)))))))
+
+(define-test parallel-builds-sequential
+  (let ((names (define-distinct-tones 3)))
+    (with-scratch-synthdef-cache (cache)
+      (ac:reset-build-statistics)
+      (let ((results (ac:build-synthdefs names :block-size 64 :jobs 1)))
+        (is = 3 (length results))
+        (is = 1 (getf (ac:build-statistics) :max-concurrent))))))
+
+(define-test parallel-builds-share-hash
+  (define-tone-pair)
+  (with-scratch-synthdef-cache (cache)
+    (let* ((before (ac::odin-build-count))
+           (results (ac:build-synthdefs '(tone-a tone-b tone-a) :block-size 64 :jobs 3)))
+      (is = 3 (length results))
+      (is = 1 (length (remove-duplicates (mapcar #'second results) :test #'string=)))
+      (is = 1 (- (ac::odin-build-count) before)))))
+
+(define-test parallel-builds-one-fails
+  (let ((names (define-distinct-tones 3)))
+    (with-scratch-synthdef-cache (cache)
+      (let* ((ac::*build-flags-hook*
+               (lambda (name)
+                 (and (eq name (second names)) '("-definitely-not-a-flag"))))
+             (c (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 3) nil)
+                  (ac:synth-build-errors (e) e))))
+        (true c)
+        (when c
+          (is equal (list (second names))
+              (mapcar #'ac:synth-build-error-name (ac:synth-build-errors-failures c))))
+        ;; The others built, and are cache hits now.
+        (let ((before (ac::odin-build-count)))
+          (true (probe-file (ac:build-synthdef (first names) :block-size 64)))
+          (true (probe-file (ac:build-synthdef (third names) :block-size 64)))
+          (is = 0 (- (ac::odin-build-count) before)))))))

@@ -37,6 +37,10 @@
    #:server-client-id
    #:server-alive-p
    #:boot
+   #:*server-profiles*
+   #:*default-profile*
+   #:*profile-overrides*
+   #:profile-setting
    #:send-command
    #:quit
    ;; Compiler (compiler/)
@@ -48,6 +52,12 @@
    #:synthdef-num-outputs
    #:synthdef-hash
    #:build-synthdef
+   #:build-synthdefs
+   #:build-statistics
+   #:reset-build-statistics
+   #:resolve-compile-jobs
+   #:synth-build-errors
+   #:synth-build-errors-failures
    ;; Ugens (compiler/ugens.lisp) and their test wrappers (compiler/wrap.lisp)
    #:ugen-metadata
    #:ugen-test-synthdef

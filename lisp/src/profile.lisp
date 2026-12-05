@@ -1,0 +1,56 @@
+(in-package #:acousma)
+
+;;;; Server profiles: named bundles of settings (spec, "Server profiles").
+;;;;
+;;;; A server's profile is chosen at BOOT (:profile, :overrides). With no
+;;;; server running, PROFILE-SETTING answers from *DEFAULT-PROFILE* and
+;;;; *PROFILE-OVERRIDES*, so offline builds and tests see the same settings.
+
+(declaim (special *server*)
+         (ftype function server-profile server-profile-overrides))
+
+(defvar *server-profiles*
+  '(:live         (:compile-jobs :auto)
+    :installation (:compile-jobs :auto))
+  "A plist from profile name to that profile's settings (a plist). Every
+profile defines every setting.")
+
+(defvar *default-profile* :live
+  "The profile PROFILE-SETTING uses when no server is running.")
+
+(defvar *profile-overrides* '()
+  "A plist of settings overriding *DEFAULT-PROFILE* when no server is running.")
+
+(defun profile-names ()
+  (loop for (name nil) on *server-profiles* by #'cddr collect name))
+
+(defun profile-settings (profile)
+  "The settings plist of PROFILE; an error naming the valid profiles if unknown."
+  (let ((cell (and (keywordp profile) (member profile *server-profiles*))))
+    (unless (and cell (evenp (position profile *server-profiles*)))
+      (error "Unknown server profile ~S; valid profiles: ~{~S~^, ~}."
+             profile (profile-names)))
+    (second cell)))
+
+(defun check-profile-overrides (profile overrides)
+  "Signals an error unless OVERRIDES is a plist of settings PROFILE defines."
+  (let ((valid (loop for (key nil) on (profile-settings profile) by #'cddr collect key)))
+    (unless (and (listp overrides) (evenp (length overrides)))
+      (error "Profile overrides must be a plist, got ~S." overrides))
+    (loop for (key nil) on overrides by #'cddr
+          unless (member key valid)
+            do (error "Unknown profile setting ~S; valid settings: ~{~S~^, ~}." key valid))
+    overrides))
+
+(defun profile-setting (key &optional (server *server*))
+  "The value of setting KEY for SERVER's profile with its overrides, else for
+*DEFAULT-PROFILE* with *PROFILE-OVERRIDES*. An unknown KEY is an error naming
+the valid settings."
+  (let* ((profile (if server (server-profile server) *default-profile*))
+         (overrides (if server (server-profile-overrides server) *profile-overrides*))
+         (settings (profile-settings profile)))
+    (check-profile-overrides profile (list key nil))
+    (let ((cell (member key overrides)))
+      (if (and cell (evenp (position key overrides)))
+          (second cell)
+          (getf settings key)))))
