@@ -59,7 +59,7 @@ status=0
                (format t "~A: ~D ms~%" label best))))
       (run 1 "20 synthdefs, 1 job")
       (let ((ac::*build-qos* :utility))
-        (run auto (format nil "20 synthdefs, ~D jobs (utility)" auto)))
+        (run auto (format nil "20 synthdefs, ~D jobs~A" auto #+darwin " (utility)" #-darwin "")))
       #+darwin
       (let ((ac::*build-qos* :background))
         (run auto (format nil "20 synthdefs, ~D jobs (background)" auto))))))' \

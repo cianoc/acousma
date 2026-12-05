@@ -7,7 +7,7 @@
 ;;;; *PROFILE-OVERRIDES*, so offline builds and tests see the same settings.
 
 (declaim (special *server*)
-         (ftype function server-profile server-profile-overrides))
+         (ftype function server-profile server-profile-overrides server-alive-p))
 
 (defvar *server-profiles*
   '(:live         (:compile-jobs :auto)
@@ -21,6 +21,10 @@ profile defines every setting.")
 (defvar *profile-overrides* '()
   "A plist of settings overriding *DEFAULT-PROFILE* when no server is running.")
 
+(defvar *profile-setting-types*
+  '(:compile-jobs (or (member :auto) (integer 1)))
+  "A plist from setting to the type of its values.")
+
 (defun profile-names ()
   (loop for (name nil) on *server-profiles* by #'cddr collect name))
 
@@ -32,24 +36,36 @@ profile defines every setting.")
              profile (profile-names)))
     (second cell)))
 
+(defun check-profile-key (profile key)
+  "Signals an error naming the valid settings unless PROFILE defines KEY."
+  (let ((valid (loop for (k nil) on (profile-settings profile) by #'cddr collect k)))
+    (unless (member key valid)
+      (error "Unknown profile setting ~S; valid settings: ~{~S~^, ~}." key valid))))
+
 (defun check-profile-overrides (profile overrides)
-  "Signals an error unless OVERRIDES is a plist of settings PROFILE defines."
-  (let ((valid (loop for (key nil) on (profile-settings profile) by #'cddr collect key)))
+  "Signals an error unless OVERRIDES is a plist of settings PROFILE defines,
+with values of the right type."
+  (progn
+    (profile-settings profile)
     (unless (and (listp overrides) (evenp (length overrides)))
       (error "Profile overrides must be a plist, got ~S." overrides))
     (loop for (key nil) on overrides by #'cddr
-          unless (member key valid)
-            do (error "Unknown profile setting ~S; valid settings: ~{~S~^, ~}." key valid))
+          do (check-profile-key profile key))
+    (loop for (key value) on overrides by #'cddr
+          for type = (getf *profile-setting-types* key)
+          unless (or (null type) (typep value type))
+            do (error "Profile setting ~S must be of type ~S, got ~S." key type value))
     overrides))
 
 (defun profile-setting (key &optional (server *server*))
   "The value of setting KEY for SERVER's profile with its overrides, else for
 *DEFAULT-PROFILE* with *PROFILE-OVERRIDES*. An unknown KEY is an error naming
 the valid settings."
-  (let* ((profile (if server (server-profile server) *default-profile*))
+  (let* ((server (and server (server-alive-p server) server))
+         (profile (if server (server-profile server) *default-profile*))
          (overrides (if server (server-profile-overrides server) *profile-overrides*))
          (settings (profile-settings profile)))
-    (check-profile-overrides profile (list key nil))
+    (check-profile-key profile key)
     (let ((cell (member key overrides)))
       (if (and cell (evenp (position key overrides)))
           (second cell)

@@ -436,10 +436,10 @@ string) of UGEN's metadata."
       (true c)
       (when c (true (search ":COMPILE-JOBS" (princ-to-string c)))))
     ;; boot rejects an unknown profile or setting before starting anything.
-    (let ((c (handler-case (progn (ac:boot :profile :nope) nil) (error (e) e))))
+    (let ((c (handler-case (progn (ac:boot :driver :null :profile :nope) nil) (error (e) e))))
       (true c)
       (when c (true (search ":INSTALLATION" (princ-to-string c)))))
-    (let ((c (handler-case (progn (ac:boot :overrides '(:nope 1)) nil) (error (e) e))))
+    (let ((c (handler-case (progn (ac:boot :driver :null :overrides '(:nope 1)) nil) (error (e) e))))
       (true c)
       (when c (true (search ":COMPILE-JOBS" (princ-to-string c)))))))
 
@@ -504,3 +504,54 @@ string) of UGEN's metadata."
           (true (probe-file (ac:build-synthdef (first names) :block-size 64)))
           (true (probe-file (ac:build-synthdef (third names) :block-size 64)))
           (is = 0 (- (ac::odin-build-count) before)))))))
+
+;;; Fix round 1: one process-wide limit, a checked worker hash, profile values.
+
+(define-test builds-share-one-process-wide-limit
+  (let ((a (define-distinct-tones 4))
+        (b (loop for i from 10 below 14
+                 for name = (intern (format nil "PAR-~D" i) '#:acousma/tests)
+                 do (eval `(ac:defsynth ,name () (out 0 ,(* 0.01d0 (1+ i)))))
+                 collect name)))
+    (with-scratch-synthdef-cache (cache)
+      (ac:reset-build-statistics)
+      (let* ((cache-dir ac:*synthdef-cache-directory*)
+             (threads (mapcar (lambda (names)
+                                (bt2:make-thread
+                                 (lambda ()
+                                   (let ((ac:*synthdef-cache-directory* cache-dir))
+                                     (ac:build-synthdefs names :block-size 64 :jobs 2)))))
+                              (list a b)))
+             (results (mapcar #'bt2:join-thread threads))
+             (max (getf (ac:build-statistics) :max-concurrent)))
+        (is = 4 (length (first results)))
+        (is = 4 (length (second results)))
+        (true (<= max 2) "max concurrent ~D" max)
+        (if (ci-p)
+            (format t "~&builds-share-one-process-wide-limit: max concurrent ~D (lower bound not asserted on CI)~%" max)
+            (true (>= max 2) "max concurrent ~D" max))))))
+
+(define-test build-thread-hash-mismatch-is-an-error
+  (let ((names (define-distinct-tones 2)))
+    (with-scratch-synthdef-cache (cache)
+      ;; The caller hashes with another compiler version than the build threads see.
+      (let* ((ac:*compiler-version* "bound only in the caller")
+             (c (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 2) nil)
+                  (error (e) e))))
+        (true c)
+        (when c
+          (false (typep c 'ac:synth-build-errors))
+          (true (search "differs" (princ-to-string c)))
+          (true (search "PAR-" (princ-to-string c))))))))
+
+(define-test profile-override-values-are-checked
+  (let ((ac:*server* nil))
+    (dolist (bad '(0 -1 :many 1.5))
+      (let ((c (handler-case (progn (ac:boot :driver :null :overrides (list :compile-jobs bad)) nil)
+                 (error (e) e))))
+        (true c "~S accepted" bad)
+        (when c (true (search ":COMPILE-JOBS" (princ-to-string c))))))
+    ;; A dead server's profile is not used.
+    (let ((dead (ac::%make-server :profile :live :profile-overrides '(:compile-jobs 5))))
+      (setf (ac::server-alive dead) nil)
+      (is eq :auto (ac:profile-setting :compile-jobs dead)))))

@@ -245,13 +245,21 @@ the pid keeps it apart from other processes sharing the cache."
 (defvar *build-running* 0)
 (defvar *build-max-running* 0)
 
-(defun note-build-started ()
+(defvar *build-running-cv* (bt2:make-condition-variable :name "acousma build slots"))
+
+(defun note-build-started (limit)
+  "Waits until fewer than LIMIT `odin build` runs are in flight in this
+process, then counts this one. This is the process-wide cap on builds: every
+build, from any thread and any caller, passes through it."
   (bt2:with-lock-held (*build-running-lock*)
+    (loop while (>= *build-running* limit)
+          do (bt2:condition-wait *build-running-cv* *build-running-lock*))
     (setf *build-max-running* (max *build-max-running* (incf *build-running*)))))
 
 (defun note-build-finished ()
   (bt2:with-lock-held (*build-running-lock*)
-    (decf *build-running*)))
+    (decf *build-running*)
+    (bt2:condition-broadcast *build-running-cv*)))
 
 (defun build-statistics ()
   "A plist: :BUILDS, the `odin build` runs in this process (as
@@ -266,9 +274,10 @@ last RESET-BUILD-STATISTICS."
     (setf *build-max-running* *build-running*))
   nil)
 
-(defun build-synthdef-1 (name block-size)
+(defun build-synthdef-1 (name block-size limit)
   "The build behind BUILD-SYNTHDEF and BUILD-SYNTHDEFS. Builds synthdef NAME
-for BLOCK-SIZE and returns the library's path:
+for BLOCK-SIZE, with at most LIMIT builds running in the process, and
+returns the library's path:
 <cache>/<hash>/synth.<ext>, and the hash as a second value. When that
 library exists it is returned without building, so identical bodies under
 different names share one build. Otherwise writes <cache>/<hash>/synth.odin
@@ -316,7 +325,7 @@ holds no user-chosen name."
         (multiple-value-bind (output error-output code)
             (handler-case
                 (progn
-                  (note-build-started)
+                  (note-build-started limit)
                   (unwind-protect
                        (uiop:run-program command :output :string :error-output :string
                                                  :ignore-error-status t)

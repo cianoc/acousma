@@ -21,19 +21,29 @@
 (defun cpu-count-save-hook () (setf *cpu-count* nil))
 (pushnew 'cpu-count-save-hook sb-ext:*save-hooks*)
 
+(defun cpu-count-tool ()
+  "argv of the command printing the usable CPU count, or NIL. Looked up by
+absolute path, not through PATH."
+  #+darwin (and (probe-file "/usr/sbin/sysctl") (list "/usr/sbin/sysctl" "-n" "hw.activecpu"))
+  #-darwin (let ((nproc (find-if #'probe-file '("/usr/bin/nproc" "/bin/nproc"))))
+             (and nproc (list nproc))))
+
 (defun available-cpu-count ()
   "The number of CPUs this process may use: `sysctl -n hw.activecpu` on macOS,
-`nproc` (which honours the affinity mask) on Linux. At least 1."
+`nproc` (which honours the affinity mask) on Linux. At least 1; if the
+count cannot be found, warns once and answers 1."
   (or *cpu-count*
       (setf *cpu-count*
-            (max 1 (or (ignore-errors
-                        (parse-integer
-                         (uiop:run-program
-                          #+darwin '("/usr/sbin/sysctl" "-n" "hw.activecpu")
-                          #-darwin '("nproc")
-                          :output :string)
-                         :junk-allowed t))
-                       1)))))
+            (let* ((tool (cpu-count-tool))
+                   (n (and tool
+                           (ignore-errors
+                            (parse-integer (uiop:run-program tool :output :string)
+                                           :junk-allowed t)))))
+              (cond ((and n (>= n 1)) n)
+                    (t (warn "Cannot find the CPU count (~:[no tool found~;~:*~A failed~]); ~
+assuming 1, so synthdef builds run one at a time. Set :compile-jobs to an integer."
+                             (car (cpu-count-tool)))
+                       1))))))
 
 (defun resolve-compile-jobs (setting &key (cores (available-cpu-count)) (audio-threads 1))
   "The number of concurrent builds for the :COMPILE-JOBS SETTING. :AUTO is 1
@@ -60,18 +70,19 @@ their values in this one."
 
 (defun build-synthdefs (names &key (block-size (default-block-size))
                                 (jobs (resolve-compile-jobs (profile-setting :compile-jobs))))
-  "Builds the synthdefs NAMES for BLOCK-SIZE, at most JOBS `odin build` runs
-at once, and returns a list of (library hash) in the order of NAMES. Names
+  "Builds the synthdefs NAMES for BLOCK-SIZE and returns a list of (library hash) in the order of NAMES. Names
 with one hash share one build. Waits for every build; if any failed, then
 signals SYNTH-BUILD-ERRORS listing the failures, once the libraries that did
-build are in the cache."
+build are in the cache. JOBS (default: the :COMPILE-JOBS setting) is both the size of
+this call's thread pool and the limit on `odin build` runs in the whole
+process: builds from other threads, and BUILD-SYNTHDEF, count towards it."
   (check-type block-size (integer 1))
   (check-type jobs (integer 1))
   (let* ((hashes (mapcar (lambda (name) (synthdef-hash name block-size)) names))
          (unique '())
          (results (make-hash-table :test 'equal)) ; hash -> library
          (failures '())
-         (other-error nil)
+         (other-error nil)             ; (name . condition), the first non-build error
          (lock (bt2:make-lock :name "acousma build queue")))
     (loop for name in names for hash in hashes
           do (pushnew (cons hash name) unique :key #'car :test #'string=))
@@ -81,12 +92,18 @@ build are in the cache."
                (let ((job (bt2:with-lock-held (lock) (pop unique))))
                  (unless job (return))
                  (handler-case
-                     (let ((library (build-synthdef-1 (cdr job) block-size)))
+                     (multiple-value-bind (library hash) (build-synthdef-1 (cdr job) block-size jobs)
+                       ;; The worker computes its own hash; a mismatch would file the
+                       ;; wrong library under the caller's hash.
+                       (unless (string= hash (car job))
+                         (error "the build thread's hash ~A differs from the caller's ~A; ~
+something affecting the hash is bound differently in build threads" hash (car job)))
                        (bt2:with-lock-held (lock) (setf (gethash (car job) results) library)))
                    (synth-build-error (e)
                      (bt2:with-lock-held (lock) (push e failures)))
                    (error (e)
-                     (bt2:with-lock-held (lock) (setf other-error (or other-error e)))))))))
+                     (bt2:with-lock-held (lock)
+                       (setf other-error (or other-error (cons (cdr job) e))))))))))
       (let ((count (min jobs (length unique))))
         (if (<= count 1)
             (work)
@@ -99,7 +116,8 @@ build are in the cache."
                                      (work))
                                    :name "acousma synthdef build"))))
               (mapc #'bt2:join-thread threads)))))
-    (when other-error (error other-error))
+    (when other-error
+      (error "Building synthdef ~S failed: ~A" (car other-error) (cdr other-error)))
     (when failures
       (error 'synth-build-errors
              :failures (sort failures #'<
@@ -114,4 +132,4 @@ one build. It is one job of the build queue (see BUILD-SYNTHDEFS) and runs in
 the calling thread, at low priority and on one thread; a failure signals
 SYNTH-BUILD-ERROR with Odin's output."
   (check-type block-size (integer 1))
-  (build-synthdef-1 name block-size))
+  (build-synthdef-1 name block-size (resolve-compile-jobs (profile-setting :compile-jobs))))
