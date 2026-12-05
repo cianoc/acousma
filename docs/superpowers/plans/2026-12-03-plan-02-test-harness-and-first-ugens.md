@@ -567,7 +567,7 @@ On a loaded M1 Max the same changes took it from about 490 ms to about 190 ms. T
     t_cb − (frames from the onset sample to the end of the buffer) × 1e9 / sr − input_latency_ns
     ```
 
-    `input_latency_ns` is the input device's latency, queried the same way as the output on the input scope.
+    `input_latency_ns` is the input device's latency on the input scope: device latency + safety offset + first stream's latency, **without** the buffer frame size, because the (n − i) frames term already counts back from the end of the buffer. (Plan correction, 2026-12-05: the first wording included the buffer; the first hardware run showed the resulting −64-sample bias.)
   - Prints `ONSET <host_ns>` for every rising edge crossing 0.5, then ignores input for 100 ms.
   - Prints `READY` once capturing. It exits on stdin EOF.
 - Produces, test `loopback-latency`:
