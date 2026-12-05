@@ -23,7 +23,7 @@ ifeq ($(OS),darwin)
 TEST_PKGS    += engine/tests/loopback
 endif
 
-.PHONY: all engine miniaudio-lib ma-info fpenv client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
+.PHONY: all check-sbcl test-sbcl-guard engine miniaudio-lib ma-info fpenv client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
 
 all: engine client harness
 
@@ -118,7 +118,23 @@ test-odin: engine client harness fixtures fpenv
 # (lisp/tests/contract-tests.lisp); any failure or error exits nonzero. The
 # tests launch build/acousma-engine and load the client and harness libraries.
 SBCL ?= sbcl
-test-lisp: engine client harness fixtures
+# SBCL is pinned like Odin (tools/sbcl-version): the bit-exact references
+# depend on how SBCL compiles floating point (SBCL 2.2.9 fuses (- x (* k v))
+# into FMSUB on arm64). Any other version, older or newer, is refused. Every
+# target that runs $(SBCL) lists check-sbcl first.
+SBCL_PINNED := $(shell cat tools/sbcl-version)
+check-sbcl:
+	@have=`$(SBCL) --version 2>&1 | sed -n 's/^SBCL //p'`; \
+	if [ "$$have" != '$(SBCL_PINNED)' ]; then \
+	  echo "SBCL version mismatch: $(SBCL) is '$$have', but this repository requires exactly $(SBCL_PINNED) (tools/sbcl-version). Install it (tools/ci-setup.sh) or pass SBCL=/path/to/sbcl-$(SBCL_PINNED)." >&2; \
+	  exit 1; \
+	fi
+
+# A fake sbcl reporting another version must be refused before any build.
+test-sbcl-guard:
+	tools/test-sbcl-guard.sh
+
+test-lisp: check-sbcl engine client harness fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
@@ -127,7 +143,7 @@ test-lisp: engine client harness fixtures
 
 # Opens the audio device and plays a tone; not part of `make test`. On Linux,
 # tools/linux-check.sh runs it against a PulseAudio null sink.
-test-realtime: engine client fixtures
+test-realtime: check-sbcl engine client fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma/realtime-tests) (error (e) (format *error-output* "~&test-realtime: ~A~%" e) (uiop:quit 1)))' \
@@ -136,7 +152,7 @@ test-realtime: engine client fixtures
 # Plays clicks through a loopback device (BlackHole 2ch: `brew install
 # blackhole-2ch`) and compares their arrival with the timing record's
 # prediction (macOS only for now); not part of `make test`.
-test-loopback: engine client fixtures loopback-probe
+test-loopback: check-sbcl engine client fixtures loopback-probe
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma/loopback-tests) (error (e) (format *error-output* "~&test-loopback: ~A~%" e) (uiop:quit 1)))' \
@@ -144,10 +160,10 @@ test-loopback: engine client fixtures loopback-probe
 
 # Best-of-5 clean build times of an empty library and test-tone, and best-of-3
 # for 20 synthdefs at 1 job and at the :auto job count (tools/bench-build.sh).
-bench-build: engine client
+bench-build: check-sbcl engine client
 	tools/bench-build.sh build/bench-synthdefs
 
-test: test-odin test-lisp
+test: test-sbcl-guard test-odin test-lisp
 
 clean:
 	rm -rf build

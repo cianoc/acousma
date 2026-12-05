@@ -20,7 +20,8 @@ fail() {
 	exit 1
 }
 
-echo "== step 1: make && make test"
+echo "== step 1: make && make test (SBCL pinned to $(cat tools/sbcl-version) by tools/sbcl-version; pass SBCL=/path/to/sbcl if it is not on PATH)"
+make check-sbcl || fail "SBCL version"
 make || fail "make"
 make test || fail "make test"
 
