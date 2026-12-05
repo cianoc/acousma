@@ -1,0 +1,334 @@
+(in-package #:acousma/measure)
+
+;;;; Bindings to the offline synthdef harness (harness/harness.odin,
+;;;; build/libacousma_harness.<ext>): it loads a synthdef library and runs it
+;;;; directly, block by block, as the engine would, with no engine process
+;;;; and no audio device.
+;;;;
+;;;; As with the client library (lisp/src/ffi.lisp), nothing touches the
+;;;; file system or the dynamic loader at load time: the harness library is
+;;;; loaded at first use from *HARNESS-LIBRARY-PATH*, with :DONT-SAVE, and
+;;;; unloaded by HARNESS-LIBRARY-SAVE-HOOK, so a saved image works. The
+;;;; foreign functions are called through pointers looked up at load.
+
+(defvar *harness-library-path* nil
+  "The harness library. NIL means build/libacousma_harness.<ext> under the repository.")
+
+(defun harness-library-path ()
+  (or *harness-library-path*
+      (merge-pathnames (format nil "build/libacousma_harness.~A" (ac:shared-library-extension))
+                       (ac:repository-root))))
+
+(define-condition harness-error (error)
+  ((message :initarg :message :reader harness-error-message))
+  (:report (lambda (c s) (write-string (harness-error-message c) s)))
+  (:documentation "A harness call failed, or was refused before any foreign call."))
+
+(defun harness-error (control &rest args)
+  (error 'harness-error :message (apply #'format nil control args)))
+
+;;; State set by LOAD-HARNESS-LIBRARY and cleared by HARNESS-LIBRARY-SAVE-HOOK.
+(defvar *harness-library* nil
+  "The native namestring of the loaded harness library, or NIL.")
+(defvar *harness-symbols* (make-hash-table :test 'equal)
+  "Export name -> foreign pointer, for the loaded harness library.")
+
+(defparameter +harness-exports+
+  '("ah_open" "ah_close" "ah_num_defs" "ah_def_info" "ah_new" "ah_start" "ah_run"
+    "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"))
+
+(defun load-harness-library ()
+  "Loads the harness library from *HARNESS-LIBRARY-PATH* (once; again if the
+path now names another file) and looks up its exports; returns its namestring.
+Every function here calls it, so calling it directly is never required."
+  (let ((path (uiop:native-namestring (harness-library-path))))
+    (unless (equal path *harness-library*)
+      (unless (probe-file path)
+        (harness-error "Acousma harness library ~A not found (run `make harness`, or set ~S)."
+                       path '*harness-library-path*))
+      (unload-harness-library)
+      (sb-alien:load-shared-object path :dont-save t)
+      (setf *harness-library* path)
+      (dolist (name +harness-exports+)
+        (let ((p (cffi:foreign-symbol-pointer name)))
+          (when (or (null p) (cffi:null-pointer-p p))
+            (unload-harness-library)
+            (harness-error "Acousma harness library ~A has no symbol ~A." path name))
+          (setf (gethash name *harness-symbols*) p))))
+    path))
+
+(defun unload-harness-library ()
+  "Unloads the harness library, if loaded, and forgets its exports."
+  (when *harness-library*
+    (sb-alien:unload-shared-object *harness-library*))
+  (setf *harness-library* nil)
+  (clrhash *harness-symbols*))
+
+(defun harness-library-save-hook ()
+  "On SB-EXT:*SAVE-HOOKS*: unloads the harness library so a saved image holds no
+foreign state. Open HARNESS-LIBRARY objects do not survive saving."
+  (unload-harness-library))
+
+(pushnew 'harness-library-save-hook sb-ext:*save-hooks*)
+
+(defmacro ah-call (name &rest args-and-result)
+  "Calls harness export NAME (a string), loading the library if needed."
+  `(progn
+     (load-harness-library)
+     (cffi:foreign-funcall-pointer (gethash ,name *harness-symbols*) () ,@args-and-result)))
+
+(defun last-error ()
+  (ah-call "ah_last_error" :string))
+
+(defun check-status (status what)
+  "Signals HARNESS-ERROR with the harness's message when STATUS is negative."
+  (when (minusp status)
+    (harness-error "~A: ~A" what (last-error)))
+  status)
+
+(defun now-ns ()
+  "CLOCK_MONOTONIC in nanoseconds, from the harness (for timing runs)."
+  (ah-call "ah_now_ns" :uint64))
+
+;;; Foreign layouts (harness.odin Def_Info, engine/abi Param_Desc).
+
+(cffi:defcstruct param-desc
+  (name :pointer)
+  (default-value :double)
+  (min :double)
+  (max :double))
+
+(cffi:defcstruct def-info
+  (name :pointer)
+  (num-params :int32)
+  (num-in :int32)
+  (num-out :int32)
+  (latency :int64)
+  (params :pointer))
+
+;;; Libraries
+
+(defstruct (synthdef-info (:constructor make-synthdef-info (name params num-in num-out latency)))
+  "One synthdef of a harness library. NAME is the descriptor name (for
+compiler-built libraries the hex content hash); PARAMS is a list of
+(name default min max), name a string."
+  (name "" :type string :read-only t)
+  (params '() :type list :read-only t)
+  (num-in 0 :type fixnum :read-only t)
+  (num-out 0 :type fixnum :read-only t)
+  (latency 0 :type integer :read-only t))
+
+(defclass harness-library ()
+  ((pointer :initarg :pointer :accessor library-pointer)
+   (path :initarg :path :reader library-path)
+   (sample-rate :initarg :sample-rate :reader library-sample-rate)
+   (block-size :initarg :block-size :reader library-block-size
+               :documentation "The block size the library was built for, as given to OPEN-SYNTHDEF-LIBRARY.")
+   (defs :initarg :defs :reader library-defs
+         :documentation "A vector of SYNTHDEF-INFO, in descriptor order."))
+  (:documentation "A synthdef library opened in the harness. Close it with CLOSE-SYNTHDEF-LIBRARY."))
+
+(defmethod print-object ((lib harness-library) stream)
+  (print-unreadable-object (lib stream :type t)
+    (format stream "~A ~D Hz, block ~D~:[ (closed)~;~]"
+            (file-namestring (library-path lib)) (library-sample-rate lib)
+            (library-block-size lib) (library-pointer lib))))
+
+(defun read-def-info (pointer i)
+  (cffi:with-foreign-object (info '(:struct def-info))
+    (check-status (ah-call "ah_def_info" :pointer pointer :int32 i :pointer info :int32) "ah_def_info")
+    (cffi:with-foreign-slots ((name num-params num-in num-out latency params) info (:struct def-info))
+      (make-synthdef-info
+       (cffi:foreign-string-to-lisp name)
+       (loop for k below num-params
+             collect (let ((p (cffi:mem-aptr params '(:struct param-desc) k)))
+                       (cffi:with-foreign-slots ((name default-value min max) p (:struct param-desc))
+                         (list (cffi:foreign-string-to-lisp name) default-value min max))))
+       num-in num-out latency))))
+
+(defun open-synthdef-library (path &key (sample-rate 48000) block-size)
+  "Opens the synthdef library at PATH in the harness: every synthdef's
+shared data is built and `load` called at SAMPLE-RATE. BLOCK-SIZE, required,
+is the block size the library was built for (BUILD-SYNTHDEF's :BLOCK-SIZE); it
+is recorded, and RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
+  (unless (typep block-size '(integer 1))
+    (harness-error "open-synthdef-library: :block-size is required (the block size ~A was built for), got ~S."
+                   path block-size))
+  (unless (and (realp sample-rate) (plusp sample-rate))
+    (harness-error "open-synthdef-library: sample rate ~S is not a positive number." sample-rate))
+  (let* ((native (uiop:native-namestring (merge-pathnames path)))
+         (pointer (ah-call "ah_open" :string native :double (coerce sample-rate 'double-float) :pointer)))
+    (when (cffi:null-pointer-p pointer)
+      (harness-error "open-synthdef-library: ~A" (last-error)))
+    (handler-bind ((error (lambda (e) (declare (ignore e)) (ah-call "ah_close" :pointer pointer :void))))
+      (make-instance 'harness-library
+                     :pointer pointer :path native :sample-rate sample-rate :block-size block-size
+                     :defs (coerce (loop for i below (ah-call "ah_num_defs" :pointer pointer :int32)
+                                         collect (read-def-info pointer i))
+                                   'vector)))))
+
+(defun close-synthdef-library (lib)
+  "Closes LIB. Safe to call more than once."
+  (let ((p (library-pointer lib)))
+    (when p
+      (setf (library-pointer lib) nil)
+      (ah-call "ah_close" :pointer p :void)))
+  nil)
+
+;;; Running
+
+(defun live-pointer (lib)
+  (or (library-pointer lib)
+      (harness-error "~A is closed." lib)))
+
+(defun param-index (info param)
+  "The index of PARAM (a keyword or symbol matched by name case-insensitively,
+a string, or an index) in the synthdef INFO."
+  (let ((params (synthdef-info-params info)))
+    (or (etypecase param
+          ((integer 0) (and (< param (length params)) param))
+          ((or symbol string)
+           (position (string param) params :key #'first :test #'string-equal)))
+        (harness-error "Unknown parameter ~S; the synthdef has ~:[none~;~:*~{~(~A~)~^, ~}~]."
+                       param (mapcar #'first params)))))
+
+(defun double-vector (x what)
+  (handler-case (coerce x '(simple-array double-float (*)))
+    (error () (harness-error "~A: ~S is not a vector of reals." what x))))
+
+(defun call-with-pinned (vectors fn)
+  (if vectors
+      (sb-sys:with-pinned-objects ((car vectors))
+        (call-with-pinned (cdr vectors) fn))
+      (funcall fn)))
+
+(defun fill-pointer-array (array vectors)
+  "Stores the data address of each (pinned) vector of VECTORS into the
+foreign pointer ARRAY."
+  (loop for v in vectors
+        for i from 0
+        do (setf (cffi:mem-aref array :pointer i) (sb-sys:vector-sap v))))
+
+(defun run-synthdef (lib &key (def 0) frames inputs args events (start-offset 0)
+                           (block-size (library-block-size lib)))
+  "Runs synthdef DEF (an index) of LIB for FRAMES frames and returns its
+outputs: a list of (simple-array double-float (FRAMES)), one per output
+channel. A new instance is made, prepared and started for each call.
+
+INPUTS is a list of vectors, one per input channel, at least FRAMES long
+(NIL: silence). ARGS is a plist of parameter names (keywords) and values,
+passed to `start`. EVENTS is a list of (position param value [frac]), position
+in samples from the start of the run, param a keyword. START-OFFSET (a real;
+its fractional part becomes the start frac) is when the instance starts: its
+output is zero before. BLOCK-SIZE must be the one the library was built for;
+any other signals HARNESS-ERROR before any foreign call."
+  (unless (eql block-size (library-block-size lib))
+    (harness-error "run-synthdef: ~A was built for block size ~D, not ~D."
+                   (file-namestring (library-path lib)) (library-block-size lib) block-size))
+  (unless (typep frames '(integer 0 #.(1- (expt 2 31))))
+    (harness-error "run-synthdef: :frames must be a non-negative integer below 2^31, got ~S." frames))
+  (let* ((pointer (live-pointer lib))
+         (defs (library-defs lib))
+         (info (if (and (integerp def) (< -1 def (length defs)))
+                   (aref defs def)
+                   (harness-error "run-synthdef: no synthdef ~S (the library has ~D)." def (length defs))))
+         (num-in (synthdef-info-num-in info))
+         (num-out (synthdef-info-num-out info))
+         (in-vectors (when inputs
+                       (unless (= (length inputs) num-in)
+                         (harness-error "run-synthdef: ~D inputs given, the synthdef has ~D."
+                                        (length inputs) num-in))
+                       (loop for x in inputs
+                             for v = (double-vector x "run-synthdef input")
+                             do (when (< (length v) frames)
+                                  (harness-error "run-synthdef: an input has ~D frames, need ~D."
+                                                 (length v) frames))
+                             collect v)))
+         (out-vectors (loop repeat num-out
+                            collect (make-array frames :element-type 'double-float :initial-element 0d0)))
+         (arg-list (loop for (k v) on args by #'cddr
+                         collect (cons (param-index info k) (coerce v 'double-float))))
+         (event-list (stable-sort
+                      (mapcar (lambda (e)
+                                (destructuring-bind (pos param value &optional (frac 0)) e
+                                  (unless (typep pos '(integer 0))
+                                    (harness-error "run-synthdef: event ~S: position must be a non-negative integer." e))
+                                  (list pos (param-index info param)
+                                        (coerce value 'double-float) (coerce frac 'single-float))))
+                              events)
+                      #'< :key #'first))
+         (nargs (length arg-list))
+         (nevents (length event-list)))
+    (multiple-value-bind (offset frac) (floor start-offset)
+      (unless (typep offset '(integer 0 #.(1- (expt 2 31))))
+        (harness-error "run-synthdef: start offset ~S out of range." start-offset))
+      (cffi:with-foreign-objects ((idx :uint16 (max nargs 1)) (vals :double (max nargs 1))
+                                  (ev-pos :int64 (max nevents 1)) (ev-param :uint16 (max nevents 1))
+                                  (ev-val :double (max nevents 1)) (ev-frac :float (max nevents 1))
+                                  (in-ptrs :pointer (max num-in 1)) (out-ptrs :pointer (max num-out 1)))
+        (loop for (i . v) in arg-list
+              for k from 0
+              do (setf (cffi:mem-aref idx :uint16 k) i
+                       (cffi:mem-aref vals :double k) v))
+        (loop for (pos param value fr) in event-list
+              for k from 0
+              do (setf (cffi:mem-aref ev-pos :int64 k) pos
+                       (cffi:mem-aref ev-param :uint16 k) param
+                       (cffi:mem-aref ev-val :double k) value
+                       (cffi:mem-aref ev-frac :float k) fr))
+        (let ((inst (ah-call "ah_new" :pointer pointer :int32 def :pointer)))
+          (when (cffi:null-pointer-p inst)
+            (harness-error "run-synthdef: ah_new: ~A" (last-error)))
+          (unwind-protect
+               (progn
+                 (check-status (ah-call "ah_start" :pointer inst :int32 offset :double (coerce frac 'double-float)
+                                        :int32 nargs :pointer idx :pointer vals :int32)
+                               "run-synthdef: ah_start")
+                 (call-with-pinned
+                  (append in-vectors out-vectors)
+                  (lambda ()
+                    (fill-pointer-array in-ptrs in-vectors)
+                    (fill-pointer-array out-ptrs out-vectors)
+                    (check-status (ah-call "ah_run" :pointer inst :int64 frames :int32 block-size
+                                           :pointer (if in-vectors in-ptrs (cffi:null-pointer))
+                                           :pointer out-ptrs
+                                           :int32 nevents :pointer ev-pos :pointer ev-param
+                                           :pointer ev-val :pointer ev-frac :int32)
+                                  "run-synthdef: ah_run"))))
+            (ah-call "ah_free" :pointer inst :void)))))
+    out-vectors))
+
+;;; Analysis
+
+(defun fft-real (vector)
+  "The unnormalised forward FFT of the real VECTOR (length a power of two,
+2 to 2^24), by the engine's own FFT: (values re im), each a
+(simple-array double-float (n/2+1))."
+  (let* ((x (double-vector vector "fft-real"))
+         (n (length x))
+         (re (make-array (1+ (floor n 2)) :element-type 'double-float :initial-element 0d0))
+         (im (make-array (1+ (floor n 2)) :element-type 'double-float :initial-element 0d0)))
+    (unless (and (>= n 2) (zerop (logand n (1- n))))
+      (harness-error "fft-real: length ~D is not a power of two of at least 2." n))
+    (cffi:with-pointer-to-vector-data (px x)
+      (cffi:with-pointer-to-vector-data (pre re)
+        (cffi:with-pointer-to-vector-data (pim im)
+          (check-status (ah-call "ah_fft_real" :int64 n :pointer px :pointer pre :pointer pim :int32)
+                        "fft-real"))))
+    (values re im)))
+
+(defparameter +window-kinds+ '(:rect 0 :hann 1 :blackman-harris 2)
+  "Window keyword -> engine/dsp Window value.")
+
+(defun window (kind n)
+  "A periodic analysis window of length N, by the engine's own code: KIND is
+:RECT, :HANN or :BLACKMAN-HARRIS (4-term). A (simple-array double-float (N))."
+  (let ((code (getf +window-kinds+ kind)))
+    (unless code
+      (harness-error "window: unknown kind ~S; known: ~{~S~^, ~}." kind
+                     (loop for (k) on +window-kinds+ by #'cddr collect k)))
+    (check-type n (integer 0))
+    (let ((out (make-array n :element-type 'double-float :initial-element 0d0)))
+      (cffi:with-pointer-to-vector-data (p out)
+        (check-status (ah-call "ah_window_fill" :int32 code :int64 n :pointer p :int32) "window"))
+      out)))

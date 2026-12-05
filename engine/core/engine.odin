@@ -195,6 +195,35 @@ Param_Value :: struct {
 @(private = "file")
 no_extension :: proc "c" (id: cstring) -> rawptr {return nil}
 
+// The Engine_Services every Process_Ctx points at (no extensions in ABI v1).
+// Shared with the offline harness (harness/harness.odin).
+default_services :: proc "contextless" () -> abi.Engine_Services {
+	return {struct_size = size_of(abi.Engine_Services), version = 1, get_extension = no_extension}
+}
+
+// Writes one packed EVENT_PARAM event (PARAM_EVENT_SIZE bytes) at `dst`.
+// The one place events are packed: the engine (apply_msg) and the offline
+// harness both use it, so a synthdef sees identical event lists from either.
+pack_param_event :: #force_inline proc "contextless" (
+	dst: rawptr,
+	index: u16,
+	value: f64,
+	offset: i32,
+	frac: f32,
+	node_id: u64,
+) {
+	h := (^abi.Event_Header)(dst)
+	h^ = {
+		size    = PARAM_EVENT_SIZE,
+		type    = abi.EVENT_PARAM,
+		port    = index,
+		offset  = offset,
+		frac    = frac,
+		node_id = node_id,
+	}
+	(^f64)(rawptr(uintptr(dst) + size_of(abi.Event_Header)))^ = value
+}
+
 // Control side. Allocates everything the RT side will ever use.
 engine_init :: proc(e: ^Engine, cfg: Engine_Config) {
 	c := cfg
@@ -218,11 +247,7 @@ engine_init :: proc(e: ^Engine, cfg: Engine_Config) {
 	e.nodes = make([]^Node, c.max_nodes)
 	e.late_out = make([]Late, c.max_pending)
 	e.garbage_out = make([]^Node, c.max_nodes)
-	e.services = {
-		struct_size   = size_of(abi.Engine_Services),
-		version       = 1,
-		get_extension = no_extension,
-	}
+	e.services = default_services()
 	e.ctx = {
 		struct_size = size_of(abi.Process_Ctx),
 	}
@@ -454,16 +479,7 @@ apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact:
 		}
 		off := offset
 		if n.status == .Running {off = max(off, n.block_start)}
-		h := event_at(n, n.num_events)
-		h^ = {
-			size    = PARAM_EVENT_SIZE,
-			type    = abi.EVENT_PARAM,
-			port    = v.index,
-			offset  = i32(off),
-			frac    = exact ? f32(v.frac) : 0,
-			node_id = n.id,
-		}
-		(^f64)(rawptr(uintptr(h) + size_of(abi.Event_Header)))^ = v.value
+		pack_param_event(event_at(n, n.num_events), v.index, v.value, i32(off), exact ? f32(v.frac) : 0, n.id)
 		n.num_events += 1
 
 	case Rt_Free:

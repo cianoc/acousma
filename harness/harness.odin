@@ -1,0 +1,428 @@
+package harness
+
+// Offline synthdef harness (build/libacousma_harness.<ext>), loaded by the Lisp
+// system acousma/measure. It opens a synthdef library with the engine's own
+// loader (core.load_library) and calls the synthdef procs directly, block by
+// block, with the contract the engine uses: the same Process_Ctx layout, the
+// same packed EVENT_PARAM events (core.pack_param_event) and the same rules
+// for the first block, so its output is the engine's output. No engine
+// process, rings, threads or audio device. Not real-time: it allocates.
+//
+// Exports (all `proc "c"`, fixed-width types). Handles are opaque. Calls that
+// return i32 give 0 (or a count) on success and a negative AH_ERR_* code on
+// failure; ah_open and ah_new return nil on failure. After any failure the
+// message is in ah_last_error (per thread).
+//
+//   ah_open(path, sample_rate) -> lib           loads the library: shared_size and load of every descriptor
+//   ah_close(lib)                               safe on nil; free every instance first
+//   ah_num_defs(lib) -> i32
+//   ah_def_info(lib, i, out: ^Def_Info) -> i32  pointers in Def_Info live as long as lib
+//   ah_new(lib, def) -> inst                    aligned zeroed state, then prepare
+//   ah_start(inst, start_offset, start_frac, nargs, idx, vals) -> i32
+//   ah_run(inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac) -> i32
+//   ah_free(inst)                               safe on nil
+//   ah_last_error() -> cstring                  "" if none; valid until the next failing call on this thread
+//   ah_now_ns() -> u64                          CLOCK_MONOTONIC
+//   ah_fft_real(n, x, re, im) -> i32            dsp.fft_real; re and im hold n/2+1 bins
+//   ah_window_fill(kind, n, out) -> i32         dsp.window_fill; kind is a dsp.Window value
+//
+// Timeline. An instance has its own sample counter, starting at 0 and
+// advancing by `frames` with every ah_run. ah_start's start_offset is a
+// position on it: the instance outputs zeros before it, and the first call of
+// `process` has Process_Ctx.start = the offset within that block and
+// start_frac = the sub-sample part (floor carried into the offset, as the
+// engine does). Process_Ctx.sample_time is the counter at the block's frame 0.
+//
+// ah_run splits its `frames` into calls of `block_size` frames (the last may be
+// shorter, which is what a free at the end of the run gives in the engine).
+// Event positions are run-relative, sorted, in [0, frames) (events at or after
+// `frames` are dropped, as the engine drops events at or after a free). Each
+// block's events are packed in order at offset pos - block start with the given
+// frac. Events before the start offset are held and applied at the start
+// offset with frac 0, in order, as the engine applies sets aimed at a pending
+// node. Unlike the engine, the harness never drops events for capacity
+// (the engine keeps core.NODE_EVENT_CAPACITY per node per block), and its
+// events carry node_id 0. Outputs are mixed as the engine mixes into a zeroed
+// bus: frames [start, end) of each call, summed into zero (PORT_SUM) or copied
+// (PORT_REPLACE), zero elsewhere. Inputs are copied in; a nil `inputs`, or a nil
+// channel in it, reads as zeros.
+//
+// Load_Env.block_size is 0: ah_open is not told the block size the library was
+// built for (the Lisp side records it and checks it before ah_run).
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:strings"
+import "engine:abi"
+import "engine:core"
+import "engine:dsp"
+
+AH_ERR_ARG :: -1 // invalid argument
+AH_ERR_STATE :: -2 // call out of order (e.g. ah_run before ah_start)
+
+Def_Info :: struct {
+	name:                     cstring,
+	num_params, num_in, num_out: i32,
+	latency:                  i64,
+	params:                   [^]abi.Param_Desc,
+}
+
+Lib :: struct {
+	defs:        [dynamic]^core.Loaded_Def,
+	sample_rate: f64,
+}
+
+Held_Event :: struct {
+	index: u16,
+	value: f64,
+}
+
+Instance :: struct {
+	lib:          ^Lib,
+	def:          ^core.Loaded_Def,
+	state:        rawptr,
+	started:      bool, // ah_start was called
+	running:      bool, // the start offset has been reached
+	start_time:   i64, // start offset on the instance timeline
+	start_frac:   f64,
+	time:         i64, // instance sample counter at the next frame to run
+	held:         [dynamic]Held_Event, // events before the start, applied at it
+	services:     abi.Engine_Services,
+}
+
+@(thread_local)
+last_error: cstring
+
+@(private)
+set_error :: proc(code: i32, format: string, args: ..any) -> i32 {
+	delete(last_error)
+	last_error = strings.clone_to_cstring(fmt.tprintf(format, ..args))
+	return code
+}
+
+@(export)
+ah_last_error :: proc "c" () -> cstring {
+	return last_error if last_error != nil else ""
+}
+
+@(export)
+ah_now_ns :: proc "c" () -> u64 {
+	return core.host_now_ns()
+}
+
+@(export)
+ah_open :: proc "c" (path: cstring, sample_rate: f64) -> rawptr {
+	context = runtime.default_context()
+	if path == nil {
+		set_error(AH_ERR_ARG, "ah_open: path is null")
+		return nil
+	}
+	if !(sample_rate > 0) {
+		set_error(AH_ERR_ARG, "ah_open: sample rate %v is not positive", sample_rate)
+		return nil
+	}
+	lib := new(Lib)
+	lib.sample_rate = sample_rate
+	env := abi.Load_Env {
+		struct_size = size_of(abi.Load_Env),
+		sample_rate = sample_rate,
+		block_size  = 0,
+	}
+	err, msg := core.load_library(string(path), &env, &lib.defs)
+	defer delete(msg)
+	if err != .None {
+		set_error(AH_ERR_ARG, "%s", msg)
+		delete(lib.defs)
+		free(lib)
+		return nil
+	}
+	return lib
+}
+
+@(export)
+ah_close :: proc "c" (lib: rawptr) {
+	context = runtime.default_context()
+	l := (^Lib)(lib)
+	if l == nil {return}
+	for d in l.defs {core.unload_def(d)}
+	delete(l.defs)
+	free(l)
+}
+
+@(export)
+ah_num_defs :: proc "c" (lib: rawptr) -> i32 {
+	l := (^Lib)(lib)
+	if l == nil {return 0}
+	return i32(len(l.defs))
+}
+
+@(export)
+ah_def_info :: proc "c" (lib: rawptr, i: i32, out: ^Def_Info) -> i32 {
+	context = runtime.default_context()
+	l := (^Lib)(lib)
+	if l == nil || out == nil {return set_error(AH_ERR_ARG, "ah_def_info: null argument")}
+	if i < 0 || int(i) >= len(l.defs) {
+		return set_error(AH_ERR_ARG, "ah_def_info: no synthdef %d (the library has %d)", i, len(l.defs))
+	}
+	d := l.defs[i].desc
+	out^ = {
+		name       = d.name,
+		num_params = i32(d.num_params),
+		num_in     = i32(d.num_in),
+		num_out    = i32(d.num_out),
+		latency    = i64(d.latency),
+		params     = d.params,
+	}
+	return 0
+}
+
+@(export)
+ah_new :: proc "c" (lib: rawptr, def: i32) -> rawptr {
+	context = runtime.default_context()
+	l := (^Lib)(lib)
+	if l == nil {
+		set_error(AH_ERR_ARG, "ah_new: library is null")
+		return nil
+	}
+	if def < 0 || int(def) >= len(l.defs) {
+		set_error(AH_ERR_ARG, "ah_new: no synthdef %d (the library has %d)", def, len(l.defs))
+		return nil
+	}
+	ld := l.defs[def]
+	inst := new(Instance)
+	inst.lib = l
+	inst.def = ld
+	inst.services = core.default_services()
+	if size := ld.desc.state_size(l.sample_rate); size > 0 {
+		inst.state, _ = mem.alloc(size, max(ld.desc.state_align, core.BUFFER_ALIGN)) // zeroed
+	}
+	ld.desc.prepare(inst.state, ld.shared)
+	return inst
+}
+
+@(export)
+ah_free :: proc "c" (inst: rawptr) {
+	context = runtime.default_context()
+	n := (^Instance)(inst)
+	if n == nil {return}
+	free(n.state)
+	delete(n.held)
+	free(n)
+}
+
+@(export)
+ah_start :: proc "c" (inst: rawptr, start_offset: i32, start_frac: f64, nargs: i32, idx: [^]u16, vals: [^]f64) -> i32 {
+	context = runtime.default_context()
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_start: instance is null")}
+	if n.started {return set_error(AH_ERR_STATE, "ah_start: the instance was already started")}
+	if start_offset < 0 {return set_error(AH_ERR_ARG, "ah_start: negative start offset %d", start_offset)}
+	if nargs < 0 || (nargs > 0 && (idx == nil || vals == nil)) {
+		return set_error(AH_ERR_ARG, "ah_start: bad arguments (nargs %d)", nargs)
+	}
+	d := n.def.desc
+	for i in 0 ..< int(nargs) {
+		if int(idx[i]) >= d.num_params {
+			return set_error(AH_ERR_ARG, "ah_start: parameter index %d, the synthdef has %d", idx[i], d.num_params)
+		}
+	}
+	// As engine_make_node: floor(frac) carried into the time, frac kept f64.
+	n.start_time, n.start_frac = core.split_frac(i64(start_offset), start_frac)
+	if n.start_time < 0 {
+		return set_error(AH_ERR_ARG, "ah_start: start %d + %v is before 0", start_offset, start_frac)
+	}
+	args := abi.Start_Args {
+		struct_size = size_of(abi.Start_Args),
+		count       = int(nargs),
+		indices     = idx,
+		values      = vals,
+	}
+	d.start(n.state, n.def.shared, &args)
+	n.started = true
+	return 0
+}
+
+@(private)
+is_pow2 :: proc "contextless" (x: int) -> bool {return x > 0 && x & (x - 1) == 0}
+
+@(private)
+out_channel_replaces :: proc "contextless" (d: ^abi.Synth_Desc, c: int) -> bool {
+	ch := 0
+	for p in 0 ..< d.num_out_ports {
+		port := d.out_ports[p]
+		if c < ch + port.channels {return port.mode == abi.PORT_REPLACE}
+		ch += port.channels
+	}
+	return false
+}
+
+@(export)
+ah_run :: proc "c" (
+	inst: rawptr,
+	frames: i64,
+	block_size: i32,
+	inputs: [^][^]f64,
+	outputs: [^][^]f64,
+	nevents: i32,
+	ev_pos: [^]i64,
+	ev_param: [^]u16,
+	ev_val: [^]f64,
+	ev_frac: [^]f32,
+) -> i32 {
+	context = runtime.default_context()
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_run: instance is null")}
+	if !n.started {return set_error(AH_ERR_STATE, "ah_run: ah_start was not called")}
+	if frames < 0 || frames > i64(max(i32)) {return set_error(AH_ERR_ARG, "ah_run: frames %d out of range", frames)}
+	bs := int(block_size)
+	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "ah_run: block size %d is not a power of two", block_size)}
+	d := n.def.desc
+	if d.num_out > 0 && frames > 0 {
+		if outputs == nil {return set_error(AH_ERR_ARG, "ah_run: outputs is null")}
+		for c in 0 ..< d.num_out {
+			if outputs[c] == nil {return set_error(AH_ERR_ARG, "ah_run: output %d is null", c)}
+		}
+	}
+	if nevents < 0 || (nevents > 0 && (ev_pos == nil || ev_param == nil || ev_val == nil)) {
+		return set_error(AH_ERR_ARG, "ah_run: bad events (nevents %d)", nevents)
+	}
+	for i in 0 ..< int(nevents) {
+		if ev_pos[i] < 0 {return set_error(AH_ERR_ARG, "ah_run: event %d at negative position %d", i, ev_pos[i])}
+		if i > 0 && ev_pos[i] < ev_pos[i - 1] {
+			return set_error(AH_ERR_ARG, "ah_run: events not sorted (event %d at %d after %d)", i, ev_pos[i], ev_pos[i - 1])
+		}
+		if int(ev_param[i]) >= d.num_params {
+			return set_error(AH_ERR_ARG, "ah_run: event %d: parameter index %d, the synthdef has %d", i, ev_param[i], d.num_params)
+		}
+		if ev_frac != nil && !(ev_frac[i] >= 0 && ev_frac[i] < 1) {
+			return set_error(AH_ERR_ARG, "ah_run: event %d: frac %v not in [0, 1)", i, ev_frac[i])
+		}
+	}
+
+	// Scratch, once per call: num_in + num_out block buffers and room for every event.
+	num_ch := d.num_in + d.num_out
+	scratch: [^]f64
+	if num_ch > 0 {
+		p, _ := mem.alloc(num_ch * bs * size_of(f64), core.BUFFER_ALIGN)
+		scratch = ([^]f64)(p)
+	}
+	defer free(scratch)
+	channels := make([][^]f64, num_ch)
+	defer delete(channels)
+	for c in 0 ..< num_ch {channels[c] = scratch[c * bs:]}
+	max_events := int(nevents) + len(n.held)
+	ev_mem, _ := mem.alloc(max(max_events, 1) * core.PARAM_EVENT_SIZE, core.BUFFER_ALIGN)
+	defer free(ev_mem)
+	events := ([^]u8)(ev_mem)
+
+	ctx := abi.Process_Ctx {
+		struct_size = size_of(abi.Process_Ctx),
+		inputs      = raw_data(channels),
+		outputs     = raw_data(channels[d.num_in:]),
+		events      = events,
+		services    = &n.services,
+	}
+
+	next_ev := 0
+	total := int(frames)
+	for pos := 0; pos < total; pos += bs {
+		len_ := min(bs, total - pos)
+		t0 := n.time
+
+		// Inputs, then zeroed outputs.
+		if num_ch > 0 {mem.zero(scratch, num_ch * bs * size_of(f64))}
+		if inputs != nil {
+			for c in 0 ..< d.num_in {
+				if src := inputs[c]; src != nil {
+					mem.copy(channels[c], src[pos:], len_ * size_of(f64))
+				}
+			}
+		}
+
+		// This block's events: [first, last).
+		first := next_ev
+		for next_ev < int(nevents) && ev_pos[next_ev] < i64(pos + len_) {next_ev += 1}
+		last := next_ev
+
+		start := 0
+		first_block := false
+		num_events := 0
+		if !n.running {
+			if n.start_time >= t0 + i64(len_) {
+				// Still pending: hold the events, output nothing.
+				for i in first ..< last {append(&n.held, Held_Event{ev_param[i], ev_val[i]})}
+				for c in 0 ..< d.num_out {mem.zero(outputs[c][pos:], len_ * size_of(f64))}
+				n.time += i64(len_)
+				continue
+			}
+			start = int(n.start_time - t0)
+			first_block = true
+			n.running = true
+			for h in n.held {
+				core.pack_param_event(&events[num_events * core.PARAM_EVENT_SIZE], h.index, h.value, i32(start), 0, 0)
+				num_events += 1
+			}
+			clear(&n.held)
+		}
+		for i in first ..< last {
+			off := int(ev_pos[i]) - pos
+			frac := ev_frac != nil ? ev_frac[i] : 0
+			if off < start {off, frac = start, 0} // before the start: applies at it, as for a pending node
+			core.pack_param_event(&events[num_events * core.PARAM_EVENT_SIZE], ev_param[i], ev_val[i], i32(off), frac, 0)
+			num_events += 1
+		}
+
+		ctx.frames = len_ - start
+		ctx.start = start
+		ctx.start_frac = first_block ? n.start_frac : 0
+		ctx.sample_time = t0
+		ctx.num_events = num_events
+		d.process(n.state, n.def.shared, &ctx)
+
+		// Mix as the engine does into a zeroed bus.
+		for c in 0 ..< d.num_out {
+			src := channels[d.num_in + c]
+			dst := outputs[c][pos:]
+			replace := out_channel_replaces(d, c)
+			for j in 0 ..< len_ {dst[j] = 0}
+			for j in start ..< len_ {
+				if replace {dst[j] = src[j]} else {dst[j] += src[j]}
+			}
+		}
+		n.time += i64(len_)
+	}
+	return i32(frames)
+}
+
+@(export)
+ah_fft_real :: proc "c" (n: i64, x: [^]f64, re: [^]f64, im: [^]f64) -> i32 {
+	context = runtime.default_context()
+	if x == nil || re == nil || im == nil {return set_error(AH_ERR_ARG, "ah_fft_real: null buffer")}
+	if n < 2 || n > 1 << dsp.MAX_FFT_LOG2 || n & (n - 1) != 0 {
+		return set_error(AH_ERR_ARG, "ah_fft_real: size %d is not a power of two in [2, 2^%d]", n, dsp.MAX_FFT_LOG2)
+	}
+	m := int(n)
+	work := make([]f64, 2 * m)
+	defer delete(work)
+	if !dsp.fft_real(m, x[:m], re[:m / 2 + 1], im[:m / 2 + 1], work) {
+		return set_error(AH_ERR_ARG, "ah_fft_real: fft_real refused size %d", n)
+	}
+	return 0
+}
+
+@(export)
+ah_window_fill :: proc "c" (kind: i32, n: i64, out: [^]f64) -> i32 {
+	context = runtime.default_context()
+	if n < 0 || (n > 0 && out == nil) {return set_error(AH_ERR_ARG, "ah_window_fill: bad buffer (n %d)", n)}
+	w: dsp.Window
+	switch kind {
+	case i32(dsp.Window.Rect):            w = .Rect
+	case i32(dsp.Window.Hann):            w = .Hann
+	case i32(dsp.Window.Blackman_Harris): w = .Blackman_Harris
+	case:
+		return set_error(AH_ERR_ARG, "ah_window_fill: unknown window kind %d", kind)
+	}
+	dsp.window_fill(w, out[:int(n)])
+	return 0
+}

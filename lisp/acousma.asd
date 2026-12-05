@@ -51,3 +51,23 @@ and play a tone; run them with `make test-realtime`, not `make test`."
              (let ((report (uiop:symbol-call :parachute :test :acousma/realtime-tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
                  (error "acousma/realtime-tests failed")))))
+
+(defsystem "acousma/measure"
+  :description "Measurement tools for Acousma: the offline synthdef harness
+(harness/harness.odin) and, built on it, test signals and measurements."
+  :depends-on ("acousma" "cffi")
+  :pathname "measure/"
+  :serial t
+  :components ((:file "package")
+               (:file "harness"))
+  :in-order-to ((test-op (test-op "acousma/measure-tests"))))
+
+(defsystem "acousma/measure-tests"
+  :description "Parachute tests for acousma/measure."
+  :depends-on ("acousma/measure" "acousma/tests" "parachute")
+  :pathname "tests/"
+  :components ((:file "measure-tests"))
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :acousma/measure-tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "acousma/measure-tests failed")))))

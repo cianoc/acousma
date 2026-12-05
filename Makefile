@@ -17,11 +17,11 @@ COLLECTION := -collection:engine=engine
 
 FIXTURE_DIRS := $(patsubst engine/testdata/%/,%,$(wildcard engine/testdata/*/))
 FIXTURE_LIBS := $(foreach d,$(FIXTURE_DIRS),build/fixtures/$(d).$(EXT))
-TEST_PKGS    := $(wildcard engine/core engine/dsp engine/driver engine/tests)
+TEST_PKGS    := $(wildcard engine/core engine/dsp engine/driver engine/tests harness)
 
-.PHONY: all engine client fixtures rt-probe bench-build test-odin test-lisp test-realtime test clean
+.PHONY: all engine client harness fixtures rt-probe bench-build test-odin test-lisp test-realtime test clean
 
-all: engine client
+all: engine client harness
 
 engine:
 	@mkdir -p build
@@ -30,6 +30,11 @@ engine:
 client:
 	@mkdir -p build
 	$(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT)
+
+# Offline synthdef harness (harness/harness.odin), loaded by the Lisp system acousma/measure.
+harness:
+	@mkdir -p build
+	$(ODIN) build harness -build-mode:dll $(COLLECTION) -out:build/libacousma_harness.$(EXT)
 
 fixtures: $(FIXTURE_LIBS)
 
@@ -48,19 +53,21 @@ endef
 $(foreach d,$(FIXTURE_DIRS),$(eval $(call FIXTURE_RULE,$(d))))
 
 # engine/tests launches build/acousma-engine and loads build/libacousma_client.<ext>.
-test-odin: engine client fixtures
+test-odin: engine client harness fixtures
 	@for p in $(TEST_PKGS); do \
 	  echo "== odin test $$p"; \
 	  $(ODIN) test $$p $(COLLECTION) || exit 1; \
 	done
 
-# Loads lisp/acousma.asd and runs (asdf:test-system :acousma); any failure or
-# error exits nonzero. The tests launch build/acousma-engine and load the client library.
+# Loads lisp/acousma.asd and runs (asdf:test-system :acousma) and
+# (asdf:test-system :acousma/measure); any failure or error exits nonzero. The
+# tests launch build/acousma-engine and load the client and harness libraries.
 SBCL ?= sbcl
-test-lisp: engine client fixtures
+test-lisp: engine client harness fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(handler-case (asdf:test-system :acousma/measure) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
 # Opens the audio device and plays a tone (macOS only for now); not part of `make test`.
