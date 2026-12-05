@@ -1,10 +1,10 @@
-# Acousma Patterns, Timelines and Scores — Design
+# Nami Patterns, Timelines and Scores — Design
 
 Status: draft for review (2026-12-05). Approach C was chosen: a separate track of plans that starts now, beside the engine work.
 
 ## Intent
 
-A musical layer for Acousma, written in Common Lisp, for both live-coded loops changed while they play and longer composed forms. One description of the music drives four outputs: the live engine, offline renders, MIDI files and notation (MusicXML and LilyPond).
+A musical layer for Nami, written in Common Lisp, for both live-coded loops changed while they play and longer composed forms. One description of the music drives four outputs: the live engine, offline renders, MIDI files and notation (MusicXML and LilyPond).
 
 It succeeds and replaces the user's two earlier libraries:
 - `sc-sequencers`, a stream-based pattern library for cl-collider;
@@ -33,7 +33,7 @@ Why: SuperCollider's pattern system becomes inconsistent and hard to reason abou
 ## Non-goals
 
 - Compatibility with SuperCollider patterns, cl-patterns or `sc-sequencers`. Good ideas are ported; APIs are not.
-- Driving anything other than Acousma. The library is part of Acousma. MIDI and notation are outputs, not other synthesis back-ends.
+- Driving anything other than Nami. The library is part of Nami. MIDI and notation are outputs, not other synthesis back-ends.
 - A graphical editor or piano roll.
 - Engraving beyond what MusicXML and LilyPond themselves do. We produce correct musical structure; layout is the notation program's job.
 
@@ -47,7 +47,7 @@ Why: SuperCollider's pattern system becomes inconsistent and hard to reason abou
 
 ## Constraints
 
-- **Part of the Acousma repository.** New ASDF systems live under `lisp/`; the pattern core has no dependency on the engine or client.
+- **Part of the Nami repository.** New ASDF systems live under `lisp/`; the pattern core has no dependency on the engine or client.
 - **The engine spec (`docs/spec.md`) is authoritative** for clocks, tempo maps, meter maps, transport, tuning objects and scheduling. This design adds to it only where stated in "Engine changes".
 - **Exact time.** All positions and durations are Lisp rationals (beats). Seconds and samples appear only in renderers.
 - **SBCL, Parachute for tests,** and the project's standing rules (spec changes approved first; never weaken a test; Linux check per plan).
@@ -135,7 +135,7 @@ The mini-notation covers Tidal's core syntax: sequences, `~` rests, `[ ]` subdiv
 
 ### Pitch and scales
 
-The `music-scales` model is ported into `acousma/scales` and extended:
+The `music-scales` model is ported into `nami-scales` and extended:
 - **Layers.** A **tuning** (ratios as exact rationals where given, cents, EDO, Scala `.scl`/`.kbm`, any period) underlies a **scale** (a tuning plus a root frequency, note names with alternative spellings and offsets), which underlies a **mode** (a subset of degrees with a root).
 - **Fractional degrees** interpolate in cents, as in the sketch.
 - **To add:** scale subsets, frequency → nearest note, and Scala import. The Scala parser is shared with the engine's tuning loader, or matches it.
@@ -255,11 +255,11 @@ There is no fixed target yet; the first plan measures and proposes one.
 
 ### Packaging
 
-ASDF systems under `lisp/`:
-- `acousma/scales`: tunings, scales, modes, pitch types, chords.
-- `acousma/patterns`: time, events, patterns, rhythm, generators, timelines. Depends on `acousma/scales`; no engine dependency.
-- `acousma/score`: the neutral score, notation model, MusicXML and LilyPond writers, and SMF writer.
-- `acousma/play`: the engine renderers and named players. Depends on `acousma` (the client).
+ASDF systems under `lisp/patterns/`, each in its own `.asd` file so this track never edits the engine's `nami.asd`:
+- `nami-scales`: tunings, scales, modes, pitch types, chords.
+- `nami-patterns`: time, events, patterns, rhythm, generators, timelines. Depends on `nami-scales`; no engine dependency.
+- `nami-score`: the neutral score, notation model, MusicXML and LilyPond writers, and SMF writer.
+- `nami-play`: the engine renderers and named players. Depends on `nami` (the client).
 
 ## Engine changes (spec additions, for plan 5)
 
