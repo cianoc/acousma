@@ -274,6 +274,50 @@ last RESET-BUILD-STATISTICS."
     (setf *build-max-running* *build-running*))
   nil)
 
+(defun run-odin-build (&key dir source library name flags-text extra-flags limit)
+  "Runs `odin build` on the package directory DIR, whose source is the file
+SOURCE (named in errors), at low priority on one thread with at most LIMIT
+builds running in the process, and renames the result to LIBRARY (a path in
+DIR) once complete. NAME is what a SYNTH-BUILD-ERROR names; EXTRA-FLAGS
+follow the flags of FLAGS-TEXT. Returns LIBRARY."
+  (let* ((scratch (merge-pathnames (format nil "build-~A.~A" (scratch-suffix) (shared-library-extension))
+                                   dir))
+         (flags (parse-odin-flags flags-text))
+         (command (append (priority-command)
+                          (list (uiop:native-namestring (odin-path))
+                                "build" (uiop:native-namestring dir))
+                          (unless (member "-build-mode:dll" flags :test #'string=)
+                            (list "-build-mode:dll"))
+                          (list "-thread-count:1"
+                                (format nil "-collection:engine=~A"
+                                        (uiop:native-namestring
+                                         (merge-pathnames "engine/" (repository-root))))
+                                (format nil "-out:~A" (uiop:native-namestring scratch)))
+                          flags
+                          *extra-odin-flags*
+                          extra-flags)))
+    (sb-ext:atomic-incf (car *odin-builds*))
+    (multiple-value-bind (output error-output code)
+        (handler-case
+            (progn
+              (note-build-started limit)
+              (unwind-protect
+                   (uiop:run-program command :output :string :error-output :string
+                                             :ignore-error-status t)
+                (note-build-finished)))
+          (error (e)
+            (error 'synth-build-error :name name :command command
+                                      :output (princ-to-string e)
+                                      :source (uiop:native-namestring source))))
+      (unless (and (eql code 0) (probe-file scratch))
+        (uiop:delete-file-if-exists scratch)
+        (error 'synth-build-error :name name :command command
+                                  :exit-code code
+                                  :output (concatenate 'string output error-output)
+                                  :source (uiop:native-namestring source)))
+      (rename-file scratch library)
+      library)))
+
 (defun build-synthdef-1 (name block-size limit)
   "The build behind BUILD-SYNTHDEF and BUILD-SYNTHDEFS. Builds synthdef NAME
 for BLOCK-SIZE, with at most LIMIT builds running in the process, and
@@ -290,13 +334,11 @@ holds no user-chosen name."
          (hash (sha-256-hex (synthdef-hash-input synthdef block-size flags-text)))
          (dir (merge-pathnames (make-pathname :directory (list :relative hash))
                                (synthdef-cache-directory)))
-         (ext (shared-library-extension))
-         (library (merge-pathnames (format nil "synth.~A" ext) dir)))
+         (library (merge-pathnames (format nil "synth.~A" (shared-library-extension)) dir)))
     (when (probe-file library)          ; a cache hit (only complete libraries get this name)
       (return-from build-synthdef-1 (values library hash)))
     (ensure-directories-exist dir)
-    (let ((source (merge-pathnames "synth.odin" dir))
-          (scratch (merge-pathnames (format nil "build-~A.~A" (scratch-suffix) ext) dir)))
+    (let ((source (merge-pathnames "synth.odin" dir)))
       (write-file-atomically
        source
        (with-output-to-string (s)
@@ -306,39 +348,54 @@ holds no user-chosen name."
                             :num-outputs (%synthdef-num-outputs synthdef)
                             :hash hash
                             :block-size block-size))))
-      (let* ((flags (parse-odin-flags flags-text))
-             (command (append (priority-command)
-                              (list (uiop:native-namestring (odin-path))
-                                    "build" (uiop:native-namestring dir))
-                              (unless (member "-build-mode:dll" flags :test #'string=)
-                                (list "-build-mode:dll"))
-                              (list "-thread-count:1"
-                                    (format nil "-collection:engine=~A"
-                                            (uiop:native-namestring
-                                             (merge-pathnames "engine/" (repository-root))))
-                                    (format nil "-out:~A" (uiop:native-namestring scratch)))
-                              flags
-                              *extra-odin-flags*
-                              (and *build-flags-hook*
-                                   (funcall *build-flags-hook* (%synthdef-name synthdef))))))
-        (sb-ext:atomic-incf (car *odin-builds*))
-        (multiple-value-bind (output error-output code)
-            (handler-case
-                (progn
-                  (note-build-started limit)
-                  (unwind-protect
-                       (uiop:run-program command :output :string :error-output :string
-                                                 :ignore-error-status t)
-                    (note-build-finished)))
-              (error (e)
-                (error 'synth-build-error :name (%synthdef-name synthdef) :command command
-                                          :output (princ-to-string e)
-                                          :source (uiop:native-namestring source))))
-          (unless (and (eql code 0) (probe-file scratch))
-            (uiop:delete-file-if-exists scratch)
-            (error 'synth-build-error :name (%synthdef-name synthdef) :command command
-                                      :exit-code code
-                                      :output (concatenate 'string output error-output)
-                                      :source (uiop:native-namestring source)))
-          (rename-file scratch library)
-          (values library hash))))))
+      (values (run-odin-build :dir dir :source source :library library
+                              :name (%synthdef-name synthdef) :flags-text flags-text
+                              :extra-flags (and *build-flags-hook*
+                                                (funcall *build-flags-hook* (%synthdef-name synthdef)))
+                              :limit limit)
+              hash))))
+
+;;; Batches (benchmark only: see tools/bench-build.sh)
+
+(defun %build-batch (names &key (block-size (default-block-size)) path)
+  "Builds one library holding every synthdef in NAMES and returns its path.
+Each descriptor's name and hash are that synthdef's own hash, as BUILD-SYNTHDEF
+gives it, and its package-level identifiers are prefixed s<k>_ (k the
+position in NAMES), so the output is that of a single build. PATH, the
+library to write, defaults to <cache>/<hash of the hashes>/synth.<ext>; its
+directory is the Odin package, so it should hold nothing else. Always builds.
+Internal and for the benchmark: nothing else calls it until the batching
+decision is made."
+  (check-type block-size (integer 1))
+  (let* ((synthdefs (mapcar #'find-synthdef names))
+         (flags-text (odin-flags-text))
+         (hashes (mapcar (lambda (d) (sha-256-hex (synthdef-hash-input d block-size flags-text)))
+                         synthdefs))
+         (library (or (and path (merge-pathnames path))
+                      (merge-pathnames (format nil "~A/synth.~A"
+                                               (sha-256-hex (format nil "~{~A~}" hashes))
+                                               (shared-library-extension))
+                                       (synthdef-cache-directory))))
+         (dir (make-pathname :name nil :type nil :version nil :defaults library))
+         (source (merge-pathnames "synth.odin" dir)))
+    (ensure-directories-exist dir)
+    (write-file-atomically
+     source
+     (with-output-to-string (s)
+       (with-standard-io-syntax
+         (emit-header s (sort (remove-duplicates
+                               (loop for d in synthdefs append (libm-functions-used (%synthdef-ir d)))
+                               :test #'string=)
+                              #'string<))
+         (emit-descriptor-table
+          s (loop for d in synthdefs
+                  for hash in hashes
+                  for k from 0
+                  collect (emit-synthdef-body s :name hash :ir (%synthdef-ir d)
+                                                :num-outputs (%synthdef-num-outputs d)
+                                                :hash hash :block-size block-size
+                                                :prefix (format nil "s~D_" k)))))))
+    (run-odin-build :dir dir :source source :library library
+                    :name (format nil "batch of ~{~S~^ ~}" (mapcar #'%synthdef-name synthdefs))
+                    :flags-text flags-text :limit 1)
+    library))

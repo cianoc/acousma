@@ -790,3 +790,60 @@ FREQ/sr)."
       (setf (aref x i) (sin (* 2 pi (/ (mod (* 300 i) 48000) 48000d0)))))
     (let ((got (am:alias-energy x 48000 300)))
       (true (< got -120) "pure 300 Hz sine alias energy ~A dB" got))))
+
+;;; Several synthdefs in one library (benchmark only: %BUILD-BATCH is called
+;;; by nothing but this test and tools/bench-build.sh).
+
+(defun define-batch-synthdefs ()
+  "Three synthdefs: the test tone, a sine with parameters, and a filter on an
+audio input. Returns their names."
+  (at::define-test-tone)
+  (ac:defsynth batch-sine ((freq 440d0) (amp 0.2d0))
+    (out 0 (* amp (sin-osc freq))))
+  (ac::define-synthdef 'batch-filter '((cutoff 1000d0) (q 0.707d0))
+                       '((out 0 (lpf (%input 0) cutoff q)))
+                       :internal t)
+  (list 'at::test-tone 'batch-sine 'batch-filter))
+
+(defparameter *batch-events*
+  '((at::test-tone (0 :cutoff 800d0) (17 :freq 330d0) (63 :q 2d0))
+    (batch-sine (0 :freq 550d0) (17 :amp 0.1d0) (63 :freq 660d0))
+    (batch-filter (0 :cutoff 2500d0) (17 :q 3d0) (63 :cutoff 400d0)))
+  "Parameter events for each synthdef of the batch test, at offsets 0, 17 and 63.")
+
+(define-test batch-matches-single-builds
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (define-batch-synthdefs))
+           (frames 96000)                 ; 2 s
+           (x (test-input-signal frames))
+           (batch (am:open-synthdef-library (ac::%build-batch names :block-size 64)
+                                            :block-size 64)))
+      (unwind-protect
+           (progn
+             (is = 3 (length (am:library-defs batch)))
+             (loop for name in names
+                   for def from 0
+                   for events = (rest (assoc name *batch-events*))
+                   for hash = (ac::synthdef-hash name 64)
+                   for info = (aref (am:library-defs batch) def)
+                   do (is string= hash (am:synthdef-info-name info))
+                      (let ((single (am:open-synthdef-library (ac:build-synthdef name :block-size 64)
+                                                              :block-size 64)))
+                        (unwind-protect
+                             (flet ((render (lib def)
+                                      (am:run-synthdef lib :def def :frames frames :events events
+                                                           :inputs (loop repeat (am:synthdef-info-num-in info)
+                                                                         collect x))))
+                               (let ((want (render single 0))
+                                     (got (render batch def)))
+                                 (is = (length want) (length got))
+                                 (loop for w in want
+                                       for g in got
+                                       for mismatches = (loop for i below frames
+                                                              count (/= (ac::double-bits (aref w i))
+                                                                        (ac::double-bits (aref g i))))
+                                       do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
+                                          (true (> (reduce #'max g :key #'abs) 0.01d0)
+                                                "~A output is silent" name))))
+                          (am:close-synthdef-library single)))))
+        (am:close-synthdef-library batch)))))
