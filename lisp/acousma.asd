@@ -15,6 +15,7 @@
                (:file "futures")
                (:file "server")
                (:file "compiler/ugens")
+               (:file "compiler/ugen-library")
                (:file "compiler/graph")
                (:file "compiler/defsynth")
                (:file "compiler/emit")

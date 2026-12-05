@@ -309,3 +309,72 @@ string) of UGEN's metadata."
 (define-test input-op-is-internal
   ;; (%input k) is not part of the user language.
   (fail (ac:defsynth uses-input () (out 0 (%input 0))) 'ac:synth-compile-error))
+
+;;; The first ugens (ugen-library.lisp) and the - and / graph ops
+
+(define-test first-ugens-metadata
+  (flet ((characteristic (ugen)
+           (let ((c (getf (ac:ugen-metadata ugen) :characteristic)))
+             (list (first c) (symbol-name (second c)))))
+         (input (ugen name key)
+           (getf (rest (ugen-input ugen name)) key)))
+    (dolist (u '(sin-osc saw pulse lpf hpf bpf onepole))
+      (true (ac:ugen-metadata u) "~A is not defined" u)
+      (is = 0 (getf (ac:ugen-metadata u) :latency) "~A latency" u))
+    (is equal '(:fundamental "FREQ") (characteristic 'sin-osc))
+    (is equal '(:fundamental "FREQ") (characteristic 'pulse))
+    (is equal '(:cutoff "FREQ") (characteristic 'hpf))
+    (is equal '(:center "FREQ") (characteristic 'bpf))
+    (is equal '(:cutoff "FREQ") (characteristic 'onepole))
+    (is equal '("sin" "floor") (getf (ac:ugen-metadata 'sin-osc) :libm))
+    (is equal '("exp") (getf (ac:ugen-metadata 'onepole) :libm))
+    (is eq :signal (input 'sin-osc "freq" :role))
+    (is equal '(0d0 24000d0) (input 'sin-osc "freq" :range))
+    (is equal '("FREQ" "WIDTH")
+        (mapcar (lambda (i) (symbol-name (first i))) (getf (ac:ugen-metadata 'pulse) :inputs)))
+    (is eq :signal (input 'pulse "width" :role))
+    (is equal '(0d0 1d0) (input 'pulse "width" :range))
+    (is = 0.5d0 (input 'pulse "width" :default))
+    (dolist (u '(hpf bpf))
+      (is equal '("IN" "FREQ" "Q")
+          (mapcar (lambda (i) (symbol-name (first i))) (getf (ac:ugen-metadata u) :inputs)))
+      (is eq :coef (input u "freq" :role))
+      (is equal '(10d0 24000d0) (input u "freq" :range))
+      (is eq :coef (input u "q" :role))
+      (is equal '(0.1d0 40d0) (input u "q" :range))
+      (is = 0.707d0 (input u "q" :default)))
+    (is equal '("IN" "FREQ")
+        (mapcar (lambda (i) (symbol-name (first i))) (getf (ac:ugen-metadata 'onepole) :inputs)))
+    (is eq :coef (input 'onepole "freq" :role))
+    (is equal '(1d0 24000d0) (input 'onepole "freq" :range))))
+
+(define-test subtraction-and-division-ir
+  (ac:defsynth arith ((a 1) (b 2) (c 3))
+    (out 0 (list (- a b c) (/ a b))))
+  (let ((ir (ac:synthdef-ir 'arith)))
+    ;; - folds left into binary nodes, keeping operand order.
+    (let ((subs (ir-ops ir :-)))
+      (is = 2 (length subs))
+      (is equal '(0 1) (cddr (first subs)))
+      (is equal (list (first (first subs)) 2) (cddr (second subs))))
+    (let ((divs (ir-ops ir :/)))
+      (is = 1 (length divs))
+      (is equal '(0 1) (cddr (first divs)))))
+  (fail (ac:defsynth bad-sub () (out 0 (- 1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-div () (out 0 (/ 1 2 3))) 'ac:synth-compile-error)
+  ;; - and / are reserved, like + and *.
+  (fail (ac::register-ugen '- '() :sample (lambda () '()) :reference (lambda (sr) sr)))
+  (fail (ac::register-ugen '/ '() :sample (lambda () '()) :reference (lambda (sr) sr))))
+
+(define-test divide-by-constant-zero
+  (let ((c (handler-case (progn (ac:defsynth bad () (out 0 (/ 1 0))) nil)
+             (ac:synth-compile-error (e) e))))
+    (true c "no synth-compile-error")
+    (when c
+      (is equal '(/ 1 0) (ac:synth-compile-error-form c))
+      (true (search "by zero" (ac:synth-compile-error-message c)) "~S does not say division by zero"
+            (ac:synth-compile-error-message c))
+      (true (search "(/ 1 0)" (princ-to-string c)) "~S does not name the form"
+            (princ-to-string c))))
+  (fail (ac:defsynth bad ((x 1)) (out 0 (/ x 0d0))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad ((x 1)) (out 0 (/ x -0d0))) 'ac:synth-compile-error))

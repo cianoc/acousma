@@ -133,3 +133,88 @@
                      (first mismatches))
                (true (> (reduce #'max got :key #'abs) 0.1d0))))
         (am:close-synthdef-library lib)))))
+
+;;; Each ugen's emitted code against its reference, bit for bit: the test
+;;; wrapper at default parameters, with an event at sample 3000 setting every
+;;; :coef input to another in-range value; unranged :signal inputs read
+;;; TEST-INPUT-SIGNAL.
+
+(defparameter *event-values* '(("FREQ" . 2500d0) ("Q" . 3d0))
+  "The value each :coef input (by name) takes at the event.")
+
+(defun check-ugen-matches-reference (ugen &key (frames 8192) (event-at 3000))
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((meta (ac:ugen-metadata ugen))
+           (inputs (getf meta :inputs))
+           (x (test-input-signal frames))
+           (events
+             (loop for (name . spec) in inputs
+                   when (eq (getf spec :role) :coef)
+                     collect (let ((v (cdr (assoc (symbol-name name) *event-values*
+                                                  :test #'string=)))
+                                   (range (getf spec :range)))
+                               (true v "no event value for ~A" name)
+                               (true (< (first range) v (second range)) "~A out of range" name)
+                               (true (/= v (getf spec :default)) "~A unchanged" name)
+                               (list event-at (intern (symbol-name name) :keyword) v))))
+           (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef ugen :block-size 64))
+                                          :block-size 64)))
+      (unwind-protect
+           (let* ((num-in (am:synthdef-info-num-in (aref (am:library-defs lib) 0)))
+                  (got (first (am:run-synthdef lib :frames frames
+                                                   :inputs (loop repeat num-in collect x)
+                                                   :events events)))
+                  (ref (funcall (getf meta :reference) 48000d0)))
+             (is = frames (length got))
+             (flet ((input-values (i)
+                      ;; Every input's value at sample I, in declaration order.
+                      (loop for (name . spec) in inputs
+                            for event = (find (intern (symbol-name name) :keyword) events
+                                              :key #'second)
+                            collect (cond ((and event (>= i event-at)) (third event))
+                                          ((or (eq (getf spec :role) :coef) (getf spec :range))
+                                           (ac::ugen-input-default (cons name spec)))
+                                          (t (aref x i))))))
+               (let ((mismatches
+                       (loop for i below frames
+                             for want = (funcall ref (input-values i))
+                             unless (= (ac::double-bits want) (ac::double-bits (aref got i)))
+                               collect (list i (aref got i) want))))
+                 (true (null mismatches) "~A: ~D samples differ, first ~S" ugen
+                       (length mismatches) (first mismatches))))
+             (true (> (reduce #'max got :key #'abs) 0.05d0) "~A output is silent" ugen))
+        (am:close-synthdef-library lib)))))
+
+(define-test sin-osc-matches-reference (check-ugen-matches-reference 'sin-osc))
+(define-test saw-matches-reference (check-ugen-matches-reference 'saw))
+(define-test pulse-matches-reference (check-ugen-matches-reference 'pulse))
+(define-test lpf-matches-reference (check-ugen-matches-reference 'lpf))
+(define-test hpf-matches-reference (check-ugen-matches-reference 'hpf))
+(define-test bpf-matches-reference (check-ugen-matches-reference 'bpf))
+(define-test onepole-matches-reference (check-ugen-matches-reference 'onepole))
+
+(define-test subtraction-and-division-match
+  ;; Audio-rate (saw) and control-rate operands, n-ary -, and / by a parameter.
+  (at::with-scratch-synthdef-cache (cache)
+    (ac:defsynth at::arith-run ((freq 300d0) (d 3d0) (c 0.25d0))
+      (out 0 (list (- (saw freq) c 0.125d0) (/ (saw freq) d) (- d c) (/ c d))))
+    (let ((lib (am:open-synthdef-library (ac:build-synthdef 'at::arith-run :block-size 64)
+                                         :block-size 64)))
+      (unwind-protect
+           (let* ((frames 1000)
+                  (outs (am:run-synthdef lib :frames frames :events '((500 :d 7d0))))
+                  (saw (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0)))
+             (is = 4 (length outs))
+             (let ((mismatches '()))
+               (dotimes (i frames)
+                 (let* ((s (funcall saw (list 300d0)))
+                        (d (if (< i 500) 3d0 7d0))
+                        (want (list (- (- s 0.25d0) 0.125d0) (/ s d) (- d 0.25d0) (/ 0.25d0 d))))
+                   (loop for w in want
+                         for o in outs
+                         for ch from 0
+                         unless (= (ac::double-bits w) (ac::double-bits (aref o i)))
+                           do (push (list ch i (aref o i) w) mismatches))))
+               (true (null mismatches) "~D samples differ, first ~S"
+                     (length mismatches) (first (last mismatches)))))
+        (am:close-synthdef-library lib)))))

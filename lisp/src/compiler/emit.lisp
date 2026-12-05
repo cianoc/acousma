@@ -25,10 +25,10 @@
                 (:const :const)
                 (:param :control)
                 (:input :audio)
-                ((:+ :*) (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
-                           (cond ((member :audio rs) :audio)
-                                 ((member :control rs) :control)
-                                 (t :const))))
+                ((:+ :- :* :/) (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
+                                 (cond ((member :audio rs) :audio)
+                                       ((member :control rs) :control)
+                                       (t :const))))
                 (:out nil)
                 (t (if (find-ugen-by-op op)
                        :audio
@@ -53,10 +53,10 @@ and the constants, nested in IR order (one operation per node)."
     (ecase op
       (:const (format nil "n~D" id))
       (:param (format nil "s.p[~D]" (first operands)))
-      ((:+ :*) (format nil "(~A ~A ~A)"
-                       (control-expression ir (first operands))
-                       (symbol-name op)
-                       (control-expression ir (second operands)))))))
+      ((:+ :- :* :/) (format nil "(~A ~A ~A)"
+                             (control-expression ir (first operands))
+                             (symbol-name op)
+                             (control-expression ir (second operands)))))))
 
 (defun node-ugen-code (node ref &optional (coef-ref ref))
   "For the ugen NODE (id op . operands): (values coefficient-lines
@@ -261,8 +261,8 @@ STREAM. HASH is the 64-digit hex content hash."
              stream 2
              (case op
                (:input (list (format nil "n~D := i~D[i]" id (first operands))))
-               ((:+ :*) (list (format nil "n~D := ~A ~A ~A" id (funcall ref (first operands))
-                                      (symbol-name op) (funcall ref (second operands)))))
+               ((:+ :- :* :/) (list (format nil "n~D := ~A ~A ~A" id (funcall ref (first operands))
+                                            (symbol-name op) (funcall ref (second operands)))))
                (t (multiple-value-bind (coefficient-lines sample-lines) (node-ugen-code node ref)
                     (append (unless (funcall state-coefficients-p node) coefficient-lines)
                             sample-lines))))))))

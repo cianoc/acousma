@@ -32,7 +32,9 @@ PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH)."
 are double-floats, numbered from 0 in the order written. The BODY forms are
 (OUT bus signal) or (OUT bus (LIST signal ...)), BUS a literal integer and a
 list giving consecutive channels. Signals are numbers, parameter names,
-(SAW freq), (LPF in freq q), (+ a b ...) and (* a b ...).
+ugen calls such as (SAW freq), (SIN-OSC freq), (PULSE freq width), (LPF in
+freq q), (HPF in freq q), (BPF in freq q) and (ONEPOLE in freq) (see
+ugen-library.lisp), (+ a b ...), (- a b ...), (* a b ...) and (/ a b).
 
 The definition is compiled to the graph IR when the DEFSYNTH form is
 evaluated (anything else in the body is a SYNTH-COMPILE-ERROR then);

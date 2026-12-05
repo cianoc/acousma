@@ -7,9 +7,11 @@
 ;;;;   (id :param index name default min max)  the same, with a range (internal synthdefs)
 ;;;;   (id :const value)                a double-float constant
 ;;;;   (id :input k)                    audio input channel K (internal synthdefs: (%input k))
-;;;;   (id :<ugen> input ...)           a ugen (see ugens.lisp), e.g. (id :lpf in freq q);
+;;;;   (id :<ugen> input ...)           a ugen (see ugen-library.lisp), e.g. (id :lpf in freq q);
 ;;;;                                    inputs are node ids
 ;;;;   (id :+ a b)  (id :* a b)         n-ary + and * fold left into binary nodes
+;;;;   (id :- a b)                      n-ary - (two or more arguments) folds left too
+;;;;   (id :/ a b)                      binary /; a divisor that is the constant 0 is an error
 ;;;;   (id :out bus channel ...)        BUS is a literal integer; channels are node ids
 ;;;;
 ;;;; Identical subexpressions are shared: every node but :out is interned on
@@ -119,6 +121,19 @@ exists (when INTERN)."
           (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args))
                 (kop (if (string= name "+") :+ :*)))
             (reduce (lambda (a b) (add-node graph kop (list a b))) ids)))
+         ((string= name "-")
+          (when (< (length args) 2)
+            (compile-error form "- needs at least two arguments (there is no negation)."))
+          (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args)))
+            (reduce (lambda (a b) (add-node graph :- (list a b))) ids)))
+         ((string= name "/")
+          (unless (= (length args) 2)
+            (compile-error form "/ takes 2 arguments, got ~D." (length args)))
+          (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args)))
+            (let ((divisor (aref (graph-nodes graph) (second ids))))
+              (when (and (eq (second divisor) :const) (zerop (third divisor)))
+                (compile-error form "Division by zero in ~S." form)))
+            (add-node graph :/ ids)))
          ((find-ugen op)
           (let* ((ugen (find-ugen op))
                  (arity (length (ugen-inputs ugen))))

@@ -3,9 +3,10 @@
 ;;;; The ugen registry. A ugen is defined once with DEFINE-UGEN: its inputs
 ;;;; (with roles, ranges and defaults), its state, the Odin it lowers to, a
 ;;;; pure-Lisp reference implementation, and metadata the test framework reads
-;;;; (latency, characteristic frequency, ...). Everything is f64, and the
-;;;; operation order of a ugen's Odin is the contract with its reference: change
-;;;; neither without changing both (and the ugen's :VERSION).
+;;;; (latency, characteristic frequency, ...). The ugens themselves are in
+;;;; ugen-library.lisp. Everything is f64, and the operation order of a ugen's
+;;;; Odin is the contract with its reference: change neither without changing
+;;;; both (and the ugen's :VERSION).
 ;;;;
 ;;;; libm functions are declared as foreign procs (m_<name>): they are the same
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
@@ -112,7 +113,7 @@ they work from any package.")
                                        description (version 1) libm)
   "Checks and registers ugen NAME; the function behind DEFINE-UGEN. Returns NAME."
   (check-type name (and symbol (not null) (not keyword)))
-  (when (member (symbol-name name) '("+" "*" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT")
+  (when (member (symbol-name name) '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT")
                 :test #'string=)
     (error "define-ugen: ~S names a built-in operator or IR op." name))
   (let ((inputs (mapcar (lambda (spec) (normalize-ugen-input name spec)) inputs)))
@@ -273,86 +274,3 @@ version, state, libm functions and code for placeholder operands."
   (sort (remove-duplicates (loop for u in (ugens-used ir) append (copy-list (ugen-libm u)))
                            :test #'string=)
         #'string<))
-
-;;; The ugens of plan 1, unchanged in code.
-
-(define-ugen saw ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
-  ;; Phase starts at 0. Each sample: y = 2*phase - 1, then phase += freq / sr,
-  ;; then phase -= floor(phase).
-  :state (phase)
-  :sample (lambda (freq)
-            (list "$out := (2 * $phase) - 1"
-                  (format nil "$phase += ~A / sr" freq)
-                  "$phase -= m_floor($phase)"))
-  :reference (lambda (sr)
-               (let ((sr (coerce sr 'double-float))
-                     (phase 0d0))
-                 (declare (type double-float sr phase))
-                 (lambda (inputs)
-                   (let ((freq (coerce (first inputs) 'double-float))
-                         (y (- (* 2d0 phase) 1d0)))
-                     (declare (type double-float freq y))
-                     (incf phase (/ freq sr))
-                     (decf phase (ffloor phase))
-                     y))))
-  :characteristic (:fundamental freq)
-  :libm ("floor")
-  :description "Naive (aliasing) sawtooth from -1 to 1, rising.")
-
-(defun lpf-reference-coefficients (freq q sr)
-  "(values a1 a2 a3) of the Cytomic SVF, in the emitted order."
-  (declare (type double-float freq q sr))
-  (let* ((g (tan (/ (* pi (min freq (* 0.49d0 sr))) sr)))
-         (k (/ 1d0 q))
-         (a1 (/ 1d0 (+ 1d0 (* g (+ g k)))))
-         (a2 (* g a1))
-         (a3 (* g a2)))
-    (values a1 a2 a3)))
-
-(define-ugen lpf ((in)
-                  (freq :role :coef :range (10d0 24000d0) :default 1000d0 :units "Hz")
-                  (q :role :coef :range (0.1d0 40d0) :default 0.707d0))
-  ;; Cytomic/TPT state-variable lowpass. Coefficients: g = tan(pi *
-  ;; min(freq, 0.49*sr) / sr), k = 1 / q, a1 = 1 / (1 + g*(g + k)),
-  ;; a2 = g*a1, a3 = g*a2. Each sample: v3 = x - ic2, v1 = a1*ic1 + a2*v3,
-  ;; v2 = ic2 + a2*ic1 + a3*v3, ic1 = 2*v1 - ic1, ic2 = 2*v2 - ic2, y = v2.
-  :state (ic1 ic2)
-  :coefficients (lambda (freq q)
-                  (list (format nil "$g := m_tan((~A * min(~A, ~A * sr)) / sr)"
-                                (odin-f64 pi) freq (odin-f64 0.49d0))
-                        (format nil "$k := 1 / ~A" q)
-                        "$a1 := 1 / (1 + ($g * ($g + $k)))"
-                        "$a2 := $g * $a1"
-                        "$a3 := $g * $a2"))
-  :sample (lambda (x)
-            (list (format nil "$v3 := ~A - $ic2" x)
-                  "$v1 := ($a1 * $ic1) + ($a2 * $v3)"
-                  "$v2 := ($ic2 + ($a2 * $ic1)) + ($a3 * $v3)"
-                  "$ic1 = (2 * $v1) - $ic1"
-                  "$ic2 = (2 * $v2) - $ic2"
-                  "$out := $v2"))
-  :reference (lambda (sr)
-               (let ((sr (coerce sr 'double-float))
-                     (ic1 0d0) (ic2 0d0) (a1 0d0) (a2 0d0) (a3 0d0)
-                     (last-freq nil) (last-q nil))
-                 (declare (type double-float sr ic1 ic2 a1 a2 a3))
-                 (lambda (inputs)
-                   (destructuring-bind (x freq q) inputs
-                     (let ((x (coerce x 'double-float))
-                           (freq (coerce freq 'double-float))
-                           (q (coerce q 'double-float)))
-                       (declare (type double-float x freq q))
-                       ;; Recompute at start and whenever freq or q changes.
-                       (unless (and (eql freq last-freq) (eql q last-q))
-                         (multiple-value-setq (a1 a2 a3) (lpf-reference-coefficients freq q sr))
-                         (setf last-freq freq last-q q))
-                       (let* ((v3 (- x ic2))
-                              (v1 (+ (* a1 ic1) (* a2 v3)))
-                              (v2 (+ (+ ic2 (* a2 ic1)) (* a3 v3))))
-                         (declare (type double-float v3 v1 v2))
-                         (setf ic1 (- (* 2d0 v1) ic1)
-                               ic2 (- (* 2d0 v2) ic2))
-                         v2))))))
-  :characteristic (:cutoff freq)
-  :libm ("tan")
-  :description "Cytomic state-variable lowpass, 12 dB/octave.")
