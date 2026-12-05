@@ -52,12 +52,15 @@ endif
 # compiled against Odin's miniaudio.h (the Odin declarations of ma_context and
 # ma_device are wrong on linux-arm64; see engine/driver/ma_info.odin). Every
 # platform; engine/driver imports build/libacousma_ma_info.a.
+# Both rebuild when ma_info.c or Odin's miniaudio.h changes (an Odin upgrade).
 CC ?= cc
 AR ?= ar
+MINIAUDIO_H = $(ODIN_ROOT)vendor/miniaudio/src/miniaudio.h
 ma-info: build/libacousma_ma_info.a
-build/libacousma_ma_info.a: engine/driver/ma_info.c
+build/ma_info.o: engine/driver/ma_info.c $(MINIAUDIO_H)
 	@mkdir -p build
-	$(CC) -c -O2 -fPIC -I'$(ODIN_ROOT)vendor/miniaudio/src' engine/driver/ma_info.c -o build/ma_info.o
+	$(CC) -c -O2 -fPIC -I'$(ODIN_ROOT)vendor/miniaudio/src' engine/driver/ma_info.c -o $@
+build/libacousma_ma_info.a: build/ma_info.o
 	rm -f $@
 	$(AR) rcs $@ build/ma_info.o
 

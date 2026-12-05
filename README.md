@@ -11,8 +11,9 @@ it through shared-memory rings.
   small helper through which the engine reads miniaudio's structs.
 - SBCL.
 - Quicklisp, with these libraries available: `cffi` and `bordeaux-threads`
-  (needed by `acousma`), and `parachute` (needed only by the tests).
-  `ironclad` is not used.
+  (needed by `acousma`), and `parachute` (needed by the tests and, at run
+  time, by `acousma/measure`, whose `deftest-ugen` and contract tests are
+  Parachute tests). `ironclad` is not used.
 - Real-time audio (the `:miniaudio` driver) works on macOS arm64 and on
   Linux, where miniaudio picks PulseAudio, ALSA or JACK. On Linux `make`
   first builds Odin's `vendor/miniaudio` static library (`make miniaudio-lib`),
@@ -30,9 +31,14 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
 
 ## Build and test
 
-    make                 # builds the engine and the client library into build/
+    make                 # builds into build/: the engine, the client library,
+                         # the offline harness (libacousma_harness) and the
+                         # miniaudio helper libacousma_ma_info.a (cc and ar)
     make test            # engine and Lisp tests; opens no audio device
     make test-realtime   # plays a one-second tone through the speakers
+    make test-loopback   # latency through a loopback device (macOS, BlackHole 2ch:
+                         # `brew install blackhole-2ch`); opens audio devices
+    make bench-build     # best-of-5 clean build times of synthdef libraries
 
 On Linux, `tools/linux-check.sh` runs `make && make test`, starts PulseAudio
 with a null sink (`acousma_null`) and runs `make test-realtime` against it, so
@@ -52,4 +58,26 @@ From the repository root, in an SBCL REPL:
     (acousma:quit)
 
 `boot` uses the real-time `:miniaudio` driver by default; pass
-`:driver :null` to open no audio device.
+`:driver :null` to open no audio device. `(acousma:boot :device "BlackHole")`
+picks the playback device by a case-insensitive match on its name (a name
+equal to it, else the one name containing it); the engine's own flag is
+`build/acousma-engine --driver miniaudio --device NAME`. If the name matches
+no device, or several, the engine's message lists the device names.
+
+## Measuring ugens
+
+The system `acousma/measure` runs synthdef libraries offline through the
+harness (`build/libacousma_harness`, built by `make`), with no engine process
+and no audio device, and measures them: frequency response, THD, THD+N,
+alias energy, latency, cost. It also defines `deftest-ugen` and the contract
+tests generated from ugen metadata (as Parachute tests, so it needs
+`parachute`). From the repository root:
+
+    (asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))
+    (asdf:load-system :acousma/measure)
+    (let ((r (acousma/measure:measure-response '(lpf :freq 1000 :q 0.707d0))))
+      (acousma/measure:magnitude-at r 1000))   ; about -3.01 dB
+
+The package has no global nickname; give it a package-local one, e.g.
+`(:local-nicknames (#:am #:acousma/measure))`. `(asdf:test-system
+:acousma/measure)` runs its tests and the contract tests.
