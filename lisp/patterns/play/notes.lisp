@@ -197,7 +197,8 @@ be a number and a parameter of the instrument, and ARGS is a fresh plist of
 them in key order. The note starts at the whole's start plus :nudge (beats)
 and lasts the whole's length times :legato (default 1). :rest true gives no
 notes. Signals BAD-EVENT for a value that is not a fields map, a missing or
-undefined :instrument, a non-numeric field or a non-positive :legato, and
+undefined :instrument, a non-numeric field, a non-positive or non-numeric
+:legato, a non-numeric :nudge, an :instrument that is not a symbol, and
 UNKNOWN-PARAMETER for a field the instrument lacks.
 
 Examples:

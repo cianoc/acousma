@@ -72,15 +72,17 @@ trial is built (in the caller's thread, so the scheduler rarely compiles),
 then the player is published, and the values are :SCHEDULED and the swap
 beat: the boundary the trial assumed, or a later one if the scheduler has
 sent past it meanwhile. A new name starts at the swap beat; a replaced
-player plays the old pattern up to it. The trial runs outside the scheduler's lock, so a pattern function may
-call this API. A failed trial does not start the scheduler.
+player plays the old pattern up to it. The trial runs outside the scheduler's
+lock, so a pattern function may call this API. A failed trial does not start
+the scheduler. An instrument whose build fails is only logged: the status is
+still :SCHEDULED, and the notes that use it are logged as they fail.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
 that note is skipped.
 
 Examples:
-  (let ((engine:*server* nil))
+  (let ((engine:*server* nil) (nami-play::*scheduler* nil))
     (handler-case (play-pattern 'lead (fields :instrument 'sine :freq 440))
       (play-error () :no-engine)))
   => :NO-ENGINE"
@@ -171,7 +173,9 @@ Examples:
   "Returns three counts from the scheduler (zeros when none has run): LATE,
 notes sent after their onset had passed; DROPPED, notes more than *LOOKAHEAD*
 past their onset when their window rendered, which were not sent; and
-ENGINE-LATE, the engine's :LATE notifications while the scheduler ran.
+ENGINE-LATE, the engine's :LATE notifications while the scheduler ran. A note
+exactly one *LOOKAHEAD* late counts as LATE, not DROPPED. The counts of a
+stopped scheduler stay readable until a new one starts.
 
 Examples:
   (multiple-value-list (late-count))
@@ -199,8 +203,8 @@ Examples:
 (defun shutdown-scheduler ()
   "Stops the scheduler: its thread finishes its step and is joined, the
 players are dropped, and the engine client's notification hook is restored.
-The join waits at most 5 seconds; a thread still busy after that (a note or a
-build that hangs) is logged with a warning and left to finish its step, and
+The join waits at most a set time (by default 5 seconds); a thread still busy
+after that (a note or a build that hangs) is logged with a warning and left to finish its step, and
 the scheduler is stopped all the same.
 Notes already sent end with their own frees. Doing it again, or with no
 scheduler, does nothing. Returns NIL.

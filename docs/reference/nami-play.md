@@ -34,7 +34,8 @@ be a number and a parameter of the instrument, and ARGS is a fresh plist of
 them in key order. The note starts at the whole's start plus :nudge (beats)
 and lasts the whole's length times :legato (default 1). :rest true gives no
 notes. Signals BAD-EVENT for a value that is not a fields map, a missing or
-undefined :instrument, a non-numeric field or a non-positive :legato, and
+undefined :instrument, a non-numeric field, a non-positive or non-numeric
+:legato, a non-numeric :nudge, an :instrument that is not a symbol, and
 UNKNOWN-PARAMETER for a field the instrument lacks.
 
 Examples:
@@ -62,7 +63,9 @@ Examples:
 Returns three counts from the scheduler (zeros when none has run): LATE,
 notes sent after their onset had passed; DROPPED, notes more than *LOOKAHEAD*
 past their onset when their window rendered, which were not sent; and
-ENGINE-LATE, the engine's :LATE notifications while the scheduler ran.
+ENGINE-LATE, the engine's :LATE notifications while the scheduler ran. A note
+exactly one *LOOKAHEAD* late counts as LATE, not DROPPED. The counts of a
+stopped scheduler stay readable until a new one starts.
 
 Examples:
 
@@ -234,8 +237,10 @@ trial is built (in the caller's thread, so the scheduler rarely compiles),
 then the player is published, and the values are :SCHEDULED and the swap
 beat: the boundary the trial assumed, or a later one if the scheduler has
 sent past it meanwhile. A new name starts at the swap beat; a replaced
-player plays the old pattern up to it. The trial runs outside the scheduler's lock, so a pattern function may
-call this API. A failed trial does not start the scheduler.
+player plays the old pattern up to it. The trial runs outside the scheduler's
+lock, so a pattern function may call this API. A failed trial does not start
+the scheduler. An instrument whose build fails is only logged: the status is
+still :SCHEDULED, and the notes that use it are logged as they fail.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
@@ -244,7 +249,7 @@ that note is skipped.
 Examples:
 
 ```lisp
-(let ((engine:*server* nil))
+(let ((engine:*server* nil) (nami-play::*scheduler* nil))
   (handler-case (play-pattern 'lead (fields :instrument 'sine :freq 440))
     (play-error () :no-engine)))
 => :NO-ENGINE
@@ -273,7 +278,8 @@ Returns PATH, or NIL if the render was aborted (see below). The file lasts
 BEATS at BPM beats a minute, plus TAIL seconds (default 1) for the notes' ends
 and any ringing. BEATS, BPM and TAIL are exact rationals (a
 float signals TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are
-positive and TAIL not negative. SEED is the integer seed of the pattern's random
+positive and TAIL not negative; a missing or non-positive BEATS, a non-positive
+BPM or a negative TAIL signals PLAY-ERROR. SEED is the integer seed of the pattern's random
 choices, SAMPLE-RATE the file's rate in Hz and FORMAT the engine's sample
 format, :F32 or :F64. The duration is computed exactly, and becomes frames only
 as the engine rounds it.
@@ -291,12 +297,17 @@ what is checked before it starts; the engine example renders one beat.
 Examples (engine):
 
 ```lisp
-(let ((path (merge-pathnames "nami-play-doc-render.wav" (uiop:temporary-directory))))
+(let ((path (merge-pathnames (format nil "nami-play-doc-~36R.wav"
+                                     (random (expt 36 8) (make-random-state t)))
+                             (uiop:temporary-directory))))
   (engine:defsynth render-doc-tone ((freq 440)) (out 0 (* 1/4 (sin-osc freq))))
   (unwind-protect
-       (equal (render-pattern (pure (fields :instrument 'render-doc-tone :freq 440))
-                              path :beats 1)
-              path)
+       (and (equal (render-pattern (pure (fields :instrument 'render-doc-tone :freq 440))
+                                   path :beats 1)
+                   path)
+            (probe-file path)
+            (plusp (with-open-file (s path :element-type '(unsigned-byte 8))
+                     (file-length s))))
     (uiop:delete-file-if-exists path)))
 => T
 ```
@@ -367,8 +378,8 @@ Examples:
 
 Stops the scheduler: its thread finishes its step and is joined, the
 players are dropped, and the engine client's notification hook is restored.
-The join waits at most 5 seconds; a thread still busy after that (a note or a
-build that hangs) is logged with a warning and left to finish its step, and
+The join waits at most a set time (by default 5 seconds); a thread still busy
+after that (a note or a build that hangs) is logged with a warning and left to finish its step, and
 the scheduler is stopped all the same.
 Notes already sent end with their own frees. Doing it again, or with no
 scheduler, does nothing. Returns NIL.

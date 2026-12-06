@@ -221,3 +221,30 @@ note's end (half a beat after its onset) to the next onset."
       (let ((nami-play::*scheduler* nil) (nami-play::*tempo* 120))
         (uiop:symbol-call :nami-patterns/doc-tools :run-doc-examples "nami-play"
                           :engine t))))
+
+;;; The getting-started guide and the README run as written, on a :null engine
+;;; (the guide's own boot block is `lisp no-run`). The guide leaves a player
+;;; running on the global scheduler and a WAV file in the temporary directory;
+;;; both are cleaned up here.
+(defun repository-file (relative)
+  (merge-pathnames relative
+                   (asdf:system-relative-pathname :nami-play "../../")))
+
+(define-test guide-examples
+  :parent nami-play/engine-tests
+  (let ((guide (repository-file "docs/guides/getting-started.md"))
+        (readme (repository-file "lisp/patterns/README.md"))
+        (wav (merge-pathnames "nami-play-tutorial.wav" (uiop:temporary-directory))))
+    (nami-play::call-with-null-engine
+     (lambda (server)
+       (declare (ignore server))
+       (unwind-protect
+            (progn
+              (is equal '()
+                  (uiop:symbol-call :nami-patterns/doc-tools :run-guide-examples guide
+                                    :engine t :system "nami-play"))
+              (is equal '()
+                  (uiop:symbol-call :nami-patterns/doc-tools :run-guide-examples readme
+                                    :engine t)))
+         (nami-play:shutdown-scheduler)
+         (uiop:delete-file-if-exists wav))))))
