@@ -37,9 +37,15 @@ Examples:
       players))
 
 (defun note-error-key (player condition)
-  (list (player-name player) (type-of condition)
-        (handler-case (princ-to-string condition)
-          (error () "(unprintable condition)"))))
+  "The log key of CONDITION for PLAYER. A BAD-EVENT's report holds the event,
+with times that differ on every occurrence, so its key uses the reason and
+field instead and stays the same across occurrences."
+  (if (typep condition 'bad-event)
+      (list (player-name player) (type-of condition)
+            (bad-event-reason condition) (bad-event-field condition))
+      (list (player-name player) (type-of condition)
+            (handler-case (princ-to-string condition)
+              (error () "(unprintable condition)")))))
 
 (defun name-bad-event (player condition)
   "Fills in the player of a BAD-EVENT that does not have one."
@@ -95,28 +101,38 @@ the window it starts in. When LIVE, an error in a player's query is logged on
 LOG and that player is skipped for the window, and an error in a note is
 logged and that note skipped. When not LIVE, a note error is signalled with
 the restarts SKIP-EVENT and ABORT (abandon the window, returning the count so
-far) and a query error is signalled. A BAD-EVENT then names the player."
+far) and a query error is signalled. A BAD-EVENT then names the player. An
+empty window (FROM-BEAT = TO-BEAT) sends nothing and queries nothing; one that
+ends before it starts signals BAD-SPAN, live or not."
+  (when (> from-beat to-beat)
+    (error 'bad-span :start from-beat :end to-beat
+                     :detail "the window must not end before it starts"))
+  (when (= from-beat to-beat)
+    (return-from render-window 0))
   (let ((count 0))
-    (restart-case
-        (dolist (player (player-list players))
-          (dolist (segment (render-segments player from-beat to-beat))
-            (destructuring-bind (pattern from to) segment
-              (let ((events (if live
-                                (handler-case (player-query player pattern from to)
-                                  (error (c)
-                                    (log-error log (note-error-key player c) c
-                                               :player (player-name player))
-                                    nil))
-                                (player-query player pattern from to))))
-                (dolist (event events)
-                  (when (event-onset-p event)
-                    (incf count (send-event player event transport backend log live)))))))
-          (when (and (player-pending player) (< (player-swap-beat player) to-beat))
-            (setf (player-current player) (player-pending player)
-                  (player-pending player) nil)))
-      (abort ()
-        :report "Abandon this window."
-        nil))
+    (flet ((render ()
+             (dolist (player (player-list players))
+               (dolist (segment (render-segments player from-beat to-beat))
+                 (destructuring-bind (pattern from to) segment
+                   (let ((events (if live
+                                     (handler-case (player-query player pattern from to)
+                                       (error (c)
+                                         (log-error log (note-error-key player c) c
+                                                    :player (player-name player))
+                                         nil))
+                                     (player-query player pattern from to))))
+                     (dolist (event events)
+                       (when (event-onset-p event)
+                         (incf count (send-event player event transport backend log live)))))))
+               (when (and (player-pending player) (< (player-swap-beat player) to-beat))
+                 (setf (player-current player) (player-pending player)
+                       (player-pending player) nil)))))
+      (if live
+          (render)
+          (restart-case (render)
+            (abort ()
+              :report "Abandon this window."
+              nil))))
     count))
 
 (defun replace-player (table name pattern horizon-beat &key (log *log*))

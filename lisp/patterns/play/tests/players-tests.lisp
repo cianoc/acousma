@@ -97,6 +97,7 @@
       (is eq :kept state)
       (true (typep condition 'error)))
     (is = 1 (length (log-counts log)))
+    (is = 1 (cdr (first (log-counts log))))
     (is eq 'p (first (car (first (log-counts log)))))
     (is = 4 (render-in-windows table 0 8 1 (make-transport) backend log))
     (is equal '(1 1 1 1) (freqs backend))
@@ -163,3 +164,28 @@
       (install bad 'q (boom))
       (fail (nami-play::render-window bad 0 4 (make-transport) backend log)
             'nami-patterns:pattern-function-error))))
+
+(define-test bad-event-key-stable
+  :parent nami-play/tests
+  (let ((log (quiet-log))
+        (table (nami-play::make-player-table)))
+    (install table 'p (nami-patterns:fields :freq 5))
+    (is = 0 (render-in-windows table 0 16 4 (make-transport) (make-recording-backend)
+                               log :live t))
+    (is = 1 (length (log-counts log)))
+    (is = 4 (cdr (first (log-counts log))))))
+
+(define-test empty-and-reversed-windows
+  :parent nami-play/tests
+  (let ((log (quiet-log))
+        (backend (make-recording-backend))
+        (table (table-with 'a (tone 1))))
+    (is = 0 (nami-play::render-window table 2 2 (make-transport) backend log))
+    (is = 0 (nami-play::render-window table 2 2 (make-transport) backend log :live t))
+    (is = 0 (length (log-counts log)))
+    (fail (nami-play::render-window table 3 2 (make-transport) backend log)
+          'nami-patterns:bad-span)
+    (fail (nami-play::render-window table 3 2 (make-transport) backend log :live t)
+          'nami-patterns:bad-span)
+    (is = 0 (length (log-counts log)))
+    (is = 0 (length (recording-notes backend)))))
