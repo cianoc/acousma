@@ -10,31 +10,19 @@
     (:variable "Variables and symbol macros") (:condition "Conditions")
     (:class "Classes and types")))
 
-(defun symbol-kinds (sym)
-  (let ((kinds '()))
-    (when (fboundp sym)
-      (push (cond ((macro-function sym) :macro)
-                  ((typep (fdefinition sym) 'generic-function) :generic)
-                  (t :function))
-            kinds))
-    (when (special-variable-p sym) (push :variable kinds))
-    (let ((class (find-class sym nil)))
-      (cond ((and class (subtypep class (find-class 'condition)))
-             (push :condition kinds))
-            ((or class (eq (sb-int:info :type :kind sym) :defined))
-             (push :class kinds))))
-    kinds))
-
-(defun kind-docstring (sym kind)
-  (case kind
-    ((:function :macro :generic) (documentation sym 'function))
-    (:variable (documentation sym 'variable))
-    (t (or (documentation sym 'type)
-           (ignore-errors (documentation sym 'structure))))))
-
 (defun lambda-list-of (sym kind)
   (let ((fn (if (eq kind :macro) (macro-function sym) (fdefinition sym))))
-    (sb-introspect:function-lambda-list fn)))
+    (scrub-lambda-list (sb-introspect:function-lambda-list fn))))
+
+(defun scrub-lambda-list (x)
+  "Replace symbols of SBCL-internal packages by uninterned ones of the same
+name, so they print by name alone."
+  (cond ((and x (symbolp x) (symbol-package x)
+              (let ((n (package-name (symbol-package x))))
+                (and (>= (length n) 3) (string= "SB-" n :end2 3))))
+         (make-symbol (symbol-name x)))
+        ((consp x) (cons (scrub-lambda-list (car x)) (scrub-lambda-list (cdr x))))
+        (t x)))
 
 (defun split-lines (string)
   (with-input-from-string (s string)
@@ -72,7 +60,7 @@
 
 (defun render-entry (sym kind package stream)
   (let ((*package* package) (*print-pretty* nil) (*print-case* :downcase)
-        (*print-readably* nil))
+        (*print-readably* nil) (*print-gensym* nil))
     (format stream "### ~A~%~%" (string-downcase (symbol-name sym)))
     (when (member kind '(:function :macro :generic))
       (format stream "`~S`~%~%" (lambda-list-of sym kind)))

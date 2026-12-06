@@ -81,25 +81,25 @@ with B), :right (B's), or :both (the intersection of the two).
 
 ### context-cycle
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The context's cycle length in beats (a positive rational), or :free.
 
 ### context-loop
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The context's loop region, nil or a cons (start . end) of beats.
 
 ### context-pass
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The context's pass number, an integer >= 0.
 
 ### context-seed
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The context's random seed, an integer.
 
@@ -162,31 +162,31 @@ True when E has a whole and the whole starts where the part does.
 
 ### event-part-end
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The end of the event's part, a rational.
 
 ### event-part-start
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The start of the event's part, a rational.
 
 ### event-value
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The value of the event.
 
 ### event-whole-end
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The end of the event's whole, or nil when it is continuous.
 
 ### event-whole-start
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The start of the event's whole, or nil when it is continuous.
 
@@ -238,7 +238,7 @@ The keys of F as a list, in insertion order.
 
 ### fields-p
 
-`(sb-kernel::object)`
+`(object)`
 
 True when the argument is a fields map.
 
@@ -435,13 +435,13 @@ passage.
 
 ### pattern-meta
 
-`(sb-kernel:instance)`
+`(instance)`
 
 The META plist given when the pattern was made.
 
 ### pattern-p
 
-`(sb-kernel::object)`
+`(object)`
 
 True when the argument is a pattern.
 
@@ -684,7 +684,7 @@ The number of values in TUPLE.
 
 ### tuple-p
 
-`(sb-kernel::object)`
+`(object)`
 
 True when the argument is a tuple.
 

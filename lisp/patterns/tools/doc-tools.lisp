@@ -147,7 +147,7 @@ SYMBOL may be a name, looked up in that package."
           (let ((actual (printed value package)))
             (unless (string= actual expected)
               (list actual)))))
-    (error (c) (list c))))
+    (serious-condition (c) (list c))))
 
 (defun external-symbols (package)
   (let ((r '()))
@@ -175,7 +175,9 @@ SYMBOL may be a name, looked up in that package."
   "Run every example of every external symbol of SYSTEM-NAME's package, in
 alphabetical order. Return a list of failures (symbol form expected
 actual-or-condition). Examples (engine): run only with ENGINE. SYMBOLS, when
-given, restricts the run to those symbols (or names)."
+given, restricts the run to those symbols (or names). Examples share global
+state and run in order: alphabetically by symbol, then in the symbol's function,
+variable and type docstrings, in that order."
   (let* ((pkg (system-package system-name))
          (user (ensure-user-package pkg))
          (failures '()))
@@ -195,10 +197,28 @@ given, restricts the run to those symbols (or names)."
   (or (boundp symbol)
       (member (sb-int:info :variable :kind symbol) '(:special :macro :constant))))
 
-(defun documentable-p (symbol)
-  (or (fboundp symbol)
-      (find-class symbol nil)
-      (special-variable-p symbol)))
+(defun symbol-kinds (sym)
+  "The kinds SYM names: :function, :macro, :generic, :variable, :condition, :class."
+  (let ((kinds '()))
+    (when (fboundp sym)
+      (push (cond ((macro-function sym) :macro)
+                  ((typep (fdefinition sym) 'generic-function) :generic)
+                  (t :function))
+            kinds))
+    (when (special-variable-p sym) (push :variable kinds))
+    (let ((class (find-class sym nil)))
+      (cond ((and class (subtypep class (find-class 'condition)))
+             (push :condition kinds))
+            ((or class (eq (sb-int:info :type :kind sym) :defined))
+             (push :class kinds))))
+    kinds))
+
+(defun kind-docstring (sym kind)
+  (case kind
+    ((:function :macro :generic) (documentation sym 'function))
+    (:variable (documentation sym 'variable))
+    (t (or (documentation sym 'type)
+           (ignore-errors (documentation sym 'structure))))))
 
 (defun has-examples-header-p (doc)
   (with-input-from-string (s doc)
@@ -208,12 +228,13 @@ given, restricts the run to those symbols (or names)."
 
 (defun undocumented-exports (package-name)
   "External symbols of PACKAGE-NAME that are fbound, classes, condition types,
-special variables or symbol macros and lack a docstring or an Examples section."
+special variables or symbol macros and lack a docstring or an Examples section.
+Each kind a symbol has is checked separately."
   (loop for sym in (external-symbols (system-package package-name))
-        when (and (documentable-p sym)
-                  (let ((docs (symbol-docstrings sym)))
-                    (or (null docs)
-                        (notany #'has-examples-header-p docs))))
+        when (some (lambda (kind)
+                     (let ((doc (kind-docstring sym kind)))
+                       (or (null doc) (not (has-examples-header-p doc)))))
+                   (symbol-kinds sym))
           collect sym))
 
 ;;; Guides
@@ -265,8 +286,19 @@ expected actual-or-condition)."
         (failures '()))
     (dolist (blk (guide-blocks path))
       (destructuring-bind (info line text) blk
-        (when (equal (block-tags info) '("lisp"))
-          (let ((label (format nil "~A:~D" (file-namestring path) line)))
+        (let ((tags (block-tags info))
+              (label (format nil "~A:~D" (file-namestring path) line)))
+          (when (and tags (>= (length (first tags)) 4)
+                     (string-equal "lisp" (first tags) :end2 4)
+                     (not (equal tags '("lisp")))
+                     (not (equal tags '("lisp" "no-run"))))
+            (push (list label nil nil
+                        (make-condition 'simple-error
+                                        :format-control "Bad code block tag ~S: use `lisp` or `lisp no-run`."
+                                        :format-arguments (list info)))
+                  failures)
+            (setf tags nil))
+          (when (equal tags '("lisp"))
             (handler-case
                 (progn
                   (let ((p (leading-in-package text package)))

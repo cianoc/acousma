@@ -7,7 +7,8 @@
   (:use #:cl)
   (:export #:twice #:wrong #:boom #:no-doc #:no-examples #:parsed #:engine-only
            #:with-thing #:describe-it #:*level* #:the-level #:fixture-error
-           #:thing))
+           #:thing #:bare-class #:bare-condition #:*bare-var* #:bare-sm #:plain-var
+           #:plain-class #:plain-condition #:dual #:reader-bomb))
 
 (in-package #:nami-doc-tools-fixture)
 
@@ -97,6 +98,31 @@ Examples:
 (typep (make-instance 'thing) 'thing)
 => T"))
 
+(defclass bare-class () ())
+(define-condition bare-condition (error) ())
+(defvar *bare-var* 0)
+(define-symbol-macro bare-sm *level*)
+
+(defvar plain-var 0 "Documented, but no examples section.")
+(defclass plain-class () () (:documentation "Documented, but no examples section."))
+(define-condition plain-condition (error) ()
+  (:documentation "Documented, but no examples section."))
+
+;;; A documented function that is also an undocumented special variable.
+(defun dual ()
+  "Documented function.
+Examples:
+(dual)
+=> NIL"
+  nil)
+(defvar dual 0)
+
+(defun reader-bomb ()
+  "Example that must not be evaluated at read time.
+Examples:
+#.(error \"x\")"
+  nil)
+
 (in-package #:nami-patterns/doc-tests)
 
 (define-test nami-patterns/doc-tests)
@@ -159,7 +185,11 @@ Examples:
 
 (define-test undocumented
   :parent nami-patterns/doc-tests
-  (is equal '("NO-DOC" "NO-EXAMPLES")
+  ;; every kind: undocumented class, condition, special variable, symbol macro;
+  ;; documented non-functions without Examples; and a documented function with
+  ;; an undocumented variable of the same name.
+  (is equal '("*BARE-VAR*" "BARE-CLASS" "BARE-CONDITION" "BARE-SM" "DUAL"
+              "NO-DOC" "NO-EXAMPLES" "PLAIN-CLASS" "PLAIN-CONDITION" "PLAIN-VAR")
       (mapcar #'symbol-name (undocumented-exports *fixture*))))
 
 (define-test reference-deterministic
@@ -202,3 +232,47 @@ Examples:
 (define-test nami-patterns-examples
   :parent nami-patterns/doc-tests
   (is equal nil (run-doc-examples "nami-patterns")))
+
+(define-test reader-safety
+  :parent nami-patterns/doc-tests
+  (let ((failures (run-doc-examples *fixture* :symbols '("reader-bomb"))))
+    (is = 1 (length failures))
+    (true (typep (fourth (first failures)) 'reader-error)))
+  (ensure-user-package *fixture*)
+  (with-temp-file (path "md")
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "```lisp~%#.(error \"x\")~%```~%"))
+    (let ((failures (run-guide-examples path)))
+      (is = 1 (length failures))
+      (true (typep (fourth (first failures)) 'reader-error))))
+  (with-temp-file (path "md")
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "```lisp~%(in-package :nami-doc-tools-fixture-user)~%(twice 1)~%#.(error \"x\")~%```~%"))
+    (let ((failures (run-guide-examples path)))
+      (is = 1 (length failures))
+      (true (typep (fourth (first failures)) 'reader-error)))))
+
+(define-test bad-guide-tags
+  :parent nami-patterns/doc-tests
+  (dolist (tag '("Lisp" "lisp {x}" "lisp no-run extra"))
+    (with-temp-file (path "md")
+      (with-open-file (s path :direction :output :if-exists :supersede)
+        (format s "```~A~%(+ 1 1)~%```~%" tag))
+      (let ((failures (run-guide-examples path)))
+        (is = 1 (length failures) tag)
+        (true (typep (fourth (first failures)) 'error) tag)))))
+
+(define-test serious-conditions
+  :parent nami-patterns/doc-tests
+  (with-temp-file (path "md")
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "```lisp~%(labels ((f (n) (+ 1 (f n)))) (f 1))~%```~%"))
+    (let ((failures (run-guide-examples path)))
+      (is = 1 (length failures))
+      (true (typep (fourth (first failures)) 'serious-condition)))))
+
+(define-test reference-hides-sbcl-internals
+  :parent nami-patterns/doc-tests
+  (with-temp-file (path "md")
+    (write-reference "nami-patterns" path)
+    (false (search "sb-kernel" (octets-string (read-octets path))))))
