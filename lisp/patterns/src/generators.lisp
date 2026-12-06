@@ -46,12 +46,15 @@ context."
 (defstruct (unfold-run (:constructor make-unfold-run (ctx r le last)))
   "Everything cached for one (seed, cycle, loop): CTX, a context with those
 slots; the region start R; the loop end LE (or nil); LAST, the index of the
-final segment under a loop; PASSES, a table from pass to unfold-pass."
+final segment under a loop; PASSES, a table from pass to unfold-pass; DONE,
+the highest pass whose end state is known (-1 for none). Passes complete
+only in order, so every pass up to DONE is complete."
   (ctx nil :read-only t)
   (r 0 :read-only t)
   (le nil :read-only t)
   (last nil :read-only t)
-  (passes (make-hash-table) :read-only t))
+  (passes (make-hash-table) :read-only t)
+  (done -1))
 
 (defstruct (unfolding (:constructor make-unfolding
                           (structure init step salt region-start repeat)))
@@ -197,7 +200,8 @@ segment has been stepped."
                  (step-segment u run pd i (aref states i))
                (if (and last (= i last))
                    (setf (unfold-pass-end pd) state
-                         (unfold-pass-end-p pd) t)
+                         (unfold-pass-end-p pd) t
+                         (unfold-run-done run) (max pass (unfold-run-done run)))
                    (vector-push-extend state states))
                (vector-push-extend out outputs)))
     pd))
@@ -208,10 +212,14 @@ segment has been stepped."
 
 (defun pass-start-state (u run pass)
   "The state at the start of PASS: init, or under a loop the end state of
-the pass before."
+the pass before. Missing passes are completed in order from the highest
+complete one, each finding its predecessor's end cached, so the stack depth
+does not grow with PASS."
   (if (or (null (unfold-run-le run)) (zerop pass))
       (unfolding-init u)
-      (pass-end-state u run (1- pass))))
+      (loop for q from (1+ (unfold-run-done run)) below (1- pass)
+            do (pass-end-state u run q)
+            finally (return (pass-end-state u run (1- pass))))))
 
 ;;; Querying
 
@@ -252,23 +260,25 @@ WS..WE and value V, or nil."
               (lambda (ws we ps pe v)
                 (unless ws (continuous-structure-error u start end qctx))
                 (when (>= ws r)
+                  ;; Identical events (same whole and value) take their
+                  ;; outputs in emission order. Fragments of one event never
+                  ;; overlap, so a fragment that overlaps N earlier ones with
+                  ;; the same whole and value is the (N+1)th such event and
+                  ;; gets the Nth entry; past the last entry (an onset-less
+                  ;; event) it yields nothing. DUPS maps each whole start to
+                  ;; the (we value ps pe) of the fragments seen with it.
                   (let* ((out (aref outputs (grid-index qctx r ws)))
-                         (i (segment-entry out ws we v 0)))
+                         (group (or (assoc ws dups)
+                                    (car (push (list ws) dups))))
+                         (nth (count-if (lambda (d)
+                                          (and (eql (first d) we)
+                                               (< (third d) pe) (< ps (fourth d))
+                                               (value= (second d) v)))
+                                        (cdr group)))
+                         (i (segment-entry out ws we v nth)))
+                    (push (list we v ps pe) (cdr group))
                     (when i
-                      ;; Identical events (same whole and value) take their
-                      ;; outputs in emission order: the Nth fragment at a
-                      ;; part start gets the Nth.
-                      (when (segment-entry out ws we v 1)
-                        (let ((seen (find-if (lambda (d)
-                                               (and (eql (first d) ws) (eql (second d) we)
-                                                    (eql (third d) ps)
-                                                    (value= (fourth d) v)))
-                                             dups)))
-                          (if seen
-                              (setf i (segment-entry out ws we v (incf (fifth seen))))
-                              (push (list ws we ps v 0) dups))))
-                      (when i
-                        (funcall emit ws we ps pe (svref out (+ i 3))))))))))))
+                      (funcall emit ws we ps pe (svref out (+ i 3)))))))))))
 
 (defun unfold (structure init step &key (region-start 0) (salt 0) repeat-each-pass)
   "A pattern that steps a state through the onsets of STRUCTURE, in onset
@@ -278,8 +288,10 @@ event's value and R is (rand-at seed pass onset SALT). STEP must not mutate
 STATE: cached checkpoints share it. Each event's value is the output at its
 onset; simultaneous events are stepped in the structure's emission order,
 and identical simultaneous events (same whole and value) are matched to
-their outputs in that order. An event with no onset in the region (it starts
-before it, or the structure never gives its onset fragment) yields nothing.
+their outputs in that order (a fragment overlapping N earlier fragments of
+the same whole and value takes the (N+1)th output, or nothing when there
+is none). An event with no onset in the region (it starts before it, or the
+structure never gives its onset fragment) yields nothing.
 Under a loop pass p continues from the end of pass p - 1; with
 REPEAT-EACH-PASS every pass starts from INIT as pass 0. Continuous structure,
 and under a loop a position outside it, signal pattern-error."

@@ -226,3 +226,26 @@ a function giving the number of step calls so far."
   (let ((c (handler-case (evs (counter saw) 0 1) (pattern-error (c) c))))
     (true (pattern-error-context c))
     (is eql 0 (pattern-error-start c))))
+
+(define-test cold-high-pass
+  :parent nami-patterns/tests
+  ;; counter (seq :x :x) over the loop (0 . 2) at cycle 1: pass p starts at 4p
+  (is equal '(40000 40001)
+      (gen-values (counter (seq :x :x)) 0 1 :loop '(0 . 2) :pass 10000))
+  (let ((c (counter (seq :x :x))))
+    (is equal '(40002 40003) (gen-values c 1 2 :loop '(0 . 2) :pass 10000))
+    (is equal '(20000 20001 20002 20003)
+        (gen-values c 0 2 :loop '(0 . 2) :pass 5000))
+    (is equal '(40004 40005) (gen-values c 0 1 :loop '(0 . 2) :pass 10001))))
+
+(define-test onset-less-matching-real-event
+  :parent nami-patterns/tests
+  ;; Both stacked events have whole [0, 2) and value :x at part start 1, but
+  ;; only the first has an onset in cycle 0: the second yields nothing.
+  (flet ((mk () (counter (stack (slow 2 :x)
+                                (every-n 2 (lambda (p) (fast 2 p)) (slow 2 :x))))))
+    (is evs= '((0 2 1 2 0)) (evs (mk) 1 2))
+    (let ((c (mk)))
+      (true (split-consistent-p c 0 4 1 :cycle 1))
+      (true (split-consistent-p c 0 4 3/2 :cycle 1))
+      (true (split-consistent-p c 1 4 5/2 :cycle 1)))))
