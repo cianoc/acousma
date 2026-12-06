@@ -36,4 +36,7 @@
    #:saw #:isaw #:sine #:cosine #:tri #:square
    #:rand-at #:rand #:irand #:choose #:perlin #:segment #:range
    #:degrade-by #:undegrade-by #:sometimes-by #:sometimes #:often #:rarely
-   #:almost-never #:almost-always #:some-cycles-by))
+   #:almost-never #:almost-always #:some-cycles-by
+   ;; transformations
+   #:rev #:every-n #:when-cycle #:whenmod #:iter #:iter-back #:palindrome
+   #:superimpose #:off #:ply #:linger #:chunk #:within #:swing-by #:nudge))

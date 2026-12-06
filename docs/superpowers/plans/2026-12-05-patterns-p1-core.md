@@ -349,7 +349,7 @@ docs/roadmap-patterns.md
   - `whenmod`: `(whenmod 4 2 #'rev (seq :a :b))` over `[0, 4)` → `a b`, `a b`, `b a`, `b a`.
   - `iter`: `(iter 4 (seq :a :b :c :d))` in cycle 1 → `b c d a`; `iter-back` in cycle 1 → `d a b c`.
   - `palindrome`: `(seq :a :b :c)` over `[0, 2)` → `a b c`, then `c b a`.
-  - `off`: `(evs (off 1/4 (lambda (q) (p+ q 12)) 0) 0 1)` → `((-3/4 1/4 0 1/4 12) (0 1 0 1 0) (1/4 5/4 1/4 1 12))`.
+  - `off`: `(evs (off 1/4 (lambda (q) (p+ q 12 :structure :left)) 0) 0 1)` → `((-3/4 1/4 0 1/4 12) (0 1 0 1 0) (1/4 5/4 1/4 1 12))`.
   - `ply`: `(ply 2 (seq :a :b))` → `a a b b` at quarters.
   - `linger`: `(linger 1/4 (seq :a :b :c :d))` → `a a a a`; `(linger -1/4 ...)` → `d d d d`.
   - `chunk`: `(chunk 4 (lambda (q) (pmap (constantly :z) q)) (seq :a :b :c :d))`: cycle 0 → `z b c d`, cycle 1 → `a z c d`.
