@@ -364,9 +364,10 @@ note's end (half a beat after its onset) to the next onset."
                memory (nami-play/measure:memory-run :hours 1/60)))
        (false (nami-play::global-server))))
     (dolist (key (quote (:events :gcs :worst-pause :mean-pause :lookahead
-                         :late :dropped :engine-late :min-margin)))
+                         :late :dropped :engine-late :min-margin :driver)))
       (true (member key (keys-of gc))))
     (is = 1/5 (getf gc :lookahead))
+    (is eq :null (getf gc :driver))
     (is equal (quote (:hours :bpm :runs)) (keys-of memory))
     (is = 2 (length (getf memory :runs)))
     (dolist (run (getf memory :runs))
@@ -387,7 +388,15 @@ note's end (half a beat after its onset) to the next onset."
   (dolist (key (quote (:late :dropped :engine-late)))
     (let ((report (list :late 0 :dropped 0 :engine-late 0)))
       (setf (getf report key) 1)
-      (fail (nami-play/measure:check-gc-report report) 'error))))
+      (fail (nami-play/measure:check-gc-report report) 'error)))
+  ;; A run that sent nothing measured nothing, except on the :null driver,
+  ;; whose clock does not advance.
+  (let ((silent (list :events 0 :late 0 :dropped 0 :engine-late 0)))
+    (fail (nami-play/measure:check-gc-report (list* :driver :miniaudio silent)) 'error)
+    (let ((null-run (list* :driver :null silent)))
+      (is eq null-run (nami-play/measure:check-gc-report null-run))))
+  (let ((five (list :events 5 :late 0 :dropped 0 :engine-late 0)))
+    (is eq five (nami-play/measure:check-gc-report five))))
 
 ;;; The measure package's own doc examples, which boot the engine for
 ;;; GC-PAUSE-RUN (a one-second :null run).

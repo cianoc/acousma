@@ -117,11 +117,14 @@ clock never does), then resets the late counts and the note count, starts
 recording GCs, and runs for SECONDS. If a scheduler is already running,
 GC-PAUSE-RUN refuses with PLAY-ERROR rather than stopping it.
 
-Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS collections seen, :GCS collections seen,
-:WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in seconds (to compare the
-worst pause with), :LATE, :DROPPED, :ENGINE-LATE and :MIN-MARGIN (the values
-of LATE-COUNT; the margin in seconds, or NIL), :DENSE-SECONDS, the real seconds the window lasted, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest first.
-On the :NULL driver the engine's clock does not advance, so few notes are sent.
+Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS
+collections seen, :WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in
+seconds (to compare the worst pause with), :LATE, :DROPPED, :ENGINE-LATE and
+:MIN-MARGIN (the values of LATE-COUNT; the margin in seconds, or NIL),
+:DENSE-SECONDS, the real seconds the window lasted, :DRIVER, the DRIVER
+given, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest
+first. On the :NULL driver the engine's clock does not advance, so few notes
+are sent.
 
 Examples (engine):
   (getf (gc-pause-run :seconds 1 :driver :null) :lookahead)
@@ -179,6 +182,7 @@ Examples (engine):
                                     :late late :dropped dropped :engine-late engine-late
                                     :min-margin min-margin
                                     :dense-seconds elapsed
+                                    :driver driver
                                     :pauses pauses)))))))
            (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
            (unwind-protect (nami-play:shutdown-scheduler)
@@ -188,16 +192,30 @@ Examples (engine):
 
 (defun check-gc-report (report)
   "Returns REPORT, a plist from GC-PAUSE-RUN, when its :LATE, :DROPPED and
-:ENGINE-LATE are all 0; otherwise signals an ERROR naming the counts that are
-not. lisp/patterns/test.sh measure-gc calls it, so the run fails on any
-lateness.
+:ENGINE-LATE are all 0 and it sent notes; otherwise signals an ERROR. A run
+that sent no notes (:EVENTS 0) measured nothing and fails, unless its :DRIVER
+is :NULL, whose clock does not advance. Otherwise the error names the counts
+that are not 0. lisp/patterns/test.sh measure-gc calls it, so the run fails
+on any lateness, or when a run on a device played nothing.
 
 Examples:
   (check-gc-report '(:events 5 :late 0 :dropped 0 :engine-late 0))
   => (:EVENTS 5 :LATE 0 :DROPPED 0 :ENGINE-LATE 0)
   (handler-case (check-gc-report '(:late 0 :dropped 2 :engine-late 1))
     (error (c) (princ-to-string c)))
-  => \"the GC pause run was late: dropped 2, engine-late 1\""
+  => \"the GC pause run was late: dropped 2, engine-late 1\"
+  (handler-case (check-gc-report '(:events 0 :driver :miniaudio :late 0
+                                   :dropped 0 :engine-late 0))
+    (error (c) (princ-to-string c)))
+  => \"the GC pause run sent no notes on the :MINIAUDIO driver, so it measured nothing\"
+  (getf (check-gc-report '(:events 0 :driver :null :late 0 :dropped 0
+                           :engine-late 0))
+        :driver)
+  => :NULL"
+  (when (and (eql (getf report :events) 0)
+             (not (eq (getf report :driver) :null)))
+    (error "the GC pause run sent no notes on the ~S driver, so it measured nothing"
+           (getf report :driver)))
   (let ((bad (loop for key in '(:late :dropped :engine-late)
                    for n = (getf report key)
                    unless (eql n 0)
