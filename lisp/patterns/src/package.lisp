@@ -31,4 +31,9 @@
    ;; combining values
    #:combine #:<> #:merge-patterns #:value-op
    #:p+ #:p- #:p* #:p/ #:pmin #:pmax
-   #:expand-tuples #:as-field #:structure-only))
+   #:expand-tuples #:as-field #:structure-only
+   ;; signals and randomness
+   #:saw #:isaw #:sine #:cosine #:tri #:square
+   #:rand-at #:rand #:irand #:choose #:perlin #:segment #:range
+   #:degrade-by #:undegrade-by #:sometimes-by #:sometimes #:often #:rarely
+   #:almost-never #:almost-always #:some-cycles-by))

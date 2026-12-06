@@ -15,7 +15,8 @@
                (:file "pattern")
                (:file "join")
                (:file "sequence")
-               (:file "combine"))
+               (:file "combine")
+               (:file "random"))
   :in-order-to ((test-op (test-op "nami-patterns/tests"))))
 
 (defsystem "nami-patterns/tests"
@@ -32,7 +33,8 @@
                (:file "pattern-tests")
                (:file "join-tests")
                (:file "sequence-tests")
-               (:file "combine-tests"))
+               (:file "combine-tests")
+               (:file "random-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
   ;; test.sh, which exits nonzero on an error) sees the failure.
   :perform (test-op (o c)
