@@ -1,6 +1,7 @@
 ;;;; Measurement harness for the player: GC pauses during dense live playback
 ;;;; (GC-PAUSE-RUN) and heap growth over a simulated long run (MEMORY-RUN).
-;;;; Neither asserts anything on the numbers; they report them.
+;;;; Both report their numbers. CHECK-GC-REPORT fails a GC-pause run with any
+;;;; late, dropped or engine-late note (approved by the user, 2026-12-06).
 
 (defpackage #:nami-play/measure
   (:use #:cl #:nami-patterns)
