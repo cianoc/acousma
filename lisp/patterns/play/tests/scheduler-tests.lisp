@@ -37,7 +37,8 @@ quiet log and the default tempo."
       ;; Onsets every 1/16 beat in [0, 2/5): k = 0..6, each once, at 1/5 + k/32 s.
       (is equal (loop for k from 0 to 6 collect (+ 1/5 (/ k 32)))
           (onsets backend))
-      (is equal '(0 0 0) (multiple-value-list (late-count))))))
+      ;; The smallest margin: onset 1/5 sent at 1/10 s, lead 0.
+      (is equal '(0 0 0 1/10) (multiple-value-list (late-count))))))
 
 (define-test stall-late-and-dropped
   :parent nami-play/tests
@@ -55,9 +56,10 @@ quiet log and the default tempo."
       ;; are on time.
       (is equal '(3 2/5 22/5) (step-at s backend 11/5))
       (is equal '(1/5 13/40 83/40 11/5 93/40) (onsets backend))
-      (is equal '(1 13 0) (multiple-value-list (late-count)))
+      ;; The late note's margin: 83/40 - 11/5 = -1/8.
+      (is equal '(1 13 0 -1/8) (multiple-value-list (late-count)))
       (reset-late-count)
-      (is equal '(0 0 0) (multiple-value-list (late-count))))))
+      (is equal '(0 0 0 nil) (multiple-value-list (late-count))))))
 
 (defclass flaky-backend (recording-backend)
   ((calls :initform 0 :accessor flaky-calls))
@@ -161,7 +163,7 @@ quiet log and the default tempo."
       (fail (play-pattern 'a (tone 1)) 'play-error))
     (is eq nil nami-play::*scheduler*)
     (is equal '() (pattern-players))
-    (is equal '(0 0 0) (multiple-value-list (late-count)))
+    (is equal '(0 0 0 nil) (multiple-value-list (late-count)))
     (is eq nil (shutdown-scheduler))))
 
 (defclass wall-backend (recording-backend) ()
@@ -370,11 +372,11 @@ by DELAY seconds, as a compile in the scheduler thread takes time."))
                (step-at s backend 1/5)
                (list (onsets backend) (multiple-value-list (late-count)))))))
     ;; The build ends at 9/20 s: the first onset is 1/4 s old, more than the
-    ;; lookahead, and is dropped; the second is late.
-    (is equal '((13/40) (1 1 0)) (run 1/4))
+    ;; lookahead, and is dropped; the second is late (margin 13/40 - 9/20).
+    (is equal '((13/40) (1 1 0 -1/8)) (run 1/4))
     ;; The build ends at 2/5 s: the first onset is exactly one lookahead old,
-    ;; which is late, not dropped.
-    (is equal '((1/5 13/40) (2 0 0)) (run 1/5))))
+    ;; which is late, not dropped (margin 1/5 - 2/5).
+    (is equal '((1/5 13/40) (2 0 0 -1/5)) (run 1/5))))
 
 (defclass build-spy-backend (recording-backend)
   ((scheduler :initform nil :accessor spy-scheduler)
@@ -442,3 +444,120 @@ the scheduler's table."))
   (is = 1 (nami-play::clock-seconds 1.0000004d0))
   (is = 1/3 (nami-play::clock-seconds 1/3))
   (true (rationalp (nami-play::clock-seconds 0.25))))
+
+;;; Lateness against the backend's lead, and the engine's :LATE replies.
+
+(defun call-hook (scheduler id)
+  "Delivers an engine :LATE notification for node ID to SCHEDULER's hook
+function, as the engine client's receiver thread would."
+  (nami-play::count-engine-late scheduler (list :late :node-id id :late-by 10)))
+
+(defun note-at (scheduler backend now onset)
+  "Sends one note with ONSET through SCHEDULER's checked backend with the
+clock at NOW, as a step does, and adds the counts to SCHEDULER as the step
+does; returns the note's id."
+  (setf (backend-now backend) now)
+  (let* ((checked (make-instance 'nami-play::checked-backend :scheduler scheduler))
+         (id (backend-note checked 'sine '() onset (+ onset 1/10))))
+    (nami-play::with-scheduler-lock (scheduler)
+      (incf (nami-play::scheduler-late scheduler) (nami-play::checked-late checked))
+      (incf (nami-play::scheduler-dropped scheduler) (nami-play::checked-dropped checked))
+      (let ((m (nami-play::checked-min-margin checked))
+            (min (nami-play::scheduler-min-margin scheduler)))
+        (when (and m (or (null min) (< m min)))
+          (setf (nami-play::scheduler-min-margin scheduler) m))))
+    id))
+
+(define-test late-within-lead
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend :lead 3/100)))
+    (with-scheduler (s backend :lookahead 1/10)
+      (play-pattern 'a (dense 1))
+      (step-at s backend 0)
+      ;; Beat 0 is at 1/10 s; onsets every 1/8 s. The step at 9/100 s sends
+      ;; onset 1/10 s, 1/100 s ahead, inside the 3/100 s lead: sent and late,
+      ;; margin -2/100. The step at 7/40 s sends onset 9/40 s, 5/100 s ahead:
+      ;; on time, margin 2/100.
+      (is equal '(1 0 9/50) (step-at s backend 9/100))
+      (is equal '(1 9/50 7/20) (step-at s backend 7/40))
+      (is equal '(1/10 9/40) (onsets backend))
+      (is equal '(1 0 0 -1/50) (multiple-value-list (late-count))))))
+
+(define-test late-before-onset-still-late
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      ;; Lead 0: an onset already past, within the lookahead, is late.
+      (note-at s backend 1 9/10)
+      (note-at s backend 1 11/10)
+      (is equal '(9/10 11/10) (onsets backend))
+      (is equal '(1 0 0 -1/10) (multiple-value-list (late-count))))))
+
+(define-test engine-late-counts-once
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend :lead 1/50)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (let ((on-time (note-at s backend 1 11/10))
+            (late (note-at s backend 1 101/100)))
+        (is equal '(1 2) (list on-time late))
+        (is equal '(1 0 0) (subseq (multiple-value-list (late-count)) 0 3))
+        ;; The on-time note's first :LATE counts it late.
+        (call-hook s on-time)
+        (is equal '(2 0 1) (subseq (multiple-value-list (late-count)) 0 3))
+        ;; A second :LATE for it (its free's) counts in ENGINE-LATE only.
+        (call-hook s on-time)
+        (is equal '(2 0 2) (subseq (multiple-value-list (late-count)) 0 3))
+        ;; A note judged late at send is counted already.
+        (call-hook s late)
+        (is equal '(2 0 3) (subseq (multiple-value-list (late-count)) 0 3))
+        ;; A node the scheduler did not send.
+        (call-hook s 99)
+        (is equal '(2 0 4) (subseq (multiple-value-list (late-count)) 0 3))))))
+
+(define-test engine-late-through-installed-hook
+  :parent nami-play/tests
+  ;; The hook INSTALL-HOOK sets counts as COUNT-ENGINE-LATE does, and chains.
+  (let* ((hook-symbol (find-symbol "*NOTIFICATION-HOOK*" (nami-play::engine-package)))
+         (original (symbol-value hook-symbol))
+         (seen '())
+         (backend (make-recording-backend)))
+    (setf (symbol-value hook-symbol) (lambda (n) (push n seen)))
+    (unwind-protect
+         (with-scheduler (s backend :lookahead 1/5)
+           (nami-play::install-hook s)
+           (let ((id (note-at s backend 0 1)))
+             (funcall (symbol-value hook-symbol) (list :late :node-id id :late-by 10))
+             (funcall (symbol-value hook-symbol) (list :late :node-id id :late-by 10))
+             (is equal '(1 0 2) (subseq (multiple-value-list (late-count)) 0 3))
+             (is = 2 (length seen)))
+           (nami-play::uninstall-hook s))
+      (setf (symbol-value hook-symbol) original))))
+
+(define-test pruned-after-a-second
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (let ((kept (note-at s backend 0 1))
+            (pruned (note-at s backend 0 1/2)))
+        ;; A step whose now is 31/20 s: onset 1/2 s is more than 1 s before
+        ;; it and is forgotten; onset 1 s is not.
+        (step-at s backend 31/20)
+        (call-hook s pruned)
+        (is equal '(0 0 1) (subseq (multiple-value-list (late-count)) 0 3))
+        (call-hook s kept)
+        (is equal '(1 0 2) (subseq (multiple-value-list (late-count)) 0 3))))))
+
+(define-test reset-clears-margin
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend :lead 1/10)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (let ((id (note-at s backend 1 11/10)))
+        (note-at s backend 1 21/20)
+        (call-hook s 99)
+        (is equal '(1 0 1 -1/20) (multiple-value-list (late-count)))
+        (reset-late-count)
+        (is equal '(0 0 0 nil) (multiple-value-list (late-count)))
+        ;; The remembered on-time note is still counted if the engine
+        ;; reports it after the reset.
+        (call-hook s id)
+        (is equal '(1 0 1 nil) (multiple-value-list (late-count)))))))

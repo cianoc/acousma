@@ -4,7 +4,8 @@
 # boot the engine (make engine client first); with `bench`, the garbage
 # benchmark; with `docs`, regenerate docs/reference; with `measure-gc [driver]`,
 # the GC-pause measurement (60 s on the engine; driver miniaudio or null, default
-# miniaudio, which needs an audio device); with `measure-memory`, the memory
+# miniaudio, which needs an audio device; it exits 1 if any note was late,
+# dropped or reported late by the engine); with `measure-memory`, the memory
 # measurement over a simulated hour (Lisp only).
 # Usage: lisp/patterns/test.sh [engine|bench|docs|measure-gc [driver]|measure-memory]
 #   (from anywhere; SBCL overrides sbcl)
@@ -40,7 +41,9 @@ elif [ "${1:-}" = measure-gc ]; then
     miniaudio|null) args=" :driver :$2" ;;
     *) echo "unknown driver '$2': use miniaudio or null." >&2; exit 1 ;;
   esac
-  form="(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :gc-pause-run$args))"
+  # The report is printed, then checked: any late, dropped or engine-late note
+  # is an error, so the script exits 1.
+  form="(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :check-gc-report (uiop:symbol-call :nami-play/measure :gc-pause-run$args)))"
 elif [ "${1:-}" = measure-memory ]; then
   form='(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :memory-run))'
 elif [ "${1:-}" = docs ]; then

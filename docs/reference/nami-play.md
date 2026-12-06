@@ -60,18 +60,23 @@ Examples:
 
 `nil`
 
-Returns three counts from the scheduler (zeros when none has run): LATE,
-notes sent after their onset had passed; DROPPED, notes more than *LOOKAHEAD*
-past their onset when their window rendered, which were not sent; and
-ENGINE-LATE, the engine's :LATE notifications while the scheduler ran. A note
-exactly one *LOOKAHEAD* late counts as LATE, not DROPPED. The counts of a
-stopped scheduler stay readable until a new one starts.
+Returns four values from the scheduler (zeros and NIL when none has run):
+LATE, notes sent less than the backend's lead before their onset, or reported
+late by the engine although sent in time; each note counts once. DROPPED,
+notes more than *LOOKAHEAD* past their onset when their window rendered,
+which were not sent. ENGINE-LATE, the engine's :LATE notifications while the
+scheduler ran (a note's play and its free may each send one). MIN-MARGIN, the
+smallest margin of the notes sent, in seconds: onset minus the backend's lead
+minus the time it was sent, negative for a late note; NIL when none was sent.
+The engine backend's lead is the engine's output latency. A note exactly one
+*LOOKAHEAD* late counts as LATE, not DROPPED. The values of a stopped
+scheduler stay readable until a new one starts.
 
 Examples:
 
 ```lisp
 (multiple-value-list (late-count))
-=> (0 0 0)
+=> (0 0 0 NIL)
 ```
 
 ### log-counts
@@ -139,16 +144,19 @@ Examples:
 
 ### make-recording-backend
 
-`(&key (now 0))`
+`(&key (now 0) (lead 0))`
 
-Makes a recording backend whose clock reads NOW seconds; set it with
-(setf backend-now). Returns the backend.
+Makes a recording backend whose clock reads NOW seconds and whose lead is
+LEAD seconds; set them with (setf backend-now) and (setf backend-lead).
+Returns the backend.
 
 Examples:
 
 ```lisp
 (backend-now (make-recording-backend :now 3))
 => 3
+(backend-lead (make-recording-backend :lead 1/40))
+=> 1/40
 ```
 
 ### make-transport
@@ -333,13 +341,17 @@ Examples:
 
 `nil`
 
-Sets the three counts of LATE-COUNT to zero. Returns NIL.
+Sets the three counts of LATE-COUNT to zero and its MIN-MARGIN to NIL.
+Notes sent on time before the reset are still counted late if the engine
+reports them late afterwards. Returns NIL.
 
 Examples:
 
 ```lisp
 (reset-late-count)
 => NIL
+(progn (reset-late-count) (multiple-value-list (late-count)))
+=> (0 0 0 NIL)
 ```
 
 ### seconds->beat
@@ -457,19 +469,41 @@ Examples:
 => NIL
 ```
 
+### backend-lead
+
+`(backend)`
+
+How long before a note's onset the backend must have received
+it, in seconds. The scheduler counts a note sent later than that as late. A
+recording backend's lead is 0 unless given (MAKE-RECORDING-BACKEND's :LEAD, or
+SETF); the engine backend's is its server's output latency.
+
+Examples:
+
+```lisp
+(backend-lead (make-recording-backend))
+=> 0
+(backend-lead (make-recording-backend :lead 3/100))
+=> 3/100
+```
+
 ### backend-note
 
 `(backend instrument args onset end)`
 
 Plays INSTRUMENT with ARGS (a plist) from ONSET to END, both in seconds.
+Returns the note's id: a non-NIL object that identifies the note in the
+backend's notifications (the engine backend's node id; the recording backend's
+1-based index of the note in its recording), or NIL when the backend has none.
 
 Examples:
 
 ```lisp
 (let ((b (make-recording-backend)))
-  (backend-note b 'sine '(:freq 440) 1 2)
-  (recording-notes b))
-=> ((SINE (:FREQ 440) 1 2))
+  (list (backend-note b 'sine '(:freq 440) 1 2)
+        (backend-note b 'saw '() 3 4)
+        (recording-notes b)))
+=> (1 2 ((SINE (:FREQ 440) 1 2) (SAW NIL 3 4)))
 ```
 
 ### backend-now
@@ -606,6 +640,22 @@ Examples:
 ```
 
 ## Setf functions
+
+### (setf backend-lead)
+
+`(new-value object)`
+
+Sets the lead that a RECORDING-BACKEND reports, in seconds. Returns the
+new lead. Only the recording backend has a settable lead.
+
+Examples:
+
+```lisp
+(let ((b (make-recording-backend)))
+  (setf (backend-lead b) 1/50)
+  (backend-lead b))
+=> 1/50
+```
 
 ### (setf backend-now)
 
@@ -759,7 +809,8 @@ Examples:
 A backend that plays on an engine client server object.
 Make one with MAKE-ENGINE-BACKEND. BACKEND-NOW reads the server's clock,
 BACKEND-BUILD builds the instrument's synthdef for the server's block size,
-and BACKEND-NOTE sends a play command at the onset and a free at the end.
+BACKEND-NOTE sends a play command at the onset and a free at the end and
+returns the node id, and BACKEND-LEAD is the server's output latency.
 
 Examples:
 
@@ -773,7 +824,7 @@ Examples:
 A backend that only records notes, for tests. Make one with
 MAKE-RECORDING-BACKEND. BACKEND-BUILD does nothing and BACKEND-NOTE records the
 note, so RECORDING-NOTES returns what was played. Its clock is BACKEND-NOW,
-which holds still until set.
+which holds still until set, and its lead is BACKEND-LEAD, 0 until set.
 
 Examples:
 

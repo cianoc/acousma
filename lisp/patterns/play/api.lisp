@@ -170,34 +170,45 @@ Examples:
   (setf *tempo* bpm))
 
 (defun late-count ()
-  "Returns three counts from the scheduler (zeros when none has run): LATE,
-notes sent after their onset had passed; DROPPED, notes more than *LOOKAHEAD*
-past their onset when their window rendered, which were not sent; and
-ENGINE-LATE, the engine's :LATE notifications while the scheduler ran. A note
-exactly one *LOOKAHEAD* late counts as LATE, not DROPPED. The counts of a
-stopped scheduler stay readable until a new one starts.
+  "Returns four values from the scheduler (zeros and NIL when none has run):
+LATE, notes sent less than the backend's lead before their onset, or reported
+late by the engine although sent in time; each note counts once. DROPPED,
+notes more than *LOOKAHEAD* past their onset when their window rendered,
+which were not sent. ENGINE-LATE, the engine's :LATE notifications while the
+scheduler ran (a note's play and its free may each send one). MIN-MARGIN, the
+smallest margin of the notes sent, in seconds: onset minus the backend's lead
+minus the time it was sent, negative for a late note; NIL when none was sent.
+The engine backend's lead is the engine's output latency. A note exactly one
+*LOOKAHEAD* late counts as LATE, not DROPPED. The values of a stopped
+scheduler stay readable until a new one starts.
 
 Examples:
   (multiple-value-list (late-count))
-  => (0 0 0)"
+  => (0 0 0 NIL)"
   (let ((s *scheduler*))
     (if s
         (with-scheduler-lock (s)
-          (values (scheduler-late s) (scheduler-dropped s) (scheduler-engine-late s)))
-        (values 0 0 0))))
+          (values (scheduler-late s) (scheduler-dropped s) (scheduler-engine-late s)
+                  (scheduler-min-margin s)))
+        (values 0 0 0 nil))))
 
 (defun reset-late-count ()
-  "Sets the three counts of LATE-COUNT to zero. Returns NIL.
+  "Sets the three counts of LATE-COUNT to zero and its MIN-MARGIN to NIL.
+Notes sent on time before the reset are still counted late if the engine
+reports them late afterwards. Returns NIL.
 
 Examples:
   (reset-late-count)
-  => NIL"
+  => NIL
+  (progn (reset-late-count) (multiple-value-list (late-count)))
+  => (0 0 0 NIL)"
   (let ((s *scheduler*))
     (when s
       (with-scheduler-lock (s)
         (setf (scheduler-late s) 0
               (scheduler-dropped s) 0
-              (scheduler-engine-late s) 0))))
+              (scheduler-engine-late s) 0
+              (scheduler-min-margin s) nil))))
   nil)
 
 (defun shutdown-scheduler ()

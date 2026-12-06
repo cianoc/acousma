@@ -9,7 +9,7 @@
   (:local-nicknames (#:engine #.(package-name (nami-play::engine-package))))
   (:import-from #:nami-play #:backend-now #:backend-build #:backend-note
                 #:engine-backend)
-  (:export #:gc-pause-run #:memory-run))
+  (:export #:gc-pause-run #:check-gc-report #:memory-run))
 (in-package #:nami-play/measure)
 
 (engine:defsynth nami-measure-tone ((freq 440) (amp 1/10))
@@ -85,8 +85,10 @@
   (format t "  worst pause ~,2F ms, mean ~,2F ms, lookahead ~D ms.~%"
           (* 1000 (getf report :worst-pause)) (* 1000 (getf report :mean-pause))
           (round (* 1000 (getf report :lookahead))))
-  (format t "  late ~D, dropped ~D, engine-late ~D.~%"
-          (getf report :late) (getf report :dropped) (getf report :engine-late))
+  (format t "  late ~D, dropped ~D, engine-late ~D, smallest send margin ~A.~%"
+          (getf report :late) (getf report :dropped) (getf report :engine-late)
+          (let ((margin (getf report :min-margin)))
+            (if margin (format nil "~,2F ms" (* 1000 margin)) "none")))
   (let* ((pauses (getf report :pauses))
          (worst (subseq (sort (copy-list pauses) #'> :key #'second)
                         0 (min 5 (length pauses)))))
@@ -116,8 +118,8 @@ GC-PAUSE-RUN refuses with PLAY-ERROR rather than stopping it.
 
 Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS collections seen, :GCS collections seen,
 :WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in seconds (to compare the
-worst pause with), :LATE, :DROPPED and :ENGINE-LATE (the counts of LATE-COUNT)
-:DENSE-SECONDS, the real seconds the window lasted, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest first.
+worst pause with), :LATE, :DROPPED, :ENGINE-LATE and :MIN-MARGIN (the values
+of LATE-COUNT; the margin in seconds, or NIL), :DENSE-SECONDS, the real seconds the window lasted, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest first.
 On the :NULL driver the engine's clock does not advance, so few notes are sent.
 
 Examples (engine):
@@ -159,7 +161,8 @@ Examples (engine):
                           (gc-recorder-previous recorder) sb-ext:*gc-real-time*)
                     (push hook sb-ext:*after-gc-hooks*)
                     (sleep seconds)
-                    (multiple-value-bind (late dropped engine-late) (nami-play:late-count)
+                    (multiple-value-bind (late dropped engine-late min-margin)
+                        (nami-play:late-count)
                       (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
                       (let* ((elapsed (units->seconds (- (get-internal-real-time) started)))
                              (events (- (notes-counted backend) events-before))
@@ -173,12 +176,33 @@ Examples (engine):
                                     :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
                                     :lookahead lookahead
                                     :late late :dropped dropped :engine-late engine-late
+                                    :min-margin min-margin
                                     :dense-seconds elapsed
                                     :pauses pauses)))))))
            (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
            (unwind-protect (nami-play:shutdown-scheduler)
              (when server (engine:quit server)))))
     (print-gc-report report)
+    report))
+
+(defun check-gc-report (report)
+  "Returns REPORT, a plist from GC-PAUSE-RUN, when its :LATE, :DROPPED and
+:ENGINE-LATE are all 0; otherwise signals an ERROR naming the counts that are
+not. lisp/patterns/test.sh measure-gc calls it, so the run fails on any
+lateness.
+
+Examples:
+  (check-gc-report '(:events 5 :late 0 :dropped 0 :engine-late 0))
+  => (:EVENTS 5 :LATE 0 :DROPPED 0 :ENGINE-LATE 0)
+  (handler-case (check-gc-report '(:late 0 :dropped 2 :engine-late 1))
+    (error (c) (princ-to-string c)))
+  => \"the GC pause run was late: dropped 2, engine-late 1\""
+  (let ((bad (loop for key in '(:late :dropped :engine-late)
+                   for n = (getf report key)
+                   unless (eql n 0)
+                     collect (format nil "~(~A~) ~A" key n))))
+    (when bad
+      (error "the GC pause run was late: ~{~A~^, ~}" bad))
     report))
 
 ;;; Memory over a simulated long run

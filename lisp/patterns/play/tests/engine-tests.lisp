@@ -212,6 +212,29 @@ note's end (half a beat after its onset) to the next onset."
                              (nami-play::backend-build backend 'nami-play::nami-test-sine)))))))
    :block-size 128))
 
+(define-test engine-backend-lead-and-note-id
+  :parent nami-play/engine-tests
+  (nami-play::build-test-sine)
+  (nami-play::call-with-null-engine
+   (lambda (server)
+     (flet ((engine (name &rest args)
+              (apply (find-symbol name (nami-play::engine-package)) args)))
+       (let ((backend (nami-play::make-engine-backend server))
+             (latency (engine "SERVER-OUTPUT-LATENCY" server))
+             (rate (engine "SERVER-SAMPLE-RATE" server)))
+         ;; The lead is the output latency L, in seconds, exact (the sample
+         ;; rate is a double). The :null driver reports L = 0 (it has no
+         ;; device), so the lead cannot be shown positive here.
+         (is = (/ latency (rational rate)) (nami-play:backend-lead backend))
+         (true (rationalp (nami-play:backend-lead backend)))
+         (true (<= 0 (nami-play:backend-lead backend)))
+         ;; A note's id is the node id PLAY returns.
+         (let ((now (nami-play:backend-now backend)))
+           (true (integerp (nami-play::call-without-global-server
+                            (lambda ()
+                              (nami-play:backend-note backend 'nami-play::nami-test-sine
+                                                      '(:freq 440) (+ now 1) (+ now 2))))))))))))
+
 ;;; Every `Examples (engine):` block in nami-play's docstrings. The plain
 ;;; examples run too (they also run in nami-play/tests). The global scheduler
 ;;; is bound to NIL, as in doc-tests.lisp, so no example touches a live one.
@@ -278,7 +301,7 @@ note's end (half a beat after its onset) to the next onset."
                memory (nami-play/measure:memory-run :hours 1/60)))
        (false (nami-play::global-server))))
     (dolist (key (quote (:events :gcs :worst-pause :mean-pause :lookahead
-                         :late :dropped :engine-late)))
+                         :late :dropped :engine-late :min-margin)))
       (true (member key (keys-of gc))))
     (is = 1/5 (getf gc :lookahead))
     (is equal (quote (:hours :bpm :runs)) (keys-of memory))
@@ -290,6 +313,18 @@ note's end (half a beat after its onset) to the next onset."
         (is equal (quote (:minutes :heap :growth :cache)) (keys-of sample))))
     (false (scheduler-threads))
     (is eq hooks sb-ext:*after-gc-hooks*)))
+
+;;; CHECK-GC-REPORT, which test.sh measure-gc applies to the run's report. It
+;;; needs no engine; it lives here because only this system loads the
+;;; measure package.
+(define-test check-gc-report
+  :parent nami-play/engine-tests
+  (let ((clean (list :events 10 :late 0 :dropped 0 :engine-late 0 :min-margin 1/50)))
+    (is eq clean (nami-play/measure:check-gc-report clean)))
+  (dolist (key (quote (:late :dropped :engine-late)))
+    (let ((report (list :late 0 :dropped 0 :engine-late 0)))
+      (setf (getf report key) 1)
+      (fail (nami-play/measure:check-gc-report report) 'error))))
 
 ;;; The measure package's own doc examples, which boot the engine for
 ;;; GC-PAUSE-RUN (a one-second :null run).

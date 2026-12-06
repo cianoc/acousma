@@ -72,6 +72,7 @@
 6. **Offline renders offer two restarts:** `skip-event` and `abort`. `use-value` comes in P3.
 7. **One tutorial block isn't run.** The tutorial's `boot` line needs an audio device, so the guide runner doesn't run it; it boots the `:null` driver instead. Every other block in the guides runs.
 8. **`nami-scales` has no documentation yet.** It doesn't exist yet; P2 creates it and documents it under this plan's rules.
+9. **The engine backend's lead is the output latency L.** A note must reach the engine D + one callback period before its onset, but the engine reports neither figure yet, only L (25.35 ms against 28.04 ms on a MacBook Pro at 256 × 3). Notes sent in the gap are still counted through the engine's :LATE replies. The engine session is asked to report D and the callback period.
 
 ## Review Focus
 
@@ -287,10 +288,11 @@ The groups: combining values; signals and randomness; transformations; rhythm in
 - **`(stop-pattern name)`**: the player renders nothing from the next unsent window on. Notes already sent end with their frees. **`(stop-all-patterns)`** does this for every player.
 - **`(pattern-tempo)`**, and **`(setf (pattern-tempo) bpm)`**, which applies from the next unsent window.
 - **`*lookahead*`** (seconds, default 1/5) and **`*tick*`** (seconds, default 1/50).
-- **`(late-count) → (values late dropped engine-late)`**, and **`(reset-late-count)`**:
-  - LATE counts notes sent after their onset time had passed;
+- **`(late-count) → (values late dropped engine-late min-margin)`**, and **`(reset-late-count)`** (Task 12b):
+  - LATE counts notes sent less than the backend's lead (`backend-lead`) before their onset, or reported late by the engine although sent in time; each note counts once;
   - DROPPED counts notes more than `*lookahead*` past their onset, which are not sent;
-  - ENGINE-LATE counts `:late` notifications. These come through a wrapper on `engine:*notification-hook*`, installed while the scheduler runs, which chains to the previous hook and restores it on shutdown.
+  - ENGINE-LATE counts `:late` notifications. These come through a wrapper on `engine:*notification-hook*`, installed while the scheduler runs, which chains to the previous hook and restores it on shutdown;
+  - MIN-MARGIN is the smallest `onset - lead - now` of the notes sent since the last reset, in seconds, or NIL.
 - **`(pattern-players) → list of names`**.
 - **`(shutdown-scheduler)`**.
 - **The thread loop** runs once per `*tick*`:

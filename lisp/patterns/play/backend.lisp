@@ -16,20 +16,37 @@ Examples:
 
 (defgeneric backend-note (backend instrument args onset end)
   (:documentation "Plays INSTRUMENT with ARGS (a plist) from ONSET to END, both in seconds.
+Returns the note's id: a non-NIL object that identifies the note in the
+backend's notifications (the engine backend's node id; the recording backend's
+1-based index of the note in its recording), or NIL when the backend has none.
 
 Examples:
   (let ((b (make-recording-backend)))
-    (backend-note b 'sine '(:freq 440) 1 2)
-    (recording-notes b))
-  => ((SINE (:FREQ 440) 1 2))"))
+    (list (backend-note b 'sine '(:freq 440) 1 2)
+          (backend-note b 'saw '() 3 4)
+          (recording-notes b)))
+  => (1 2 ((SINE (:FREQ 440) 1 2) (SAW NIL 3 4)))"))
+
+(defgeneric backend-lead (backend)
+  (:documentation "How long before a note's onset the backend must have received
+it, in seconds. The scheduler counts a note sent later than that as late. A
+recording backend's lead is 0 unless given (MAKE-RECORDING-BACKEND's :LEAD, or
+SETF); the engine backend's is its server's output latency.
+
+Examples:
+  (backend-lead (make-recording-backend))
+  => 0
+  (backend-lead (make-recording-backend :lead 3/100))
+  => 3/100"))
 
 (defclass recording-backend ()
   ((now :initform 0 :initarg :now :accessor backend-now)
+   (lead :initform 0 :initarg :lead :accessor backend-lead)
    (notes :initform '() :accessor %notes))
   (:documentation "A backend that only records notes, for tests. Make one with
 MAKE-RECORDING-BACKEND. BACKEND-BUILD does nothing and BACKEND-NOTE records the
 note, so RECORDING-NOTES returns what was played. Its clock is BACKEND-NOW,
-which holds still until set.
+which holds still until set, and its lead is BACKEND-LEAD, 0 until set.
 
 Examples:
   (let ((b (make-recording-backend :now 1)))
@@ -47,14 +64,27 @@ Examples:
     (backend-now b))
   => 3")
 
-(defun make-recording-backend (&key (now 0))
-  "Makes a recording backend whose clock reads NOW seconds; set it with
-(setf backend-now). Returns the backend.
+(setf (documentation '(setf backend-lead) 'function)
+      "Sets the lead that a RECORDING-BACKEND reports, in seconds. Returns the
+new lead. Only the recording backend has a settable lead.
+
+Examples:
+  (let ((b (make-recording-backend)))
+    (setf (backend-lead b) 1/50)
+    (backend-lead b))
+  => 1/50")
+
+(defun make-recording-backend (&key (now 0) (lead 0))
+  "Makes a recording backend whose clock reads NOW seconds and whose lead is
+LEAD seconds; set them with (setf backend-now) and (setf backend-lead).
+Returns the backend.
 
 Examples:
   (backend-now (make-recording-backend :now 3))
-  => 3"
-  (make-instance 'recording-backend :now now))
+  => 3
+  (backend-lead (make-recording-backend :lead 1/40))
+  => 1/40"
+  (make-instance 'recording-backend :now now :lead lead))
 
 (defmethod backend-build ((b recording-backend) instrument)
   (declare (ignore instrument))
@@ -62,7 +92,7 @@ Examples:
 
 (defmethod backend-note ((b recording-backend) instrument args onset end)
   (push (list instrument args onset end) (%notes b))
-  nil)
+  (length (%notes b)))
 
 (defun recording-notes (backend)
   "The notes recorded by BACKEND, oldest first, each (instrument args onset end).
@@ -78,7 +108,8 @@ Examples:
   (:documentation "A backend that plays on an engine client server object.
 Make one with MAKE-ENGINE-BACKEND. BACKEND-NOW reads the server's clock,
 BACKEND-BUILD builds the instrument's synthdef for the server's block size,
-and BACKEND-NOTE sends a play command at the onset and a free at the end.
+BACKEND-NOTE sends a play command at the onset and a free at the end and
+returns the node id, and BACKEND-LEAD is the server's output latency.
 
 Examples:
   (backend-server (make-instance 'engine-backend :server :a-server))
@@ -118,7 +149,18 @@ Examples:
   (let ((node (engine:play instrument :at onset :args args
                                       :server (backend-server b))))
     (engine:free node :at end :server (backend-server b))
-    nil))
+    node))
+
+(defmethod backend-lead ((b engine-backend))
+  ;; Interim: the output latency L. A command must really reach the engine D
+  ;; (the device latency) plus one callback period before its onset, but the
+  ;; engine reports neither figure yet; L is the closest one it does report
+  ;; (25.35 ms against 28.04 ms on a MacBook Pro at 256 x 3). Notes sent in the
+  ;; gap still count as late through the engine's :LATE replies. Spec note 9.
+  ;; The sample rate is a double: made exact, so margins stay exact rationals.
+  (let ((server (backend-server b)))
+    (/ (engine:server-output-latency server)
+       (rational (engine:server-sample-rate server)))))
 
 ;;; Internal support for the tests, which cannot name the engine client
 ;;; themselves (only this package has the engine nickname).

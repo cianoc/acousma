@@ -5,7 +5,7 @@
 ;;; the horizon there.
 ;;;
 ;;; Locking. One mutex, the scheduler's LOCK, guards its players, horizon,
-;;; transport, built set and counts. Nothing holds it while calling the
+;;; transport, built set, counts and remembered notes. Nothing holds it while calling the
 ;;; backend or the engine. A step claims its window under the lock: it moves
 ;;; the horizon to the window's end and takes copies of the players and the
 ;;; current transport; it then renders outside the lock, and finally adds its
@@ -74,6 +74,8 @@ so beat times never hold a float or an enormous denominator."
   (built (make-hash-table :test 'eq))    ; instrument -> t, once built (or tried)
   (late 0) (dropped 0)
   (engine-late 0 :type sb-ext:word)      ; incremented atomically by the hook
+  (min-margin nil)                       ; smallest send margin since the reset
+  (sent-on-time (make-hash-table))       ; note id -> onset, for engine :LATE
   (lock (sb-thread:make-mutex :name "nami-play scheduler"))
   thread
   (stopping nil)
@@ -122,12 +124,16 @@ before. A build that fails is not retried: its error goes to the caller."
 
 ;;; The backend a step renders through: it builds an instrument on first use,
 ;;; then judges each note late or dropped against the clock read for that
-;;; note, so a build (or any delay) partway through a window counts.
+;;; note, so a build (or any delay) partway through a window counts. A note
+;;; is late when it is sent less than the backend's lead before its onset:
+;;; its margin, onset - lead - now, is negative. A note sent on time is
+;;; remembered by its id, so that an engine :LATE for it counts it late.
 
 (defclass checked-backend ()
   ((scheduler :initarg :scheduler :reader checked-scheduler)
    (late :initform 0 :accessor checked-late)
-   (dropped :initform 0 :accessor checked-dropped)))
+   (dropped :initform 0 :accessor checked-dropped)
+   (min-margin :initform nil :accessor checked-min-margin)))
 
 (defmethod backend-now ((b checked-backend))
   (clock-seconds (backend-now (scheduler-backend (checked-scheduler b)))))
@@ -139,13 +145,30 @@ before. A build that fails is not retried: its error goes to the caller."
   (let ((s (checked-scheduler b)))
     (ensure-built s instrument)
     (let ((now (backend-now b)))
-      (cond ((> (- now onset) (scheduler-lookahead s))
-             (incf (checked-dropped b)))
-            (t
-             (backend-note (scheduler-backend s) instrument args onset end)
-             (when (< onset now)
-               (incf (checked-late b))))))
-    nil))
+      (if (> (- now onset) (scheduler-lookahead s))
+          (progn (incf (checked-dropped b))
+                 nil)
+          (let* ((backend (scheduler-backend s))
+                 (margin (- onset (backend-lead backend) now))
+                 (id (backend-note backend instrument args onset end)))
+            (let ((min (checked-min-margin b)))
+              (when (or (null min) (< margin min))
+                (setf (checked-min-margin b) margin)))
+            (cond ((minusp margin)
+                   (incf (checked-late b)))
+                  (id
+                   (with-scheduler-lock (s)
+                     (setf (gethash id (scheduler-sent-on-time s)) onset))))
+            id)))))
+
+(defun forget-sent-before (scheduler time)
+  "Forgets the remembered on-time notes whose onset is before TIME. The
+caller holds SCHEDULER's lock."
+  (let ((table (scheduler-sent-on-time scheduler)))
+    (maphash (lambda (id onset)
+               (when (< onset time)
+                 (remhash id table)))
+             table)))
 
 ;;; Stepping
 
@@ -153,9 +176,13 @@ before. A build that fails is not retried: its error goes to the caller."
   "Renders SCHEDULER's next window live: from its horizon to the beat at the
 backend's time now plus the lookahead, then moves the horizon there. A clock
 that has not advanced past the horizon renders nothing. Each note is judged
-against the clock read when it is sent: one whose onset is in the past is
-sent and counted late; one more than the lookahead in the past is not sent
-and is counted dropped (exactly one lookahead is late). Errors in patterns, events or the
+against the clock read when it is sent: one sent less than the backend's
+lead before its onset is sent and counted late; one more than the lookahead
+in the past is not sent and is counted dropped (exactly one lookahead is
+late). The smallest margin (onset - lead - now) of the notes sent is kept
+for LATE-COUNT. Notes sent on time are remembered by id until their onset is
+more than a second before a step's now, so that an engine :LATE for one
+counts it late. Errors in patterns, events or the
 backend are logged; ENGINE-GONE is signalled. Returns the number of notes
 sent, the window's start and its end (the new horizon)."
   (let ((now (clock-seconds (backend-now (scheduler-backend scheduler)))))
@@ -178,6 +205,13 @@ sent, the window's start and its end (the new horizon)."
             (with-scheduler-lock (scheduler)
               (incf (scheduler-late scheduler) (checked-late backend))
               (incf (scheduler-dropped scheduler) (checked-dropped backend))
+              (let ((margin (checked-min-margin backend))
+                    (min (scheduler-min-margin scheduler)))
+                (when (and margin (or (null min) (< margin min)))
+                  (setf (scheduler-min-margin scheduler) margin)))
+              ;; An engine :LATE for a play arrives when the engine applies
+              ;; it, at its onset: a second after that, none will come.
+              (forget-sent-before scheduler (- now 1))
               ;; Swaps before TO have happened. A replacement made since the
               ;; claim swaps at or after TO, so it is not touched.
               (loop for p being the hash-values of (scheduler-players scheduler)
@@ -196,13 +230,27 @@ sent, so notes already sent keep their times."
 
 ;;; The notification hook
 
+(defun count-engine-late (scheduler notification)
+  "Counts the :LATE NOTIFICATION in SCHEDULER's ENGINE-LATE and, when its node
+is a remembered note sent on time, counts that note in LATE once and forgets
+it (a later :LATE for the same node, its free's, counts in ENGINE-LATE only)."
+  (sb-ext:atomic-incf (scheduler-engine-late scheduler))
+  (let ((id (getf (rest notification) :node-id)))
+    (when id
+      (with-scheduler-lock (scheduler)
+        (let ((table (scheduler-sent-on-time scheduler)))
+          (when (nth-value 1 (gethash id table))
+            (remhash id table)
+            (incf (scheduler-late scheduler))))))))
+
 (defun install-hook (scheduler)
   "Wraps the engine client's notification hook: :LATE notifications count in
-SCHEDULER's ENGINE-LATE, and every notification goes on to the previous hook."
+SCHEDULER's ENGINE-LATE (and in LATE for a note sent on time, once; see
+COUNT-ENGINE-LATE), and every notification goes on to the previous hook."
   (let* ((previous engine:*notification-hook*)
          (hook (lambda (notification)
                  (when (and (consp notification) (eq (first notification) :late))
-                   (sb-ext:atomic-incf (scheduler-engine-late scheduler)))
+                   (count-engine-late scheduler notification))
                  (when previous
                    (funcall previous notification)))))
     (with-scheduler-lock (scheduler)
