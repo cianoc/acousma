@@ -1,0 +1,46 @@
+;;;; Nami play: the minimal player for nami-patterns, on the Acousma engine client.
+
+(defsystem "nami-play"
+  :description "Nami play: plays nami-patterns patterns on the Acousma engine."
+  :version "0.1.0"
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-patterns" "acousma") ; engine client name
+  :pathname "play/"
+  :serial t
+  :components ((:file "package")
+               (:file "log")
+               (:file "backend"))
+  :in-order-to ((test-op (test-op "nami-play/tests"))))
+
+(defsystem "nami-play/tests"
+  :description "Parachute tests for nami-play that need no engine."
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-play" "parachute")
+  :pathname "play/tests/"
+  :serial t
+  :components ((:file "package")
+               (:file "log-tests")
+               (:file "backend-tests")
+               (:file "alias-tests"))
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :nami-play/tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "nami-play/tests failed")))))
+
+(defsystem "nami-play/engine-tests"
+  :description "Parachute tests for nami-play that boot the engine (they need
+build/acousma-engine and the client library: make engine client)."
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-play/tests" "parachute")
+  :pathname "play/tests/"
+  :serial t
+  :components ((:file "engine-tests"))
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :nami-play/engine-tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "nami-play/engine-tests failed")))))
+
+(defsystem "nami-play/measure"
+  :description "Placeholder for the player's measurements (Task 11)."
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-play"))

@@ -3,28 +3,34 @@ name: patterns
 on:
   push:
     branches: [main, 'patterns-*']
-    paths: ['lisp/patterns/**', '.github/workflows/patterns.yml']
+    paths: ['lisp/**', 'tools/odin-version', '.github/workflows/patterns.yml']
   pull_request:
-    paths: ['lisp/patterns/**', '.github/workflows/patterns.yml']
+    paths: ['lisp/**', 'tools/odin-version', '.github/workflows/patterns.yml']
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Read the pinned SBCL version
-        id: sbcl
-        run: echo "version=$(cat lisp/patterns/sbcl-version)" >> "$GITHUB_OUTPUT"
+      - name: Read the pinned SBCL and Odin versions
+        id: pins
+        run: |
+          echo "sbcl=$(cat lisp/patterns/sbcl-version)" >> "$GITHUB_OUTPUT"
+          echo "odin=$(cat tools/odin-version)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/nami-patterns-tools
-          key: nami-patterns-tools-${{ runner.os }}-${{ steps.sbcl.outputs.version }}-${{ hashFiles('lisp/patterns/ci-setup.sh') }}
+          key: nami-patterns-tools-${{ runner.os }}-${{ steps.pins.outputs.sbcl }}-odin-${{ steps.pins.outputs.odin }}-${{ hashFiles('lisp/patterns/ci-setup.sh') }}
       - name: Install tools
         run: lisp/patterns/ci-setup.sh "$HOME/nami-patterns-tools"
-      - name: Put SBCL on PATH
+      - name: Put SBCL and Odin on PATH
         run: cat "$HOME/nami-patterns-tools/path" >> "$GITHUB_PATH"
+      - name: Build the engine and client
+        run: make engine client
       - name: Tests
         run: lisp/patterns/test.sh
+      - name: Engine tests
+        run: lisp/patterns/test.sh engine
       - name: Reference is current
         run: |
           lisp/patterns/test.sh docs

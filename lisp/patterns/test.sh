@@ -1,7 +1,9 @@
 #!/bin/sh
-# Run the nami-patterns tests and the documentation tooling tests; with
-# `bench`, the garbage benchmark; with `docs`, regenerate docs/reference.
-# Usage: lisp/patterns/test.sh [bench|docs]   (from anywhere; SBCL overrides sbcl)
+# Run the nami-patterns tests, the documentation tooling tests and the
+# nami-play tests that need no engine; with `engine`, the nami-play tests that
+# boot the engine (make engine client first); with `bench`, the garbage
+# benchmark; with `docs`, regenerate docs/reference.
+# Usage: lisp/patterns/test.sh [engine|bench|docs]   (from anywhere; SBCL overrides sbcl)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -13,15 +15,25 @@ if [ "$have" != "$pinned" ]; then
   exit 1
 fi
 cd "$root" || exit 1
-if [ "${1:-}" = bench ]; then
+if [ "${1:-}" = engine ]; then
+  case $(uname -s) in Darwin) ext=dylib ;; *) ext=so ;; esac
+  for f in build/acousma-engine "build/libacousma_client.$ext"; do
+    if [ ! -e "$f" ]; then
+      echo "missing $f: run 'make engine client' first." >&2
+      exit 1
+    fi
+  done
+  form='(handler-case (asdf:test-system :nami-play/engine-tests) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (finish-output) (sb-ext:exit :code 1 :abort t)))'
+elif [ "${1:-}" = bench ]; then
   form='(progn (asdf:load-system :nami-patterns/bench) (uiop:symbol-call :nami-patterns/bench :run))'
 elif [ "${1:-}" = docs ]; then
   form='(progn (asdf:load-system :nami-patterns/doc-tools) (uiop:symbol-call :nami-patterns/doc-tools :write-reference "nami-patterns" (merge-pathnames "docs/reference/nami-patterns.md" (uiop:getcwd))))'
 else
   # Run both suites even when the first fails; exit nonzero on any failure.
-  form='(let ((ok t)) (dolist (s (list :nami-patterns :nami-patterns/doc-tests)) (handler-case (asdf:test-system s) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (setf ok nil)))) (unless ok (finish-output) (sb-ext:exit :code 1 :abort t)))'
+  form='(let ((ok t)) (dolist (s (list :nami-patterns :nami-patterns/doc-tests :nami-play)) (handler-case (asdf:test-system s) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (setf ok nil)))) (unless ok (finish-output) (sb-ext:exit :code 1 :abort t)))'
 fi
 exec "$SBCL" --noinform --non-interactive \
   --eval '(require :asdf)' \
-  --eval '(handler-bind ((error (lambda (c) (format *error-output* "~&ERROR: ~A~%" c) (sb-ext:exit :code 1 :abort t)))) (asdf:load-asd (merge-pathnames "lisp/patterns/nami-patterns.asd" (uiop:getcwd))))' \
+  --eval '(let ((s (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))) (when (and (probe-file s) (not (find-package :ql))) (load s)))' \
+  --eval '(handler-bind ((error (lambda (c) (format *error-output* "~&ERROR: ~A~%" c) (sb-ext:exit :code 1 :abort t)))) (dolist (f (list "lisp/acousma.asd" "lisp/patterns/nami-patterns.asd" "lisp/patterns/nami-play.asd")) (asdf:load-asd (merge-pathnames f (uiop:getcwd)))))' \
   --eval "(handler-bind ((error (lambda (c) (format *error-output* \"~&ERROR: ~A~%\" c) (sb-ext:exit :code 1 :abort t)))) $form)"
