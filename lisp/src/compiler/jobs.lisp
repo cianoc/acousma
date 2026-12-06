@@ -70,12 +70,44 @@ their values in this one."
 
 (defun build-synthdefs (names &key (block-size (default-block-size))
                                 (jobs (resolve-compile-jobs (profile-setting :compile-jobs))))
-  "Builds the synthdefs NAMES for BLOCK-SIZE and returns a list of (library hash) in the order of NAMES. Names
-with one hash share one build. Waits for every build; if any failed, then
-signals SYNTH-BUILD-ERRORS listing the failures, once the libraries that did
-build are in the cache. JOBS (default: the :COMPILE-JOBS setting) is both the size of
-this call's thread pool and the limit on `odin build` runs in the whole
-process: builds from other threads, and BUILD-SYNTHDEF, count towards it."
+  "Builds the synthdefs NAMES for BLOCK-SIZE and returns a list of (library
+hash) in the order of NAMES. Names with one hash share one build. When two
+or more hashes are not cached they are built together, in one batched
+library (%BUILD-BATCH), each under its own hash, so they share its path. If
+that build fails, they are built one by one in parallel instead (see
+BUILD-SYNTHDEFS-SEPARATELY): the ones that build are cached and the failures
+are signalled together as SYNTH-BUILD-ERRORS, each with its own error. JOBS
+(default: the :COMPILE-JOBS setting) is the limit on `odin build` runs in
+the whole process, and the size of the fallback's thread pool."
+  (check-type block-size (integer 1))
+  (check-type jobs (integer 1))
+  (let ((pending '())                   ; (hash . name) of each uncached hash
+        (batch-error nil))
+    (dolist (name names)
+      (let ((hash (synthdef-hash name block-size)))
+        (unless (or (find hash pending :key #'car :test #'string=)
+                    (cached-library hash))
+          (push (cons hash name) pending))))
+    (when (>= (length pending) 2)
+      (handler-case (%build-batch (mapcar #'cdr (reverse pending)) :block-size block-size :limit jobs)
+        ;; Rebuilt one by one below, which names the failing synthdefs.
+        (synth-build-error (e) (setf batch-error e))))
+    ;; After a batch every hash is cached, so this builds nothing.
+    (prog1 (build-synthdefs-separately names :block-size block-size :jobs jobs)
+      (when batch-error
+        (warn "A batched build failed, but each of its synthdefs built on its own:~%~A"
+              batch-error)))))
+
+(defun build-synthdefs-separately (names &key (block-size (default-block-size))
+                                           (jobs (resolve-compile-jobs (profile-setting :compile-jobs))))
+  "Builds each of the synthdefs NAMES for BLOCK-SIZE in its own library and
+returns a list of (library hash) in the order of NAMES; a cached hash
+(CACHED-LIBRARY) is not rebuilt. Names with one hash share one build. Waits
+for every build; if any failed, then signals SYNTH-BUILD-ERRORS listing the
+failures, once the libraries that did build are in the cache. JOBS is both
+the size of this call's thread pool and the limit on `odin build` runs in
+the whole process: builds from other threads, and BUILD-SYNTHDEF, count
+towards it. BUILD-SYNTHDEFS's fallback when a batch fails."
   (check-type block-size (integer 1))
   (check-type jobs (integer 1))
   (let* ((hashes (mapcar (lambda (name) (synthdef-hash name block-size)) names))
@@ -126,7 +158,8 @@ something affecting the hash is bound differently in build threads" hash (car jo
 
 (defun build-synthdef (name &key (block-size (default-block-size)))
   "Builds synthdef NAME for BLOCK-SIZE and returns the library's path,
-<cache>/<hash>/synth.<ext>, and the hash as a second value. A cache hit
+<cache>/<hash>/synth.<ext> (or, if the hash was built in a batch, that
+batch's library), and the hash as a second value. A cache hit
 returns without building, so identical bodies under different names share
 one build. It is one job of the build queue (see BUILD-SYNTHDEFS) and runs in
 the calling thread, at low priority and on one thread; a failure signals

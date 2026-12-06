@@ -98,6 +98,9 @@ Every engine thread masks all asynchronous signals and sets its floating-point s
 | Node starts above the per-block cap | Next block, late notification | Refused, logged |
 | Memory locking | Buffers up to 64 MB | Everything it can |
 | Audio device lost | Null driver, notify | Null driver, notify, reconnect automatically |
+| Concurrent synthdef builds (`:compile-jobs`) | `:auto` | `:auto` |
+
+`:auto` is 1 on machines with 4 cores or fewer, else cores − audio threads − 2, at most 8.
 
 ## Engine core
 
@@ -539,7 +542,7 @@ Synthdefs compile in Lisp through three layers of intermediate representation to
 5. **Insert conversions and compensation:** resamplers, STFT/ISTFT, latency-compensating delays (on by default, switchable off), copies only where a spectrum fans out.
 6. **Check legality.** Illegal feedback cycles, missing `:max`, `:done :silent` with no bus writes and similar are compile errors with a clear explanation and fix.
 7. **Lower to loop IR:** fuse each region into one loop, pack SIMD across time, across channels or across loop iterations, specialise on rate class.
-8. **Emit Odin, build, cache.** One `odin build` per batch, run at low OS priority with -thread-count:1 and kept off the cores used by the RT and worker threads, so compiling during a performance doesn't take CPU from the audio; libraries cached by content hash, so re-evaluating an unchanged definition is instant.
+8. **Emit Odin, build, cache.** Each synthdef becomes Odin source built into a shared library, at low OS priority (utility QoS on macOS, `nice` on Linux) with -thread-count:1 and kept off the cores used by the RT and worker threads, so compiling during a performance doesn't take CPU from the audio. Builds that arrive together (a ugen change recompiling its dependents, a new block size, restoring a project) go into one batched library, each synthdef registered under its own hash. If a batched build fails, its synthdefs are rebuilt one by one, in parallel up to `:compile-jobs`, so only the failing ones are reported and the rest are kept; a ugen change still switches its dependents all or nothing. Independent builds run in parallel up to the profile's `:compile-jobs`. Libraries are cached by content hash, so re-evaluating an unchanged definition is instant.
 
 **Why fusion matters.** Without it each ugen is its own loop, writing to memory and reading back:
 
@@ -583,7 +586,7 @@ One s-expression language serves both ugens and synthdefs: a synthdef is a ugen 
 
 **Ugens are a function library.** Defined once, parsed and type-checked into IR once (a compile cache), recorded by version in each synthdef that uses them, generic over width and domain, and carrying a declared signature that gives good call-site errors.
 
-**Sample rate and block size.** Ugens are cached as IR, not machine code, so they never need recompiling for either. Compiled synthdefs do not depend on sample rate: rate-dependent values are computed in the load phase. They do depend on block size, which is compiled in for speed and is part of the hash, so the first boot at a new block size recompiles the synthdefs it uses (batched, about 150 ms per build plus a few ms per synthdef) and caches them alongside the others. A baked installation can ship libraries for every block size it may use.
+**Sample rate and block size.** Ugens are cached as IR, not machine code, so they never need recompiling for either. Compiled synthdefs do not depend on sample rate: rate-dependent values are computed in the load phase. They do depend on block size, which is compiled in for speed and is part of the hash, so the first boot at a new block size recompiles the synthdefs it uses (in one batched library: about 200 ms plus about 11 ms per synthdef on a 10-core Mac, 90 ms plus 12 ms in a Linux arm64 VM) and caches them alongside the others. A baked installation can ship libraries for every block size it may use.
 
 **Float literals.** Lisp reads `440.1` as a single float by default (440.1000061), and a `defsynth` body has already been read by the time the macro sees it. So the compiler converts every single-float literal through its printed form, giving the double the user typed (`440.1` becomes 440.1, not 440.1000061), with a style warning suggesting `(setf *read-default-float-format* 'double-float)`. The client API converts every number it sends to `double-float`; a single float that reaches it at run time is converted exactly, with a style warning naming the form.
 
@@ -1310,7 +1313,9 @@ Compile latency was the main risk and measures at about 150 ms per optimised syn
 | Empty library, lean flags | 150 ms |
 | 30 synthdefs in one library, lean flags | 265 ms |
 
-Nearly all the time is fixed overhead (Odin regenerating its runtime); each extra synthdef in a batch adds about 4 ms. A typical desktop should land around 70–120 ms. Further cuts, if ever needed: batching, and trimming or caching the runtime.
+Nearly all the time is fixed overhead (Odin regenerating its runtime). A typical desktop should land around 70–120 ms.
+
+**Measured again in plan 3a** (Odin dev-2026-12; 10-core Mac / 9-core Linux arm64 VM): a single build takes about 220 / 100 ms. Twenty synthdefs take 4.4 / 2.0 s one at a time, 1.18 / 0.47 s in parallel at 7 / 6 jobs, and 0.44 / 0.33 s batched into one library; each extra synthdef in a batch adds about 12 ms. Background QoS on macOS is about 10× slower than utility, so builds use utility. Further cuts, if ever needed: building large batches in parallel, and trimming or caching the runtime.
 
 **Build order**
 

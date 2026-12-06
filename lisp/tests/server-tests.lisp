@@ -383,3 +383,47 @@
     (is = first-read back)
     (is = (/ (+ 96000 (* 0.251d0 sr)) sr) forward)
     (true (> forward first-read))))
+
+;;; Synthdefs built in one batch (ENSURE-SYNTHDEFS-LOADED): one LOAD, two
+;;; entries with one path; the hashes it sent are recorded, so PLAY sends no
+;;; LOAD for them until a definition changes.
+
+(define-test batch-load-and-play
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-batch-load-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache)
+         (wav (scratch-wav "batch-load")))
+    (ac:defsynth batch-play-a ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))
+    (ac:defsynth batch-play-b ((freq 550d0)) (out 1 (* 0.3d0 (sin-osc freq))))
+    (unwind-protect
+         (with-null-server (s)
+           (let* ((builds (ac::odin-build-count))
+                  (commands (ac::server-next-id s))
+                  (libraries (bt2:with-lock-held ((ac::server-load-lock s))
+                               (ac::ensure-synthdefs-loaded s '(batch-play-a batch-play-b)))))
+             (is = 1 (- (ac::odin-build-count) builds) "odin build ran ~D times"
+                 (- (ac::odin-build-count) builds))
+             (is equal (first libraries) (second libraries))
+             (is = 1 (- (ac::server-next-id s) commands) "not one LOAD"))
+           ;; Both bindings are recorded: each PLAY sends only its NEW_NODE.
+           (let ((commands (ac::server-next-id s)))
+             (ac:play 'batch-play-a :server s)
+             (ac:play 'batch-play-b :server s)
+             (is = 2 (- (ac::server-next-id s) commands) "PLAY sent a LOAD"))
+           ;; Both play at once: a saw on channel 0, a sine on channel 1.
+           (is eq t (ac:await (ac:send-command s :render 4800 (uiop:native-namestring wav) :f64)
+                              :timeout 10))
+           (let ((samples (read-wav-f64 wav)))
+             (is = 9600 (length samples))
+             (true (> (loop for i below 9600 by 2 maximize (abs (aref samples i))) 0.1d0)
+                   "batch-play-a is silent")
+             (true (> (loop for i from 1 below 9600 by 2 maximize (abs (aref samples i))) 0.1d0)
+                   "batch-play-b is silent"))
+           ;; A changed definition is loaded again: PLAY sends LOAD and NEW_NODE.
+           (ac:defsynth batch-play-b ((freq 550d0)) (out 1 (* 0.25d0 (sin-osc freq))))
+           (let ((commands (ac::server-next-id s)))
+             (ac:play 'batch-play-b :server s)
+             (is = 2 (- (ac::server-next-id s) commands) "PLAY sent no LOAD")))
+      (uiop:delete-file-if-exists wav)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))

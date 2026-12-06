@@ -840,8 +840,8 @@ FREQ/sr)."
     (let ((got (am:alias-energy x 48000 300)))
       (true (< got -120) "pure 300 Hz sine alias energy ~A dB" got))))
 
-;;; Several synthdefs in one library (benchmark only: %BUILD-BATCH is called
-;;; by nothing but this test and tools/bench-build.sh).
+;;; Several synthdefs in one library (%BUILD-BATCH, BUILD-SYNTHDEFS's batch
+;;; builder).
 
 (defun define-batch-synthdefs ()
   "Three synthdefs: the test tone, a sine with parameters, and a filter on an
@@ -876,8 +876,12 @@ audio input. Returns their names."
                    for hash = (ac::synthdef-hash name 64)
                    for info = (aref (am:library-defs batch) def)
                    do (is string= hash (am:synthdef-info-name info))
-                      (let ((single (am:open-synthdef-library (ac:build-synthdef name :block-size 64)
-                                                              :block-size 64)))
+                      ;; In a cache of its own: in this one the hash is the batch's.
+                      (let ((single (am:open-synthdef-library
+                                     (let ((ac:*synthdef-cache-directory*
+                                             (merge-pathnames "singles/" cache)))
+                                       (ac:build-synthdef name :block-size 64))
+                                     :block-size 64)))
                         (unwind-protect
                              (flet ((render (lib def)
                                       (am:run-synthdef lib :def def :frames frames :events events
@@ -896,6 +900,140 @@ audio input. Returns their names."
                                                 "~A output is silent" name))))
                           (am:close-synthdef-library single)))))
         (am:close-synthdef-library batch)))))
+
+;;; Batched builds (BUILD-SYNTHDEFS): the uncached hashes of one call go
+;;; into one library; if it fails, each is built on its own.
+
+(defun define-batch-five ()
+  "Five synthdefs of distinct hashes: DEFINE-BATCH-SYNTHDEFS's three and two
+more. Returns their names."
+  (append (define-batch-synthdefs)
+          (progn
+            (ac:defsynth batch-pulse ((freq 300d0) (amp 0.2d0))
+              (out 0 (* amp (pulse freq 0.3d0))))
+            (ac:defsynth batch-hpf ((freq 110d0) (cutoff 600d0) (q 1d0))
+              (out 0 (list (* 0.3d0 (hpf (saw freq) cutoff q)) (* 0.2d0 (sin-osc cutoff)))))
+            (list 'batch-pulse 'batch-hpf))))
+
+(defparameter *batch-five-events*
+  (append *batch-events*
+          '((batch-pulse (0 :freq 450d0) (17 :amp 0.1d0) (63 :freq 330d0))
+            (batch-hpf (0 :cutoff 900d0) (17 :q 2d0) (63 :freq 220d0))))
+  "Parameter events for each synthdef of DEFINE-BATCH-FIVE, at offsets 0, 17 and 63.")
+
+(defun render-batch-def (lib hash name frames)
+  "The outputs of the descriptor HASH of LIB over FRAMES frames, with NAME's
+events of *BATCH-FIVE-EVENTS* and TEST-INPUT-SIGNAL on every input; NIL if
+LIB holds no descriptor HASH."
+  (let ((def (position hash (am:library-defs lib) :key #'am:synthdef-info-name
+                                                  :test #'string=)))
+    (and def
+         (let ((x (test-input-signal frames)))
+           (am:run-synthdef lib :def def :frames frames
+                                :events (rest (assoc name *batch-five-events*))
+                                :inputs (loop repeat (am:synthdef-info-num-in
+                                                      (aref (am:library-defs lib) def))
+                                              collect x))))))
+
+(defmacro with-harness-library ((var path) &body body)
+  `(let ((,var (am:open-synthdef-library ,path :block-size 64)))
+     (unwind-protect (progn ,@body)
+       (am:close-synthdef-library ,var))))
+
+(define-test batch-build-five
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (define-batch-five))
+           (frames 96000)               ; 2 s
+           (before (getf (ac:build-statistics) :builds))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 4)))
+      (is = 1 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (ac:build-statistics) :builds) before))
+      (is = 5 (length results))
+      (is = 1 (length (remove-duplicates (mapcar #'first results) :test #'equal))
+          "the five do not share one library")
+      ;; Single builds, in a cache of their own, to compare with.
+      (let ((singles (let ((ac:*synthdef-cache-directory* (merge-pathnames "singles/" cache)))
+                       (mapcar (lambda (name) (ac:build-synthdef name :block-size 64)) names))))
+        (loop for name in names
+              for (library hash) in results
+              for single in singles
+              do (is string= (ac::synthdef-hash name 64) hash)
+                 (with-harness-library (batch library)
+                   (with-harness-library (one single)
+                     (let ((want (render-batch-def one hash name frames))
+                           (got (render-batch-def batch hash name frames)))
+                       (true got "~A: the batch library holds no descriptor ~A" name hash)
+                       (true want "~A: the single library holds no descriptor ~A" name hash)
+                       (when (and got want)
+                         (is = (length want) (length got))
+                         (loop for w in want
+                               for g in got
+                               for mismatches = (loop for i below frames
+                                                      count (/= (ac::double-bits (aref w i))
+                                                                (ac::double-bits (aref g i))))
+                               do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
+                                  (true (> (reduce #'max g :key #'abs) 0.01d0)
+                                        "~A output is silent" name)))))))))))
+
+(define-test batch-cache-hit
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (define-batch-five))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 4))
+           (library (first (first results)))
+           (before (getf (ac:build-statistics) :builds)))
+      (loop for name in names
+            for (nil hash) in results
+            do (multiple-value-bind (path got-hash) (ac:build-synthdef name :block-size 64)
+                 (is equal library path "~A: not the batch library" name)
+                 (is string= hash got-hash)))
+      (is equal results (ac:build-synthdefs names :block-size 64 :jobs 4))
+      (is = 0 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (ac:build-statistics) :builds) before)))))
+
+(defun define-broken-ugen ()
+  "Test only: a ugen whose Odin does not compile (an undeclared identifier)."
+  (ac::define-ugen batch-broken-ugen ((in))
+    :sample (lambda (x) (list (format nil "$out := ~A * batch_no_such_identifier" x)))
+    :reference (lambda (sr)
+                 (declare (ignore sr))
+                 (lambda (inputs) (first inputs)))
+    :description "Test only: its Odin does not compile."))
+
+(define-test batch-fallback-one-broken
+  (at::with-scratch-synthdef-cache (cache)
+    (define-broken-ugen)
+    (unwind-protect
+         (let* ((good (subseq (define-batch-five) 1)) ; four: test-tone left out
+                (names (progn
+                         (ac::define-synthdef 'batch-broken '((freq 200d0))
+                                              '((out 0 (batch-broken-ugen (saw freq))))
+                                              :internal t)
+                         (append (subseq good 0 2) '(batch-broken) (subseq good 2))))
+                (before (getf (ac:build-statistics) :builds))
+                (c (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 4) nil)
+                     (ac:synth-build-errors (e) e))))
+           ;; The batch, then each of the five on its own.
+           (is = 6 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+               (- (getf (ac:build-statistics) :builds) before))
+           (true c "no synth-build-errors")
+           (when c
+             (let ((failures (ac:synth-build-errors-failures c)))
+               (is equal '(batch-broken) (mapcar #'ac:synth-build-error-name failures))
+               (true (search "batch_no_such_identifier"
+                             (ac:synth-build-error-output (first failures))))))
+           ;; The four are cached, each in its own library, and render.
+           (let ((before (getf (ac:build-statistics) :builds)))
+             (dolist (name good)
+               (multiple-value-bind (path hash) (ac:build-synthdef name :block-size 64)
+                 (true (search hash (namestring path)) "~A: ~A is not its own library" name path)
+                 (with-harness-library (lib path)
+                   (let ((outs (render-batch-def lib hash name 4800)))
+                     (true outs "~A: no descriptor ~A" name hash)
+                     (true (some (lambda (o) (> (reduce #'max o :key #'abs) 0.01d0)) outs)
+                           "~A output is silent" name)))))
+             (is = 0 (- (getf (ac:build-statistics) :builds) before))))
+      (remhash 'batch-broken ac::*synthdefs*)
+      (remhash "BATCH-BROKEN-UGEN" ac::*ugens*))))
 
 ;;; Unary minus and reciprocal: sign flip and 1 / x, bit for bit.
 

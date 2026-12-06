@@ -469,12 +469,15 @@ string) of UGEN's metadata."
 
 (defun ci-p () (and (uiop:getenv "CI") t))
 
+;;; BUILD-SYNTHDEFS batches the uncached hashes of one call; the parallel
+;;; per-synthdef path below is its fallback, BUILD-SYNTHDEFS-SEPARATELY.
+
 (define-test parallel-builds
   (let ((names (define-distinct-tones 6)))
     (with-scratch-synthdef-cache (cache)
       (ac:reset-build-statistics)
       (let* ((before (getf (ac:build-statistics) :builds))
-             (results (ac:build-synthdefs names :block-size 64 :jobs 3))
+             (results (ac::build-synthdefs-separately names :block-size 64 :jobs 3))
              (stats (ac:build-statistics)))
         (is = 6 (length results))
         (true (every (lambda (r) (probe-file (first r))) results))
@@ -491,7 +494,7 @@ string) of UGEN's metadata."
   (let ((names (define-distinct-tones 3)))
     (with-scratch-synthdef-cache (cache)
       (ac:reset-build-statistics)
-      (let ((results (ac:build-synthdefs names :block-size 64 :jobs 1)))
+      (let ((results (ac::build-synthdefs-separately names :block-size 64 :jobs 1)))
         (is = 3 (length results))
         (is = 1 (getf (ac:build-statistics) :max-concurrent))))))
 
@@ -537,7 +540,7 @@ string) of UGEN's metadata."
                                 (bt2:make-thread
                                  (lambda ()
                                    (let ((ac:*synthdef-cache-directory* cache-dir))
-                                     (ac:build-synthdefs names :block-size 64 :jobs 2)))))
+                                     (ac::build-synthdefs-separately names :block-size 64 :jobs 2)))))
                               (list a b)))
              (results (mapcar #'bt2:join-thread threads))
              (max (getf (ac:build-statistics) :max-concurrent)))
@@ -548,12 +551,38 @@ string) of UGEN's metadata."
             (format t "~&builds-share-one-process-wide-limit: max concurrent ~D (lower bound not asserted on CI)~%" max)
             (true (>= max 2) "max concurrent ~D" max))))))
 
+(define-test batches-share-one-process-wide-limit
+  ;; Three threads each build a batch of two at once, with a limit of 2.
+  (let ((groups (loop for g below 3
+                      collect (loop for i below 2
+                                    for name = (intern (format nil "PAR-~D" (+ 20 (* 2 g) i))
+                                                       '#:acousma/tests)
+                                    do (eval `(ac:defsynth ,name ()
+                                                (out 0 ,(* 0.01d0 (+ 21 (* 2 g) i)))))
+                                    collect name))))
+    (with-scratch-synthdef-cache (cache)
+      (ac:reset-build-statistics)
+      (let* ((cache-dir ac:*synthdef-cache-directory*)
+             (before (getf (ac:build-statistics) :builds))
+             (threads (mapcar (lambda (names)
+                                (bt2:make-thread
+                                 (lambda ()
+                                   (let ((ac:*synthdef-cache-directory* cache-dir))
+                                     (ac:build-synthdefs names :block-size 64 :jobs 2)))))
+                              groups))
+             (results (mapcar #'bt2:join-thread threads))
+             (stats (ac:build-statistics)))
+        (is = 3 (- (getf stats :builds) before) "odin build ran ~D times"
+            (- (getf stats :builds) before))
+        (true (every (lambda (r) (= 2 (length r))) results))
+        (true (<= (getf stats :max-concurrent) 2) "max concurrent ~D" (getf stats :max-concurrent))))))
+
 (define-test build-thread-hash-mismatch-is-an-error
   (let ((names (define-distinct-tones 2)))
     (with-scratch-synthdef-cache (cache)
       ;; The caller hashes with another compiler version than the build threads see.
       (let* ((ac:*compiler-version* "bound only in the caller")
-             (c (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 2) nil)
+             (c (handler-case (progn (ac::build-synthdefs-separately names :block-size 64 :jobs 2) nil)
                   (error (e) e))))
         (true c)
         (when c

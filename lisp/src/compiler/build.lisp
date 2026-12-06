@@ -318,12 +318,38 @@ follow the flags of FLAGS-TEXT. Returns LIBRARY."
       (rename-file scratch library)
       library)))
 
+(defun hash-directory (hash)
+  "<cache>/<hash>/, where the library of HASH is built, or its batch recorded."
+  (merge-pathnames (make-pathname :directory (list :relative hash))
+                   (synthdef-cache-directory)))
+
+(defun batch-record-file (hash)
+  "<cache>/<hash>/batch.path: present when HASH was built in a batch, it
+holds the batch library's path relative to the cache directory."
+  (merge-pathnames "batch.path" (hash-directory hash)))
+
+(defun cached-library (hash)
+  "The complete library holding the descriptor HASH, or NIL: <cache>/<hash>/synth.<ext>
+if it exists, else the batch library <cache>/<hash>/batch.path names, if
+that exists. Both are written only once their library is complete."
+  (let ((own (merge-pathnames (format nil "synth.~A" (shared-library-extension))
+                              (hash-directory hash)))
+        (record (batch-record-file hash)))
+    (or (probe-file own)
+        (let ((relative (and (probe-file record)
+                             (string-trim '(#\Space #\Newline #\Return)
+                                          (uiop:read-file-string record :external-format :utf-8)))))
+          (and relative
+               (plusp (length relative))
+               (probe-file (merge-pathnames relative (synthdef-cache-directory))))))))
+
 (defun build-synthdef-1 (name block-size limit)
   "The build behind BUILD-SYNTHDEF and BUILD-SYNTHDEFS. Builds synthdef NAME
 for BLOCK-SIZE, with at most LIMIT builds running in the process, and
 returns the library's path:
-<cache>/<hash>/synth.<ext>, and the hash as a second value. When that
-library exists it is returned without building, so identical bodies under
+<cache>/<hash>/synth.<ext>, and the hash as a second value. When the hash
+is cached (see CACHED-LIBRARY: its own library, or a batch library holding
+it) that library is returned without building, so identical bodies under
 different names share one build. Otherwise writes <cache>/<hash>/synth.odin
 and runs `odin build` (at low priority, one thread); a failure signals
 SYNTH-BUILD-ERROR with Odin's output. The library appears under its final
@@ -332,11 +358,11 @@ holds no user-chosen name."
   (let* ((synthdef (find-synthdef name))
          (flags-text (odin-flags-text))
          (hash (sha-256-hex (synthdef-hash-input synthdef block-size flags-text)))
-         (dir (merge-pathnames (make-pathname :directory (list :relative hash))
-                               (synthdef-cache-directory)))
+         (dir (hash-directory hash))
          (library (merge-pathnames (format nil "synth.~A" (shared-library-extension)) dir)))
-    (when (probe-file library)          ; a cache hit (only complete libraries get this name)
-      (return-from build-synthdef-1 (values library hash)))
+    (let ((cached (cached-library hash)))
+      (when cached
+        (return-from build-synthdef-1 (values cached hash))))
     (ensure-directories-exist dir)
     (let ((source (merge-pathnames "synth.odin" dir)))
       (write-file-atomically
@@ -355,26 +381,30 @@ holds no user-chosen name."
                               :limit limit)
               hash))))
 
-;;; Batches (benchmark only: see tools/bench-build.sh)
+;;; Batches
 
-(defun %build-batch (names &key (block-size (default-block-size)) path)
-  "Builds one library holding every synthdef in NAMES and returns its path.
-Each descriptor's name and hash are that synthdef's own hash, as BUILD-SYNTHDEF
-gives it, and its package-level identifiers are prefixed s<k>_ (k the
-position in NAMES), so the output is that of a single build. PATH, the
-library to write, defaults to <cache>/<hash of the hashes>/synth.<ext>; its
-directory is the Odin package, so it should hold nothing else. Always builds.
-Internal and for the benchmark: nothing else calls it until the batching
-decision is made."
+(defun %build-batch (names &key (block-size (default-block-size)) path
+                             (limit (resolve-compile-jobs (profile-setting :compile-jobs))))
+  "Builds one library holding every synthdef in NAMES (distinct hashes) and
+returns its path. Each descriptor's name and hash are that synthdef's own
+hash, as BUILD-SYNTHDEF gives it, and its package-level identifiers are
+prefixed s<k>_ (k the position in NAMES), so the output is that of a single
+build. PATH, the library to write, defaults to <cache>/<hash of the
+hashes>/synth.<ext>; its directory is the Odin package, so it should hold
+nothing else. Always builds, with at most LIMIT builds running in the
+process. In the cache (PATH NIL), once the library is complete, records it
+for each hash (see CACHED-LIBRARY), so a later build of any of them is a
+cache hit. A failure signals SYNTH-BUILD-ERROR naming the batch. Called by
+BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
   (check-type block-size (integer 1))
   (let* ((synthdefs (mapcar #'find-synthdef names))
          (flags-text (odin-flags-text))
          (hashes (mapcar (lambda (d) (sha-256-hex (synthdef-hash-input d block-size flags-text)))
                          synthdefs))
-         (library (or (and path (merge-pathnames path))
-                      (merge-pathnames (format nil "~A/synth.~A"
-                                               (sha-256-hex (format nil "~{~A~}" hashes))
-                                               (shared-library-extension))
+         (key (sha-256-hex (format nil "~{~A~}" hashes)))
+         (library (if path
+                      (merge-pathnames path)
+                      (merge-pathnames (format nil "~A/synth.~A" key (shared-library-extension))
                                        (synthdef-cache-directory))))
          (dir (make-pathname :name nil :type nil :version nil :defaults library))
          (source (merge-pathnames "synth.odin" dir)))
@@ -397,5 +427,16 @@ decision is made."
                                                 :prefix (format nil "s~D_" k)))))))
     (run-odin-build :dir dir :source source :library library
                     :name (format nil "batch of ~{~S~^ ~}" (mapcar #'%synthdef-name synthdefs))
-                    :flags-text flags-text :limit 1)
+                    :flags-text flags-text
+                    :extra-flags (and *build-flags-hook*
+                                      (remove-duplicates
+                                       (loop for d in synthdefs
+                                             append (funcall *build-flags-hook* (%synthdef-name d)))
+                                       :test #'string= :from-end t))
+                    :limit limit)
+    (unless path
+      (let ((relative (format nil "~A/synth.~A" key (shared-library-extension))))
+        (dolist (hash hashes)
+          (ensure-directories-exist (hash-directory hash))
+          (write-file-atomically (batch-record-file hash) relative))))
     library))

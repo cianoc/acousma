@@ -159,6 +159,26 @@ nothing is bound and the future signals one ENGINE-ERROR naming each failing
 entry. For a compiled synthdef the descriptor is its hash."
   (send-command (current-server server) :load-synthdef entries))
 
+(defun load-built-synthdefs (server built names)
+  "Makes SERVER's engine bind each display name of NAMES to the hash of the
+matching (library hash) of BUILT, sending one LOAD_SYNTHDEF (and awaiting
+the reply) with an entry for each name whose hash last sent on SERVER
+differs; a name given twice ends on its last entry, as in the engine. Then
+records the hashes sent. Synthdefs built in one batch share a path."
+  (let ((entries '()))
+    (loop for (library hash) in built
+          for name in names
+          do (setf entries (remove name entries :key #'third :test #'string=))
+             (unless (equal hash (gethash name (server-def-hashes server)))
+               (push (list (uiop:native-namestring library) hash name) entries)))
+    (when entries
+      (setf entries (nreverse entries))
+      ;; Forget the old bindings first: if the load fails, the engine's
+      ;; bindings are unknown, and the next PLAY loads again.
+      (dolist (e entries) (remhash (third e) (server-def-hashes server)))
+      (await (load-synthdef-entries entries :server server) :timeout 60)
+      (dolist (e entries) (setf (gethash (third e) (server-def-hashes server)) (second e))))))
+
 (defun ensure-synthdef-loaded (server synthdef)
   "Builds SYNTHDEF for SERVER's block size and makes sure the engine binds
 its display name (SYNTHDEF-LIBRARY-NAME) to that build's hash, sending
@@ -170,16 +190,19 @@ body costs one cheap LOAD. The caller holds SERVER's load lock until it has
 sent the NEW_NODE that relies on the binding. Returns the library's path."
   (multiple-value-bind (library hash)
       (build-synthdef synthdef :block-size (server-block-size server))
-    (let ((name (synthdef-library-name synthdef)))
-      (unless (equal hash (gethash name (server-def-hashes server)))
-        ;; Forget the old binding first: if the load fails, the engine's
-        ;; binding is unknown, and the next PLAY loads again.
-        (remhash name (server-def-hashes server))
-        (await (load-synthdef-entries (list (list (uiop:native-namestring library) hash name))
-                                      :server server)
-               :timeout 60)
-        (setf (gethash name (server-def-hashes server)) hash))
-      library)))
+    (load-built-synthdefs server (list (list library hash))
+                          (list (synthdef-library-name synthdef)))
+    library))
+
+(defun ensure-synthdefs-loaded (server synthdefs)
+  "ENSURE-SYNTHDEF-LOADED for several SYNTHDEFS at once: builds them with
+BUILD-SYNTHDEFS (the uncached ones in one batched library) and sends one
+LOAD_SYNTHDEF with an entry for each that needs one. Records each hash sent,
+so a later PLAY of any of them sends no LOAD until its hash changes. The
+caller holds SERVER's load lock. Returns the libraries, in order."
+  (let ((built (build-synthdefs synthdefs :block-size (server-block-size server))))
+    (load-built-synthdefs server built (mapcar #'synthdef-library-name synthdefs))
+    (mapcar #'first built)))
 
 ;;; Nodes
 
