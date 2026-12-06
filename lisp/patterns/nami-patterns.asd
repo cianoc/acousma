@@ -17,7 +17,8 @@
                (:file "sequence")
                (:file "combine")
                (:file "random")
-               (:file "transform"))
+               (:file "transform")
+               (:file "rhythm"))
   :in-order-to ((test-op (test-op "nami-patterns/tests"))))
 
 (defsystem "nami-patterns/tests"
@@ -36,7 +37,8 @@
                (:file "sequence-tests")
                (:file "combine-tests")
                (:file "random-tests")
-               (:file "transform-tests"))
+               (:file "transform-tests")
+               (:file "rhythm-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
   ;; test.sh, which exits nonzero on an error) sees the failure.
   :perform (test-op (o c)
