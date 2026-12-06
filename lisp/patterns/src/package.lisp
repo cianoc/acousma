@@ -41,4 +41,6 @@
    #:rev #:every-n #:when-cycle #:whenmod #:iter #:iter-back #:palindrome
    #:superimpose #:off #:ply #:linger #:chunk #:within #:swing-by #:nudge
    ;; rhythm inputs
-   #:steps #:rhythm-tree #:rhythm-tree-of #:euclid))
+   #:steps #:rhythm-tree #:rhythm-tree-of #:euclid
+   ;; stateful generators
+   #:unfold #:counter #:walk #:markov))
