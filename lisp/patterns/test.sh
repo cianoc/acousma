@@ -27,7 +27,7 @@ if [ "${1:-}" = engine ]; then
 elif [ "${1:-}" = bench ]; then
   form='(progn (asdf:load-system :nami-patterns/bench) (uiop:symbol-call :nami-patterns/bench :run))'
 elif [ "${1:-}" = docs ]; then
-  form='(progn (asdf:load-system :nami-patterns/doc-tools) (uiop:symbol-call :nami-patterns/doc-tools :write-reference "nami-patterns" (merge-pathnames "docs/reference/nami-patterns.md" (uiop:getcwd))))'
+  form='(progn (asdf:load-system :nami-play) (asdf:load-system :nami-patterns/doc-tools) (dolist (name (list "nami-patterns" "nami-play")) (uiop:symbol-call :nami-patterns/doc-tools :write-reference name (merge-pathnames (format nil "docs/reference/~A.md" name) (uiop:getcwd)))))'
 else
   # Run both suites even when the first fails; exit nonzero on any failure.
   form='(let ((ok t)) (dolist (s (list :nami-patterns :nami-patterns/doc-tests :nami-play)) (handler-case (asdf:test-system s) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (setf ok nil)))) (unless ok (finish-output) (sb-ext:exit :code 1 :abort t)))'

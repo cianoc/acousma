@@ -211,3 +211,13 @@ note's end (half a beat after its onset) to the next onset."
                            (lambda ()
                              (nami-play::backend-build backend 'nami-play::nami-test-sine)))))))
    :block-size 128))
+
+;;; Every `Examples (engine):` block in nami-play's docstrings. The plain
+;;; examples run too (they also run in nami-play/tests). The global scheduler
+;;; is bound to NIL, as in doc-tests.lisp, so no example touches a live one.
+(define-test doc-examples-engine
+  :parent nami-play/engine-tests
+  (is equal '()
+      (let ((nami-play::*scheduler* nil) (nami-play::*tempo* 120))
+        (uiop:symbol-call :nami-patterns/doc-tools :run-doc-examples "nami-play"
+                          :engine t))))

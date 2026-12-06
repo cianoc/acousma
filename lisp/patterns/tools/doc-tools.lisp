@@ -114,10 +114,15 @@ count only after an Examples header line."
     (nreverse result)))
 
 (defun symbol-docstrings (symbol)
-  "The distinct docstrings of SYMBOL as function, variable, type or structure."
+  "The distinct docstrings of SYMBOL as function, variable, type or structure,
+then of the setf function (setf SYMBOL) when there is one."
   (let ((docs '()))
     (dolist (type '(function variable type structure))
       (let ((d (ignore-errors (documentation symbol type))))
+        (when (and d (not (member d docs :test #'string=)))
+          (push d docs))))
+    (when (and (fboundp (list 'setf symbol)) (not (structure-accessor-p symbol)))
+      (let ((d (documentation (list 'setf symbol) 'function)))
         (when (and d (not (member d docs :test #'string=)))
           (push d docs))))
     (nreverse docs)))
@@ -217,9 +222,20 @@ variable and type docstrings, in that order."
   (or (boundp symbol)
       (member (sb-int:info :variable :kind symbol) '(:special :macro :constant))))
 
+(defun structure-accessor-p (sym)
+  "True when SYM is a structure slot accessor. DEFSTRUCT defines its setf
+function itself, so there is nothing separate to document."
+  (let ((transform (sb-int:info :function :source-transform sym)))
+    (and (consp transform)
+         (typep (car transform) 'sb-kernel:defstruct-description))))
+
 (defun symbol-kinds (sym)
-  "The kinds SYM names: :function, :macro, :generic, :variable, :condition, :class."
+  "The kinds SYM names: :function, :macro, :generic, :setf (a setf function),
+:variable, :condition, :class. A symbol that names none of them (for example
+only a restart) has the kind :other, which can never be documented."
   (let ((kinds '()))
+    (when (and (fboundp (list 'setf sym)) (not (structure-accessor-p sym)))
+      (push :setf kinds))
     (when (fboundp sym)
       (push (cond ((macro-function sym) :macro)
                   ((typep (fdefinition sym) 'generic-function) :generic)
@@ -231,11 +247,13 @@ variable and type docstrings, in that order."
              (push :condition kinds))
             ((or class (eq (sb-int:info :type :kind sym) :defined))
              (push :class kinds))))
-    kinds))
+    (or kinds (list :other))))
 
 (defun kind-docstring (sym kind)
   (case kind
     ((:function :macro :generic) (documentation sym 'function))
+    (:setf (documentation (list 'setf sym) 'function))
+    (:other nil)
     (:variable (documentation sym 'variable))
     (t (or (documentation sym 'type)
            (ignore-errors (documentation sym 'structure))))))
@@ -248,8 +266,10 @@ variable and type docstrings, in that order."
 
 (defun undocumented-exports (package-name)
   "External symbols of PACKAGE-NAME that are fbound, classes, condition types,
-special variables or symbol macros and lack a docstring or an Examples section.
-Each kind a symbol has is checked separately."
+special variables or symbol macros, or have a setf function, and lack a docstring
+or an Examples section. Each kind a symbol has is checked separately. A symbol
+that names none of these (such as a restart name that is not also a function)
+is reported, because nothing can carry its documentation."
   (loop for sym in (external-symbols (system-package package-name))
         when (some (lambda (kind)
                      (let ((doc (kind-docstring sym kind)))

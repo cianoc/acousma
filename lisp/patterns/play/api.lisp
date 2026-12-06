@@ -70,7 +70,9 @@ fails, the error is logged, any old player goes on unchanged, and the values
 are :KEPT, NIL and the condition. Otherwise every instrument found in the
 trial is built (in the caller's thread, so the scheduler rarely compiles),
 then the player is published, and the values are :SCHEDULED and the swap
-beat. The trial runs outside the scheduler's lock, so a pattern function may
+beat: the boundary the trial assumed, or a later one if the scheduler has
+sent past it meanwhile. A new name starts at the swap beat; a replaced
+player plays the old pattern up to it. The trial runs outside the scheduler's lock, so a pattern function may
 call this API. A failed trial does not start the scheduler.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
@@ -147,6 +149,18 @@ Examples:
         *tempo*)))
 
 (defun (setf pattern-tempo) (bpm)
+  "Sets the tempo to BPM beats per minute, a positive exact rational, and
+returns BPM. A running scheduler applies it from the first window not yet
+sent; notes already sent keep their times. A scheduler started later begins at
+this tempo. A float signals TIME-NOT-RATIONAL and a non-positive BPM signals
+PATTERN-ERROR, with the tempo unchanged.
+
+Examples:
+  (let ((nami-play::*scheduler* nil) (nami-play::*tempo* 120))
+    (list (setf (pattern-tempo) 90) (pattern-tempo)))
+  => (90 90)
+  (handler-case (setf (pattern-tempo) 0) (pattern-error () :rejected))
+  => :REJECTED"
   (check-bpm bpm)
   (let ((s (active-scheduler)))
     (when s
@@ -185,9 +199,9 @@ Examples:
 (defun shutdown-scheduler ()
   "Stops the scheduler: its thread finishes its step and is joined, the
 players are dropped, and the engine client's notification hook is restored.
-The join waits at most a few seconds; a thread still busy after that (a note
-or a build that hangs) is logged with a warning and left to finish its step,
-and the scheduler is stopped all the same.
+The join waits at most 5 seconds; a thread still busy after that (a note or a
+build that hangs) is logged with a warning and left to finish its step, and
+the scheduler is stopped all the same.
 Notes already sent end with their own frees. Doing it again, or with no
 scheduler, does nothing. Returns NIL.
 

@@ -8,7 +8,8 @@
   (:export #:twice #:wrong #:boom #:no-doc #:no-examples #:parsed #:engine-only
            #:with-thing #:describe-it #:*level* #:the-level #:fixture-error
            #:thing #:bare-class #:bare-condition #:*bare-var* #:bare-sm #:plain-var
-           #:plain-class #:plain-condition #:dual #:reader-bomb #:unused-var))
+           #:plain-class #:plain-condition #:dual #:reader-bomb #:unused-var
+           #:bare-setf #:ok-setf #:restart-only #:sacc-a))
 
 (in-package #:nami-doc-tools-fixture)
 
@@ -130,6 +131,36 @@ Examples:
 #.(error \"x\")"
   nil)
 
+(defun bare-setf ()
+  "Documented function whose setf function is not documented.
+Examples:
+(bare-setf)
+=> NIL"
+  nil)
+(defun (setf bare-setf) (v) v)
+
+(defvar *ok-cell* 0)
+(defun ok-setf ()
+  "Read the cell.
+Examples:
+(ok-setf)
+=> 0"
+  *ok-cell*)
+(defun (setf ok-setf) (v)
+  "Set the cell to V.
+Examples:
+(setf (ok-setf) 5)
+=> 5"
+  (setf *ok-cell* v))
+
+;;; A structure accessor: its implicit setf function needs no docstring.
+(defstruct sacc a)
+(setf (documentation 'sacc-a 'function)
+      "Read slot A.
+Examples:
+(sacc-a (make-sacc :a 3))
+=> 3")
+
 (in-package #:nami-patterns/doc-tests)
 
 (define-test nami-patterns/doc-tests)
@@ -198,8 +229,11 @@ Examples:
   ;; every kind: undocumented class, condition, special variable, symbol macro;
   ;; documented non-functions without Examples; and a documented function with
   ;; an undocumented variable of the same name.
-  (is equal '("*BARE-VAR*" "BARE-CLASS" "BARE-CONDITION" "BARE-SM" "DUAL"
-              "NO-DOC" "NO-EXAMPLES" "PLAIN-CLASS" "PLAIN-CONDITION" "PLAIN-VAR")
+  ;; also a function with an undocumented setf function, and an exported symbol
+  ;; naming nothing (as a restart name does), which nothing can document.
+  (is equal '("*BARE-VAR*" "BARE-CLASS" "BARE-CONDITION" "BARE-SETF" "BARE-SM" "DUAL"
+              "NO-DOC" "NO-EXAMPLES" "PLAIN-CLASS" "PLAIN-CONDITION" "PLAIN-VAR"
+              "RESTART-ONLY")
       (mapcar #'symbol-name (undocumented-exports *fixture*))))
 
 (define-test reference-deterministic
@@ -309,3 +343,14 @@ Examples:
     ;; Idempotent, also for a user package that already exists.
     (is eq user (ensure-user-package "NAMI-DOC-TOOLS-NICK")))
   (is equal nil (run-doc-examples "NAMI-DOC-TOOLS-NICK")))
+
+(define-test setf-functions
+  :parent nami-patterns/doc-tests
+  ;; the setf function's examples run with the symbol's, and it has an entry
+  (is = 2 (length (doc-examples "ok-setf" *fixture*)))
+  (is equal nil (run-doc-examples *fixture* :symbols '("ok-setf")))
+  (with-temp-file (path "md")
+    (write-reference *fixture* path)
+    (let ((text (octets-string (read-octets path))))
+      (true (search "## Setf functions" text))
+      (true (search (format nil "### (setf ok-setf)~%~%`(v)`~%~%Set the cell to V.") text)))))

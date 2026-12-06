@@ -16,8 +16,8 @@ at most one line per INTERVAL seconds for it. CLOCK is a function of no
 arguments returning seconds (default: wall time). Returns the log.
 
 Examples:
-  (typep (make-rate-limited-log :stream (make-broadcast-stream)) 'rate-limited-log)
-  => T"
+  (log-counts (make-rate-limited-log :stream (make-broadcast-stream)))
+  => NIL"
   (%make-rate-limited-log :stream stream :interval interval
                           :clock (or clock #'wall-seconds)))
 
@@ -74,5 +74,5 @@ Examples:
   "The player's error log, a rate-limited log writing to the error output.
 
 Examples:
-  (typep *log* 'rate-limited-log)
+  (listp (log-counts *log*))
   => T")

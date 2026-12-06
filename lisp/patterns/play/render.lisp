@@ -8,9 +8,10 @@
 (defun render-pattern (pattern path &key beats (bpm 120) (tail 1) (seed 0)
                                          (sample-rate 48000) (format :f32))
   "Renders PATTERN from beat 0 to beat BEATS to the WAV file PATH through the
-engine's offline path (a :null engine that renders faster than real time), and
-returns PATH (NIL if aborted, see below). The file lasts BEATS at BPM beats a minute, plus TAIL seconds for
-the notes' ends and any ringing. BEATS, BPM and TAIL are exact rationals (a
+engine's offline path (a :null engine that renders faster than real time).
+Returns PATH, or NIL if the render was aborted (see below). The file lasts
+BEATS at BPM beats a minute, plus TAIL seconds (default 1) for the notes' ends
+and any ringing. BEATS, BPM and TAIL are exact rationals (a
 float signals TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are
 positive and TAIL not negative. SEED is the integer seed of the pattern's random
 choices, SAMPLE-RATE the file's rate in Hz and FORMAT the engine's sample
@@ -24,8 +25,18 @@ with two restarts: SKIP-EVENT drops that note and goes on (the file is
 written without it), and ABORT abandons the render: no file is written and
 NIL is returned. Leaving by any other non-local exit writes no file either.
 
-Rendering needs the engine (run `make engine client`), so the examples below
-show what is checked before it starts.
+Rendering needs the engine (run `make engine client`). The plain examples show
+what is checked before it starts; the engine example renders one beat.
+
+Examples (engine):
+  (let ((path (merge-pathnames \"nami-play-doc-render.wav\" (uiop:temporary-directory))))
+    (engine:defsynth render-doc-tone ((freq 440)) (out 0 (* 1/4 (sin-osc freq))))
+    (unwind-protect
+         (equal (render-pattern (pure (fields :instrument 'render-doc-tone :freq 440))
+                                path :beats 1)
+                path)
+      (uiop:delete-file-if-exists path)))
+  => T
 
 Examples:
   (handler-case (render-pattern (pure (fields :instrument 'sine)) \"out.wav\"

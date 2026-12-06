@@ -7,11 +7,15 @@
 
 (defparameter *sections*
   '((:function "Functions") (:macro "Macros") (:generic "Generic functions")
+    (:setf "Setf functions")
     (:variable "Variables and symbol macros") (:condition "Conditions")
     (:class "Classes and types")))
 
 (defun lambda-list-of (sym kind)
-  (let ((fn (if (eq kind :macro) (macro-function sym) (fdefinition sym))))
+  (let ((fn (case kind
+              (:macro (macro-function sym))
+              (:setf (fdefinition (list 'setf sym)))
+              (t (fdefinition sym)))))
     (scrub-lambda-list (sb-introspect:function-lambda-list fn))))
 
 (defun scrub-lambda-list (x)
@@ -61,8 +65,10 @@ name, so they print by name alone."
 (defun render-entry (sym kind package stream)
   (let ((*package* package) (*print-pretty* nil) (*print-case* :downcase)
         (*print-readably* nil) (*print-gensym* nil))
-    (format stream "### ~A~%~%" (string-downcase (symbol-name sym)))
-    (when (member kind '(:function :macro :generic))
+    (if (eq kind :setf)
+        (format stream "### (setf ~A)~%~%" (string-downcase (symbol-name sym)))
+        (format stream "### ~A~%~%" (string-downcase (symbol-name sym))))
+    (when (member kind '(:function :macro :generic :setf))
       (format stream "`~S`~%~%" (lambda-list-of sym kind)))
     (let ((doc (kind-docstring sym kind)))
       (when doc (render-docstring doc stream)))))

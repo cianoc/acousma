@@ -64,6 +64,62 @@ Examples:
       (unknown-parameter (c) (unknown-parameter-field c))))
   => :CUTOFF"))
 
+(setf (documentation 'bad-event-event 'function)
+      "Returns the event that a BAD-EVENT is about (NIL when not known).
+
+Examples:
+  (bad-event-event (make-condition 'bad-event :event :an-event))
+  => :AN-EVENT"
+      (documentation 'bad-event-player 'function)
+      "Returns the name of the player whose event a BAD-EVENT is about, or NIL
+when it is not known (EVENT-NOTES does not know it).
+
+Examples:
+  (bad-event-player (make-condition 'bad-event :player 'lead))
+  => LEAD
+  (bad-event-player (make-condition 'bad-event))
+  => NIL"
+      (documentation 'bad-event-reason 'function)
+      "Returns the reason text of a BAD-EVENT, a string. It is \"bad event\"
+when none was given.
+
+Examples:
+  (bad-event-reason (make-condition 'bad-event :reason \"no instrument\"))
+  => \"no instrument\"
+  (bad-event-reason (make-condition 'bad-event))
+  => \"bad event\""
+      (documentation 'bad-event-field 'function)
+      "Returns the field of the event that a BAD-EVENT is about, a keyword, or
+NIL when the problem is not in a field (the value is not a fields map).
+
+Examples:
+  (bad-event-field (make-condition 'bad-event :field :legato))
+  => :LEGATO
+  (bad-event-field (make-condition 'bad-event))
+  => NIL"
+      (documentation 'unknown-parameter-field 'function)
+      "Returns the field (a keyword) that an UNKNOWN-PARAMETER names: the one
+the instrument lacks.
+
+Examples:
+  (unknown-parameter-field (make-condition 'unknown-parameter :field :cutoff))
+  => :CUTOFF"
+      (documentation 'unknown-parameter-instrument 'function)
+      "Returns the instrument (a synthdef symbol) that an UNKNOWN-PARAMETER
+is about.
+
+Examples:
+  (unknown-parameter-instrument
+   (make-condition 'unknown-parameter :instrument 'sine))
+  => SINE"
+      (documentation 'unknown-parameter-cause 'function)
+      "Returns the engine client's own condition behind an UNKNOWN-PARAMETER,
+which lists the parameters the instrument has, or NIL when there is none.
+
+Examples:
+  (unknown-parameter-cause (make-condition 'unknown-parameter))
+  => NIL")
+
 (defparameter *reserved-fields*
   '(:instrument :part :voice :rest :legato :nudge)
   "Event fields the player uses itself and does not send to the instrument.")
