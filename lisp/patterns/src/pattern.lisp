@@ -16,9 +16,19 @@
 
 (in-package #:nami-patterns)
 
+;;; %MAKE-PATTERN (fn meta ordered): ORDERED obligation. Pass ordered = true
+;;; only when the query function ALWAYS emits in query order (part start, then
+;;; whole start, continuous first), for every span and context. do-events
+;;; streams such a pattern without sorting, so a false claim gives wrongly
+;;; ordered events. A combinator that merges several inputs or reorders time
+;;; must pass nil unless it can prove the order.
 (defstruct (pattern (:constructor %make-pattern (fn meta ordered))
                     (:copier nil)
                     (:predicate pattern-p))
+  "A pattern: query function FN, META plist, ORDERED flag. Construct with
+%make-pattern (fn meta ordered): ordered must be true only if FN always emits
+in query order (part start, then whole start); combinators that merge inputs or
+reorder time pass nil unless they can prove the order."
   (fn nil :type function :read-only t)
   (meta nil :type list :read-only t)
   (ordered nil :read-only t))
@@ -32,7 +42,8 @@
 (defun make-pattern (fn &optional meta)
   "A pattern from the query function FN, (lambda (start end ctx emit)). FN
 calls EMIT, (lambda (ws we ps pe value)), once per event, with every part
-inside [start, end). META is a plist for later use."
+inside [start, end). META is a plist for later use. The pattern is
+unordered, so do-events buffers and sorts its events."
   (%make-pattern (coerce fn 'function) meta nil))
 
 (declaim (inline %query))
@@ -270,8 +281,21 @@ stably by part start, then whole start (continuous events first)."
         (setf (fill-pointer buf) 0)
         (return buf)))))
 
+;;; Buffers that grew past this many entries are dropped, not kept.
+(defconstant +max-kept-buffer+ 4096)
+
 (defun give-event-buffer (buf)
-  (setf **event-buffer** buf))
+  "Put BUF back for the next call. A buffer that grew past +max-kept-buffer+
+entries is dropped. Otherwise the values of its event structs are cleared so
+old events are not kept alive, and a write barrier makes the buffer's contents
+visible before another thread can take it (arm64 reorders stores)."
+  (when (<= (array-dimension buf 0) +max-kept-buffer+)
+    (dotimes (i (array-dimension buf 0))
+      (let ((ev (aref buf i)))
+        ;; slots added by vector-push-extend hold 0, not nil, until used
+        (when (typep ev 'event) (setf (event-value ev) nil))))
+    (sb-thread:barrier (:write))
+    (setf **event-buffer** buf)))
 
 (defun set-event (ev ws we ps pe v)
   (setf (event-whole-start ev) ws (event-whole-end ev) we
@@ -308,7 +332,7 @@ event struct passed to FN is reused."
                       (let ((i (fill-pointer buf)))
                         (if (< i (array-dimension buf 0))
                             (progn (incf (fill-pointer buf))
-                                   (unless (aref buf i)
+                                   (unless (typep (aref buf i) 'event)
                                      (setf (aref buf i) (make-event))))
                             (vector-push-extend (make-event) buf))
                         (set-event (aref buf i) ws we ps pe v)))))
