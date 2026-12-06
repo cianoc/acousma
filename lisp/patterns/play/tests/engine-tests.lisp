@@ -255,3 +255,54 @@ note's end (half a beat after its onset) to the next onset."
                                (find-symbol "*WAV*" "TUTORIAL")))
          (when (and wav-symbol (boundp wav-symbol))
            (uiop:delete-file-if-exists (symbol-value wav-symbol))))))))
+
+;;; The measurement harness: it checks the keys of its results, and that it
+;;; leaves nothing running. It asserts nothing on the numbers. The :null
+;;; engine's clock does not advance, so the GC run may send few notes.
+
+(defun scheduler-threads ()
+  (remove-if-not (lambda (thread) (equal (sb-thread:thread-name thread) "nami-play scheduler"))
+                 (sb-thread:list-all-threads)))
+
+(defun keys-of (plist)
+  (loop for (key) on plist by #'cddr collect key))
+
+(define-test measure-smoke
+  :parent nami-play/engine-tests
+  (let ((hooks sb-ext:*after-gc-hooks*)
+        (gc nil) (memory nil))
+    (nami-play::call-without-global-server
+     (lambda ()
+       (let ((*standard-output* (make-broadcast-stream)))
+         (setf gc (nami-play/measure:gc-pause-run :seconds 2 :driver :null)
+               memory (nami-play/measure:memory-run :hours 1/60)))
+       (false (nami-play::global-server))))
+    (dolist (key (quote (:events :gcs :worst-pause :mean-pause :lookahead
+                         :late :dropped :engine-late)))
+      (true (member key (keys-of gc))))
+    (is = 1/5 (getf gc :lookahead))
+    (is equal (quote (:hours :bpm :runs)) (keys-of memory))
+    (is = 2 (length (getf memory :runs)))
+    (dolist (run (getf memory :runs))
+      (dolist (key (quote (:loop :notes :passes :elapsed :samples)))
+        (true (member key (keys-of run))))
+      (dolist (sample (getf run :samples))
+        (is equal (quote (:minutes :heap :growth :cache)) (keys-of sample))))
+    (false (scheduler-threads))
+    (is eq hooks sb-ext:*after-gc-hooks*)))
+
+;;; The measure package's own doc examples, which boot the engine for
+;;; GC-PAUSE-RUN (a one-second :null run).
+(define-test measure-doc-examples
+  :parent nami-play/engine-tests
+  (is equal (quote ())
+      (let ((*standard-output* (make-broadcast-stream)))
+        (nami-play::call-without-global-server
+         (lambda ()
+           (uiop:symbol-call :nami-patterns/doc-tools :run-doc-examples "nami-play/measure"
+                             :engine t))))))
+
+(define-test measure-exports-documented
+  :parent nami-play/engine-tests
+  (is equal (quote ())
+      (uiop:symbol-call :nami-patterns/doc-tools :undocumented-exports "NAMI-PLAY/MEASURE")))

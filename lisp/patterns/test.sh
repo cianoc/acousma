@@ -2,8 +2,12 @@
 # Run the nami-patterns tests, the documentation tooling tests and the
 # nami-play tests that need no engine; with `engine`, the nami-play tests that
 # boot the engine (make engine client first); with `bench`, the garbage
-# benchmark; with `docs`, regenerate docs/reference.
-# Usage: lisp/patterns/test.sh [engine|bench|docs]   (from anywhere; SBCL overrides sbcl)
+# benchmark; with `docs`, regenerate docs/reference; with `measure-gc [driver]`,
+# the GC-pause measurement (60 s on the engine; driver miniaudio or null, default
+# miniaudio, which needs an audio device); with `measure-memory`, the memory
+# measurement over a simulated hour (Lisp only).
+# Usage: lisp/patterns/test.sh [engine|bench|docs|measure-gc [driver]|measure-memory]
+#   (from anywhere; SBCL overrides sbcl)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -15,7 +19,7 @@ if [ "$have" != "$pinned" ]; then
   exit 1
 fi
 cd "$root" || exit 1
-if [ "${1:-}" = engine ]; then
+need_engine() {
   case $(uname -s) in Darwin) ext=dylib ;; *) ext=so ;; esac
   for f in build/acousma-engine "build/libacousma_client.$ext"; do
     if [ ! -e "$f" ]; then
@@ -23,9 +27,22 @@ if [ "${1:-}" = engine ]; then
       exit 1
     fi
   done
+}
+if [ "${1:-}" = engine ]; then
+  need_engine
   form='(handler-case (asdf:test-system :nami-play/engine-tests) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (finish-output) (sb-ext:exit :code 1 :abort t)))'
 elif [ "${1:-}" = bench ]; then
   form='(progn (asdf:load-system :nami-patterns/bench) (uiop:symbol-call :nami-patterns/bench :run))'
+elif [ "${1:-}" = measure-gc ]; then
+  need_engine
+  case ${2:-} in
+    "") args= ;;
+    miniaudio|null) args=" :driver :$2" ;;
+    *) echo "unknown driver '$2': use miniaudio or null." >&2; exit 1 ;;
+  esac
+  form="(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :gc-pause-run$args))"
+elif [ "${1:-}" = measure-memory ]; then
+  form='(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :memory-run))'
 elif [ "${1:-}" = docs ]; then
   form='(progn (asdf:load-system :nami-play) (asdf:load-system :nami-patterns/doc-tools) (dolist (name (list "nami-patterns" "nami-play")) (uiop:symbol-call :nami-patterns/doc-tools :write-reference name (merge-pathnames (format nil "docs/reference/~A.md" name) (uiop:getcwd)))))'
 else

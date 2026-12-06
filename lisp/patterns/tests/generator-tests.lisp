@@ -269,3 +269,18 @@ a function giving the number of step calls so far."
                          (values #'car state)))
                0 1 (make-context :cycle 1))
         'fields-error))
+
+(define-test generator-cache-size-grows
+  :parent nami-patterns/tests
+  (let* ((before (nami-patterns::%generator-cache-size))
+         (g (counter (seq :a :b))))
+    (query g 0 8)
+    (let ((small (nami-patterns::%generator-cache-size)))
+      (true (> small before))
+      (query g 8 80)
+      (true (> (nami-patterns::%generator-cache-size) small))
+      ;; looping adds passes, and each pass stores its own states
+      (let ((one (nami-patterns::%generator-cache-size)))
+        (query g 0 8 (make-context :loop '(0 . 8) :pass 0))
+        (query g 0 8 (make-context :loop '(0 . 8) :pass 3))
+        (true (> (nami-patterns::%generator-cache-size) one))))))

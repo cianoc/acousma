@@ -42,7 +42,7 @@
   :description "Parachute tests for nami-play that boot the engine (they need
 build/acousma-engine and the client library: make engine client)."
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-play/tests" "parachute")
+  :depends-on ("nami-play/tests" "nami-play/measure" "parachute")
   :pathname "play/tests/"
   :serial t
   :components ((:file "engine-package")
@@ -55,6 +55,9 @@ build/acousma-engine and the client library: make engine client)."
                  (error "nami-play/engine-tests failed")))))
 
 (defsystem "nami-play/measure"
-  :description "Placeholder for the player's measurements (Task 11)."
+  :description "Measurement harness for the player: GC pauses during dense live
+playback, and memory over a simulated long run. GC-PAUSE-RUN needs the engine."
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-play"))
+  :depends-on ("nami-play")
+  :pathname "play/measure/"
+  :components ((:file "measure")))

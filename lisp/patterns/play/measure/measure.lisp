@@ -1,0 +1,274 @@
+;;;; Measurement harness for the player: GC pauses during dense live playback
+;;;; (GC-PAUSE-RUN) and heap growth over a simulated long run (MEMORY-RUN).
+;;;; Neither asserts anything on the numbers; they report them.
+
+(defpackage #:nami-play/measure
+  (:use #:cl #:nami-patterns)
+  ;; The engine client's package, by way of nami-play, so that this is not a
+  ;; second file naming the client.
+  (:local-nicknames (#:engine #.(package-name (nami-play::engine-package))))
+  (:import-from #:nami-play #:backend-now #:backend-build #:backend-note
+                #:engine-backend)
+  (:export #:gc-pause-run #:memory-run))
+(in-package #:nami-play/measure)
+
+(engine:defsynth nami-measure-tone ((freq 440) (amp 1/10))
+  (out 0 (* amp (sin-osc freq))))
+
+(defconstant +bpm+ 120 "The tempo of the GC run, in beats per minute.")
+
+;;; A backend that counts the notes it is given. The count is atomic: the
+;;; scheduler's thread sends and the caller's thread reads.
+
+(defclass counting-backend (engine-backend)
+  ((count :initform (make-array 1 :element-type 'sb-ext:word :initial-element 0)
+          :reader backend-count-cell)))
+
+(defun notes-counted (backend)
+  (aref (backend-count-cell backend) 0))
+
+(defmethod backend-note ((b counting-backend) instrument args onset end)
+  (declare (ignore instrument args onset end))
+  (sb-ext:atomic-incf (aref (backend-count-cell b) 0))
+  (call-next-method))
+
+;;; The same, with no engine: it drops every note.
+
+(defclass discarding-backend ()
+  ((count :initform 0 :accessor discarded-count)))
+
+(defmethod backend-now ((b discarding-backend)) 0)
+(defmethod backend-build ((b discarding-backend) instrument)
+  (declare (ignore instrument))
+  nil)
+(defmethod backend-note ((b discarding-backend) instrument args onset end)
+  (declare (ignore instrument args onset end))
+  (incf (discarded-count b))
+  nil)
+
+;;; GC pauses
+;;;
+;;; SB-EXT:*AFTER-GC-HOOKS* run after a collection, in whichever thread the
+;;; implementation picks (possibly the finalizer thread, possibly later than
+;;; the collection). So a pause is the change of SB-EXT:*GC-REAL-TIME* (total
+;;; GC time, in INTERNAL-TIME-UNITS-PER-SECOND units) since the previous hook
+;;; call, which is right in any thread; collections that merge into one hook
+;;; call show as one pause. Shared state sits behind a mutex.
+
+(defstruct (gc-recorder (:constructor make-gc-recorder ()))
+  (lock (sb-thread:make-mutex :name "gc recorder") :read-only t)
+  (previous sb-ext:*gc-real-time*)
+  (start (get-internal-real-time))
+  (pauses '()))   ; (seconds-since-start pause-seconds), newest first
+
+(defun units->seconds (units)
+  (/ units (float internal-time-units-per-second 1d0)))
+
+(defun record-gc (recorder)
+  (sb-thread:with-recursive-lock ((gc-recorder-lock recorder))
+    (let* ((total sb-ext:*gc-real-time*)
+           (delta (- total (gc-recorder-previous recorder)))
+           (now (get-internal-real-time)))
+      (setf (gc-recorder-previous recorder) total)
+      (push (list (units->seconds (- now (gc-recorder-start recorder)))
+                  (units->seconds delta))
+            (gc-recorder-pauses recorder)))))
+
+(defun recorded-pauses (recorder)
+  "The recorder's (time pause) pairs, oldest first."
+  (sb-thread:with-recursive-lock ((gc-recorder-lock recorder))
+    (reverse (gc-recorder-pauses recorder))))
+
+(defun print-gc-report (report)
+  (format t "~&GC pause run: ~D notes sent, ~D collections.~%"
+          (getf report :events) (getf report :gcs))
+  (format t "  worst pause ~,2F ms, mean ~,2F ms, lookahead ~D ms.~%"
+          (* 1000 (getf report :worst-pause)) (* 1000 (getf report :mean-pause))
+          (round (* 1000 (getf report :lookahead))))
+  (format t "  late ~D, dropped ~D, engine-late ~D.~%"
+          (getf report :late) (getf report :dropped) (getf report :engine-late))
+  (let* ((pauses (getf report :pauses))
+         (worst (subseq (sort (copy-list pauses) #'> :key #'second)
+                        0 (min 5 (length pauses)))))
+    (when worst
+      (format t "  longest pauses (seconds into the run, milliseconds):~%")
+      (dolist (p worst)
+        (format t "    ~7,2F s  ~7,2F ms~%" (first p) (* 1000 (second p)))))))
+
+(defun gc-pause-run (&key (seconds 60) (events-per-second 1000) (lookahead 1/5)
+                       (driver :miniaudio))
+  "Plays a dense pattern live for SECONDS on a freshly booted engine with
+DRIVER (:MINIAUDIO or :NULL), through PLAY-PATTERN and the real scheduler
+thread, and measures the garbage collector. The pattern is a sine note
+repeated EVENTS-PER-SECOND times a second at 120 bpm, each note as long as its
+slot (so notes do not pile up, as the synth has no envelope of its own). Every
+collection is recorded with an after-GC hook, as the change in the total GC
+time since the previous hook call; the hook, the scheduler and the engine are
+shut down afterwards, however the run ends. LOOKAHEAD is the scheduler's
+lookahead in seconds.
+
+Returns, and prints, a plist: :EVENTS notes sent, :GCS collections seen,
+:WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in seconds (to compare the
+worst pause with), :LATE, :DROPPED and :ENGINE-LATE (the counts of LATE-COUNT)
+and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest first.
+On the :NULL driver the engine's clock does not advance, so few notes are sent.
+
+Examples (engine):
+  (getf (gc-pause-run :seconds 1 :driver :null) :lookahead)
+  => 1/5"
+  (let* ((recorder (make-gc-recorder))
+         (hook (lambda () (record-gc recorder)))
+         (server nil)
+         (report nil))
+    (unwind-protect
+         (progn
+           (setf server (engine:boot :driver driver))
+           (engine:build-synthdef 'nami-measure-tone
+                                  :block-size (engine:server-block-size server))
+           (nami-play:reset-late-count)
+           (let* ((backend (make-instance 'counting-backend :server server))
+                  (pattern (fast (* events-per-second (/ (* 4 60) +bpm+))
+                                 (pure (fields :instrument 'nami-measure-tone
+                                               :freq 440 :amp 1/10)))))
+             ;; Started here, with our counting backend, so that PLAY-PATTERN
+             ;; finds the scheduler running.
+             (nami-play::start-scheduler backend :lookahead lookahead :bpm +bpm+)
+             (setf (gc-recorder-start recorder) (get-internal-real-time)
+                   (gc-recorder-previous recorder) sb-ext:*gc-real-time*)
+             (push hook sb-ext:*after-gc-hooks*)
+             (nami-play:play-pattern 'measure pattern)
+             (sleep seconds)
+             (multiple-value-bind (late dropped engine-late) (nami-play:late-count)
+               (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
+               (nami-play:shutdown-scheduler)
+               (let* ((pauses (recorded-pauses recorder))
+                      (times (mapcar #'second pauses)))
+                 (setf report
+                       (list :events (notes-counted backend)
+                             :gcs (length pauses)
+                             :worst-pause (if times (reduce #'max times) 0d0)
+                             :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
+                             :lookahead lookahead
+                             :late late :dropped dropped :engine-late engine-late
+                             :pauses pauses))))))
+      (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
+      (nami-play:shutdown-scheduler)
+      (when server (engine:quit server)))
+    (print-gc-report report)
+    report))
+
+;;; Memory over a simulated long run
+
+(defparameter *parts* 8)
+
+(defun generator-pattern ()
+  "Walk, markov and counter generators, one per part, 8 parts stacked, each
+over eight onsets a cycle."
+  (apply #'stack
+         (loop for i below *parts*
+               for structure = (fast 8 (pure :x))
+               for gen = (ecase (mod i 3)
+                           (0 (walk structure :start 12 :max-step 2 :low 0 :high 24 :salt i))
+                           (1 (markov structure '((0 1 2) (1 0 2 3) (2 0 1) (3 1)) :salt i))
+                           (2 (counter structure :salt i)))
+               collect (pmap (lambda (v) (fields :instrument 'nami-measure-tone
+                                                 :freq (+ 200 (* 10 (mod v 24)))
+                                                 :part i))
+                             gen))))
+
+(defun heap-now ()
+  (sb-ext:gc :full t)
+  (sb-kernel:dynamic-usage))
+
+(defun render-beats (player table from to transport backend loop)
+  "Renders the beats [FROM, TO) of PLAYER's table as one window. With LOOP
+(start . end) the beats run round the loop: the window is cut at each pass
+end, and each piece is rendered at its position inside the loop with that
+pass's context."
+  (if (null loop)
+      (nami-play::render-window table from to transport backend nami-play:*log*)
+      (let* ((ls (car loop)) (len (- (cdr loop) ls)) (a from))
+        (loop while (< a to)
+              do (let* ((pass (floor (- a ls) len))
+                        (origin (+ ls (* pass len)))
+                        (stop (min to (+ origin len))))
+                   (setf (nami-play::player-context player)
+                         (make-context :loop loop :pass pass))
+                   (nami-play::render-window table (+ ls (- a origin)) (+ ls (- stop origin))
+                                             transport backend nami-play:*log*)
+                   (setf a stop))))))
+
+(defun one-memory-run (hours bpm loop)
+  "One run of MEMORY-RUN; returns its plist."
+  (let* ((window (/ bpm 300))                 ; beats in 1/5 s
+         (windows (ceiling (* hours 3600 5)))
+         (per-sample 3000)                    ; windows in 10 simulated minutes
+         (table (nami-play::make-player-table))
+         (backend (make-instance 'discarding-backend))
+         (transport (nami-play:make-transport :bpm bpm :origin 0))
+         (player (progn (nami-play::publish-player table 'memory (generator-pattern) 0
+                                                   (make-context :loop loop))
+                        (gethash 'memory table)))
+         (base (heap-now))
+         (started (get-internal-real-time))
+         (samples (list (list :minutes 0 :heap base :growth 0
+                              :cache (nami-patterns::%generator-cache-size)))))
+    (flet ((sample (k)
+             (let ((heap (heap-now)))
+               (push (list :minutes (float (/ k 300) 1d0) :heap heap
+                           :growth (- heap base)
+                           :cache (nami-patterns::%generator-cache-size))
+                     samples))))
+      (dotimes (k windows)
+        (render-beats player table (* k window) (min (* (1+ k) window) (* windows window))
+                      transport backend loop)
+        (when (zerop (mod (1+ k) per-sample))
+          (sample (1+ k))))
+      (unless (zerop (mod windows per-sample))
+        (sample windows)))
+    (list :loop loop
+          :notes (discarded-count backend)
+          :passes (when loop
+                    (ceiling (* windows window) (- (cdr loop) (car loop))))
+          :elapsed (units->seconds (- (get-internal-real-time) started))
+          :samples (nreverse samples))))
+
+(defun print-memory-report (report)
+  (format t "~&Memory run: ~A hours at ~A bpm.~%" (getf report :hours) (getf report :bpm))
+  (dolist (run (getf report :runs))
+    (format t "~%  loop ~S: ~:D notes discarded~@[, ~D passes~], ~,1F s of real time.~%"
+            (getf run :loop) (getf run :notes) (getf run :passes) (getf run :elapsed))
+    (format t "  ~10@A ~14@A ~14@A ~12@A~%" "minutes" "heap (bytes)" "growth" "cache states")
+    (dolist (s (getf run :samples))
+      (format t "  ~10,1F ~14:D ~14:D ~12:D~%"
+              (getf s :minutes) (getf s :heap) (getf s :growth) (getf s :cache)))))
+
+(defun memory-run (&key (hours 1) (bpm 120) loop)
+  "Renders a generator-heavy pattern (WALK, MARKOV and COUNTER stacked over 8
+parts, 64 notes a cycle) offline for HOURS of simulated time at BPM, without
+the engine: the notes go to a backend that counts and drops them. It steps
+RENDER-WINDOW over consecutive windows of a fifth of a second, single-threaded
+and in exact beats. Unless LOOP is given, it runs twice: free-running, and
+with the loop (0 . 16), where each pass of the loop is a new pass of the
+generators. A given LOOP, a cons (start . end) of beats, is the only run; its
+passes follow one another, each with its own context.
+
+At the start and every simulated 10 minutes (and at the end) it takes a
+sample: the heap in use after a full GC, its growth since the start, and the
+generator checkpoint-cache size (the states stored, over every generator alive).
+
+Returns, and prints as a table, a plist: :HOURS, :BPM and :RUNS, a list with
+one plist per run: :LOOP, :NOTES (discarded), :PASSES (NIL when free-running),
+:ELAPSED (real seconds) and :SAMPLES, a list of plists with :MINUTES, :HEAP
+(bytes), :GROWTH and :CACHE.
+
+Examples:
+  (getf (memory-run :hours 1/3600) :hours)
+  => 1/3600
+  (length (getf (first (getf (memory-run :hours 1/3600) :runs)) :samples))
+  => 2"
+  (let ((report (list :hours hours :bpm bpm
+                      :runs (mapcar (lambda (l) (one-memory-run hours bpm l))
+                                    (if loop (list loop) (list nil '(0 . 16)))))))
+    (print-memory-report report)
+    report))

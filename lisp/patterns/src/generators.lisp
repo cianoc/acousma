@@ -71,6 +71,26 @@ is the run used most recently, checked first."
   (runs (make-hash-table :test 'equal) :read-only t)
   (last-run nil))
 
+;;; Every live unfolding, weakly held, so %GENERATOR-CACHE-SIZE can measure
+;;; what the checkpoint caches hold.
+(defvar *unfoldings* (make-hash-table :test 'eq :weakness :key :synchronized t))
+
+(defun %generator-cache-size ()
+  "Internal, for the measurement harness: the number of states stored in the
+checkpoint caches of every live generator (unfold, counter, walk, markov),
+summed over their runs and passes."
+  (let ((total 0) (all '()))
+    (maphash (lambda (u v) (declare (ignore v)) (push u all)) *unfoldings*)
+    (dolist (u all total)
+      (sb-thread:with-recursive-lock ((unfolding-lock u))
+        (maphash (lambda (key run)
+                   (declare (ignore key))
+                   (maphash (lambda (pass pd)
+                              (declare (ignore pass))
+                              (incf total (length (unfold-pass-states pd))))
+                            (unfold-run-passes run)))
+                 (unfolding-runs u))))))
+
 ;;; The grid
 
 (defun grid-index (ctx r time)
@@ -345,6 +365,7 @@ Examples:
       (error 'pattern-error :value salt :detail "salt must be an integer"))
     (let ((u (make-unfolding structure init (coerce step 'function) salt
                              region-start repeat-each-pass)))
+      (setf (gethash u *unfoldings*) t)
       (%make-pattern
        (lambda (start end ctx emit)
          (unless (= start end)

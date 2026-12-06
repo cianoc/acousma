@@ -61,3 +61,7 @@ PATH, and waits for it, as the engine client's offline render does."
   "Calls FUNCTION with the engine's *SERVER* bound to NIL."
   (let ((engine:*server* nil))
     (funcall function)))
+
+(defun global-server ()
+  "The engine client's current global server, or NIL."
+  engine:*server*)
