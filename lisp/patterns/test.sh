@@ -1,6 +1,7 @@
 #!/bin/sh
-# Run the nami-patterns tests (or, with `bench`, the garbage benchmark).
-# Usage: lisp/patterns/test.sh [bench]   (from anywhere; SBCL overrides sbcl)
+# Run the nami-patterns tests and the documentation tooling tests; with
+# `bench`, the garbage benchmark; with `docs`, regenerate docs/reference.
+# Usage: lisp/patterns/test.sh [bench|docs]   (from anywhere; SBCL overrides sbcl)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -14,8 +15,11 @@ fi
 cd "$root" || exit 1
 if [ "${1:-}" = bench ]; then
   form='(progn (asdf:load-system :nami-patterns/bench) (uiop:symbol-call :nami-patterns/bench :run))'
+elif [ "${1:-}" = docs ]; then
+  form='(progn (asdf:load-system :nami-patterns/doc-tools) (uiop:symbol-call :nami-patterns/doc-tools :write-reference "nami-patterns" (merge-pathnames "docs/reference/nami-patterns.md" (uiop:getcwd))))'
 else
-  form='(asdf:test-system :nami-patterns)'
+  # Run both suites even when the first fails; exit nonzero on any failure.
+  form='(let ((ok t)) (dolist (s (list :nami-patterns :nami-patterns/doc-tests)) (handler-case (asdf:test-system s) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (setf ok nil)))) (unless ok (finish-output) (sb-ext:exit :code 1 :abort t)))'
 fi
 exec "$SBCL" --noinform --non-interactive \
   --eval '(require :asdf)' \

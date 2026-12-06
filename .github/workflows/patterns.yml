@@ -25,5 +25,13 @@ jobs:
         run: cat "$HOME/nami-patterns-tools/path" >> "$GITHUB_PATH"
       - name: Tests
         run: lisp/patterns/test.sh
+      - name: Reference is current
+        run: |
+          lisp/patterns/test.sh docs
+          if [ -n "$(git status --porcelain docs/reference)" ]; then
+            git status --porcelain docs/reference
+            echo "docs/reference is out of date; run lisp/patterns/test.sh docs and commit." >&2
+            exit 1
+          fi
       - name: Benchmark
         run: lisp/patterns/test.sh bench
