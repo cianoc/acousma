@@ -116,3 +116,17 @@
         (true (split-consistent-p p 0 1 2/5 :cycle cycle))
         (true (split-consistent-p p 0 3 4/3 :cycle cycle))
         (true (split-consistent-p p -2 4 5/7 :cycle cycle))))))
+
+(define-test combine-do-events-matches-query
+  :parent nami-patterns/tests
+  ;; b's events overlap several of a's events, and the other way round
+  (dolist (cycle '(1 7/2))
+    (dolist (structure '(:left :right :both))
+      (let ((p (combine (lambda (x y) (+ (* 100 x) y)) (seq 1 (seq 2 3) 4) (seq 10 20 30 40 50) :structure structure))
+            (ctx (make-context :cycle cycle))
+            (from-do '()))
+        (do-events ((e) p 0 2 ctx)
+          (push (list (event-whole-start e) (event-whole-end e)
+                      (event-part-start e) (event-part-end e) (event-value e))
+                from-do))
+        (true (evs= (evs p 0 2 :cycle cycle) (nreverse from-do)))))))

@@ -10,12 +10,13 @@
 (defun sect-start (a b) (max a b))
 (defun sect-end (a b) (min a b))
 
-(defun combine-driven (fn a b ordered-args)
+(defun combine-driven (fn a b a-first)
   "Tidal's appLeft: the structure comes from A. For each event of A, B is
 queried over A's whole (its part when A's event is continuous). Each
 overlapping B event gives an event with A's whole, the intersection of the
-parts, and the value (FN va vb). With ORDERED-ARGS false the value is
-(FN vb va), which is how :right calls it with the roles swapped."
+parts, and the value (FN va vb) when A-FIRST is true. With A-FIRST false A's
+value is passed second, (FN vb va), which is how :right calls it with the
+roles swapped."
   (%make-pattern
    (lambda (start end ctx emit)
      (%query a start end ctx
@@ -31,7 +32,7 @@ parts, and the value (FN va vb). With ORDERED-ARGS false the value is
                      (when (< s e)
                        (funcall emit ws we s e
                                 (check-value
-                                 (if ordered-ARGS
+                                 (if a-first
                                      (funcall fn va (third o))
                                      (funcall fn (third o) va)))))))))))
    nil nil))
