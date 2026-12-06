@@ -22,10 +22,17 @@
                (:file "generators"))
   :in-order-to ((test-op (test-op "nami-patterns/tests"))))
 
+(defsystem "nami-patterns/bench"
+  :description "Garbage benchmark for nami-patterns."
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-patterns")
+  :pathname "bench/"
+  :components ((:file "bench")))
+
 (defsystem "nami-patterns/tests"
   :description "Parachute tests for nami-patterns."
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-patterns" "parachute")
+  :depends-on ("nami-patterns" "nami-patterns/bench" "parachute")
   :pathname "tests/"
   :serial t
   :components ((:file "package")
@@ -40,7 +47,8 @@
                (:file "random-tests")
                (:file "transform-tests")
                (:file "rhythm-tests")
-               (:file "generator-tests"))
+               (:file "generator-tests")
+               (:file "bench-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
   ;; test.sh, which exits nonzero on an error) sees the failure.
   :perform (test-op (o c)

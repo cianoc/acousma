@@ -1,0 +1,13 @@
+;;;; Tests for bench/bench.lisp. There is deliberately no threshold until a
+;;;; garbage target is agreed.
+
+(in-package #:nami-patterns/tests)
+
+(define-test bench-runs
+  :parent nami-patterns/tests
+  (multiple-value-bind (events bytes per-event)
+      (nami-patterns/bench:measure :bars 32)
+    (true (> events 0))
+    (true (>= bytes 0))
+    (true (>= per-event 0)))
+  (fail (nami-patterns/bench:measure :bars 16) 'pattern-error))
