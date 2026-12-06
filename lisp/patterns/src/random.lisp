@@ -184,11 +184,11 @@ with probability X."
   (degrade-where (lambda (r) (< r x)) p salt repeat-each-pass))
 
 (defun sometimes-by (x fn p &key (salt 0) repeat-each-pass)
-  "P, with FN applied to the events chosen with probability X. REPEAT-EACH-PASS
-applies to the choice, not to P or FN."
-  (stack (degrade-by x p :salt salt :repeat-each-pass repeat-each-pass)
-         (funcall fn (undegrade-by x p :salt salt
-                                       :repeat-each-pass repeat-each-pass))))
+  "P, with FN applied to the events chosen with probability X. With
+REPEAT-EACH-PASS the whole result, FN's output included, repeats pass 0."
+  (maybe-repeat (stack (degrade-by x p :salt salt)
+                       (funcall fn (undegrade-by x p :salt salt)))
+                repeat-each-pass))
 
 (defmacro define-sometimes (name x doc)
   `(defun ,name (fn p &key (salt 0) repeat-each-pass)

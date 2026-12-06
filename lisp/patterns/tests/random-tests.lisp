@@ -104,6 +104,19 @@
     (is evs= (evs (sometimes-by 1/4 #'identity p) 0 1) (evs (rarely #'identity p) 0 1))
     (is = 16 (length (evs (often (lambda (q) (pmap (constantly :y) q)) p) 0 1)))))
 
+(define-test sometimes-by-freezes-whole-result
+  :parent nami-patterns/tests
+  (let* ((p (fast 16 :x))
+         (fn (lambda (q) (degrade-by 3/10 q :salt 5))))
+    (dolist (maker (list (lambda (r) (sometimes-by 1/2 fn p :repeat-each-pass r))
+                         (lambda (r) (sometimes fn p :repeat-each-pass r))
+                         (lambda (r) (almost-always fn p :repeat-each-pass r))))
+      (let ((frozen (funcall maker t))
+            (free (funcall maker nil)))
+        (true (evs= (evs frozen 0 1 :pass 0) (evs frozen 0 1 :pass 1)))
+        (true (evs= (evs frozen 0 1 :pass 0) (evs frozen 0 1 :pass 3)))
+        (false (evs= (evs free 0 1 :pass 0) (evs free 0 1 :pass 1)))))))
+
 (define-test some-cycles-by-selects-whole-cycles
   :parent nami-patterns/tests
   (let* ((p (fast 4 :x))
@@ -122,7 +135,14 @@
          (sx (+ (* 6 (expt x 5)) (* -15 (expt x 4)) (* 10 (expt x 3)))))
     (true (< (abs (- (first (seg-values 4 (perlin)))
                      (+ a (* (coerce sx 'double-float) (- b a)))))
-             1d-12))))
+             1d-12)))
+  ;; cycle 7/2: cycle 0 is [0, 7/2), a piece [0, 1) has midpoint 1/2
+  (let* ((a (rand-at 0 0 0 0))
+         (b (rand-at 0 0 7/2 0))
+         (x (/ 1/2 7/2))
+         (sx (+ (* 6 (expt x 5)) (* -15 (expt x 4)) (* 10 (expt x 3))))
+         (v (fifth (first (evs (perlin) 0 1 :cycle 7/2)))))
+    (true (< (abs (- v (+ a (* (coerce sx 'double-float) (- b a))))) 1d-12))))
 
 (define-test irand-and-choose
   :parent nami-patterns/tests
@@ -143,7 +163,7 @@
 (define-test random-split-consistency
   :parent nami-patterns/tests
   (dolist (cycle '(1 7/2))
-    (dolist (p (list (degrade-by 1/2 (fast 16 :x)) (segment 4 saw)))
+    (dolist (p (list (degrade-by 1/2 (fast 16 :x)) (segment 4 saw) (segment 4 (perlin))))
       (true (split-consistent-p p 0 4 3/2 :cycle cycle))
       (true (split-consistent-p p 1 4 5/3 :cycle cycle))
       (true (split-consistent-p p 7/2 9 5 :cycle cycle)))))
