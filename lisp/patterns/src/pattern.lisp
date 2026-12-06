@@ -136,9 +136,10 @@ part does."
                    (funcall emit ws we ps pe v)))))
      nil (pattern-ordered p))))
 
-;;; Time combinators
+;;; Time combinators. These are the rational-only versions; join.lisp
+;;; defines the public fast, slow and shift, which also take patterns.
 
-(defun fast (factor p)
+(defun %fast (factor p)
   "P sped up by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
 silence."
   (check-time factor)
@@ -156,7 +157,7 @@ silence."
                                    (/ ps factor) (/ pe factor) v))))
               nil (pattern-ordered p))))))
 
-(defun slow (factor p)
+(defun %slow (factor p)
   "P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
 silence."
   (check-time factor)
@@ -164,9 +165,9 @@ silence."
     (error 'bad-span :value factor :detail "fast/slow factor must not be negative"))
   (if (zerop factor)
       (progn (to-pattern p) silence)
-      (fast (/ factor) p)))
+      (%fast (/ factor) p)))
 
-(defun shift (amount p)
+(defun %shift (amount p)
   "P moved later by AMOUNT beats (earlier when AMOUNT is negative)."
   (check-time amount)
   (let ((p (to-pattern p)))
