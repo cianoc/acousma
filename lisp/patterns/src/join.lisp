@@ -28,17 +28,25 @@ outer event's part, and its events are kept as they are."
 
 (defun bind-outer (outer fn)
   "Wholes from the outer events: each inner pattern is sampled where its
-outer whole starts (where its part starts, for a continuous outer event), and
-each inner event active there gives an event with the outer whole and part."
+outer whole starts (where its part starts, for a continuous outer event). Each
+discrete inner event active there gives an event with the outer whole and
+part. A continuous inner event is sampled by a zero-width query at that point,
+so a signal gives its value at the start, not over the whole."
   (%make-pattern
    (lambda (start end ctx emit)
      (%query outer start end ctx
              (lambda (ows owe ops ope ov)
-               (let ((at (or ows ops)))
-                 (%query (to-pattern (funcall fn ov)) at (or owe ope) ctx
+               (let ((at (or ows ops))
+                     (inner (to-pattern (funcall fn ov))))
+                 (%query inner at (or owe ope) ctx
                          (lambda (iws iwe ips ipe iv)
-                           (declare (ignore iws iwe ipe))
-                           (when (= ips at)
+                           (declare (ignore iwe ipe))
+                           (when (and iws (= ips at))
+                             (funcall emit ows owe ops ope iv))))
+                 (%query inner at at ctx
+                         (lambda (iws iwe ips ipe iv)
+                           (declare (ignore iwe ips ipe))
+                           (unless iws
                              (funcall emit ows owe ops ope iv))))))))
    nil nil))
 

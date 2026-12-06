@@ -49,7 +49,11 @@ unordered, so do-events buffers and sorts its events."
 (declaim (inline %query))
 (defun %query (pattern start end ctx emit)
   "Run PATTERN's query function over [START, END) with CTX and EMIT. No
-checks, no sorting, no error wrapping."
+checks, no sorting, no error wrapping. Internal callers may pass a zero-width
+span (START = END) to sample continuous patterns: the continuous events (nil
+whole) it emits carry the value at START. A discrete pattern may emit nothing,
+or zero-width fragments, for such a span, so callers keep only the continuous
+events. Signals honour this; query and do-events still reject START >= END."
   (funcall (pattern-fn pattern) start end ctx emit))
 
 ;;; Constructors
