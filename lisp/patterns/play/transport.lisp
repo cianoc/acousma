@@ -107,6 +107,16 @@ Examples:
           (transport-anchor-seconds transport) seconds)
     transport))
 
+(defun copy-transport (transport)
+  "A copy of TRANSPORT that a tempo change can modify without touching the
+original, which another thread may be reading. The segment list is shared:
+SET-TRANSPORT-BPM only pushes onto it."
+  (let ((new (%make-transport (transport-bpm transport)
+                              (transport-anchor-beat transport)
+                              (transport-anchor-seconds transport))))
+    (setf (transport-past new) (transport-past transport))
+    new))
+
 (defun next-boundary (beat)
   "Returns the smallest cycle boundary (a multiple of +CYCLE+ beats) that is
 at least BEAT, an exact rational.

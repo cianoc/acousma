@@ -1,0 +1,271 @@
+(in-package #:nami-play)
+
+;;; The live scheduler. Once per tick it renders the window from its horizon
+;;; (the first beat not yet sent) to the beat at now + lookahead, then moves
+;;; the horizon there.
+;;;
+;;; Locking. One mutex, the scheduler's LOCK, guards its players, horizon,
+;;; transport, built set and counts. Nothing holds it while calling the
+;;; backend or the engine. A step claims its window under the lock: it moves
+;;; the horizon to the window's end and takes copies of the players and the
+;;; current transport; it then renders outside the lock, and finally adds its
+;;; counts and makes the swaps it passed permanent, under the lock again.
+;;; Because the horizon is claimed before rendering, a replacement, a stop or
+;;; a tempo change made while a window renders applies from the next window,
+;;; never inside the one in flight. A tempo change replaces the transport
+;;; with a modified copy, so the window in flight keeps a consistent one.
+
+(defvar *lookahead* 1/5
+  "How far ahead of the engine's clock the scheduler sends notes, in seconds
+(an exact rational): 1/5 by default. A scheduler reads it when it starts.
+A note whose onset is more than this far in the past when its window renders
+is dropped.
+
+Examples:
+  *lookahead*
+  => 1/5")
+
+(defvar *tick* 1/50
+  "The time between the scheduler's steps, in seconds (an exact rational):
+1/50 by default. A scheduler reads it when it starts.
+
+Examples:
+  *tick*
+  => 1/50")
+
+(defvar *tempo* 120
+  "The tempo in bpm that a new scheduler starts at. (SETF PATTERN-TEMPO) sets
+it as well as the running scheduler's.")
+
+(defvar *scheduler* nil
+  "The scheduler the public API uses, or NIL. A stopped one stays here, so
+its late counts can still be read.")
+
+(defvar *api-lock* (sb-thread:make-mutex :name "nami-play api")
+  "Serialises starting and shutting down the global scheduler.")
+
+(defun clock-seconds (x)
+  "An exact rational number of seconds from the clock reading X. A rational
+is kept as it is; a float (the engine's clock) is rounded to the microsecond,
+so beat times never hold a float or an enormous denominator."
+  (if (rationalp x)
+      x
+      (/ (round (* x 1000000)) 1000000)))
+
+(defun check-positive-seconds (x what)
+  (check-time x)
+  (unless (plusp x)
+    (error 'play-error :value x
+                       :detail (format nil "~A must be positive, got ~S" what x))))
+
+(defstruct (scheduler (:constructor %make-scheduler
+                          (backend transport lookahead tick log))
+                      (:copier nil))
+  backend transport lookahead tick log
+  (horizon 0)
+  (players (make-player-table))
+  (built (make-hash-table :test 'eq))    ; instrument -> t, once built (or tried)
+  (late 0) (dropped 0)
+  (engine-late 0 :type sb-ext:word)      ; incremented atomically by the hook
+  (lock (sb-thread:make-mutex :name "nami-play scheduler"))
+  thread
+  (stopping nil)
+  hook previous-hook)
+
+(defun make-scheduler (backend &key (lookahead *lookahead*) (tick *tick*) (log *log*)
+                                    (bpm *tempo*))
+  "A scheduler on BACKEND with no players. Beat 0 is the backend's time now
+plus LOOKAHEAD, and the horizon is beat 0. It runs only when stepped, with
+SCHEDULER-STEP, or by its thread, from START-SCHEDULER."
+  (check-positive-seconds lookahead "the lookahead")
+  (check-positive-seconds tick "the tick")
+  (let ((now (clock-seconds (backend-now backend))))
+    (%make-scheduler backend (make-transport :bpm bpm :origin (+ now lookahead))
+                     lookahead tick log)))
+
+(defmacro with-scheduler-lock ((scheduler) &body body)
+  `(sb-thread:with-mutex ((scheduler-lock ,scheduler))
+     ,@body))
+
+(defun active-scheduler ()
+  "The global scheduler if it has not been stopped, else NIL."
+  (let ((s *scheduler*))
+    (and s (not (scheduler-stopping s)) s)))
+
+;;; Building instruments
+
+(defun safe-log (log key condition player)
+  "Logs CONDITION, never signalling: a failing log must not stop the loop."
+  (handler-case (log-error log key condition :player player)
+    (error () nil)))
+
+(defun ensure-built (scheduler instrument)
+  "Builds INSTRUMENT on the scheduler's backend unless it was built (or tried)
+before. A build that fails is not retried: its error goes to the caller."
+  (unless (with-scheduler-lock (scheduler)
+            (gethash instrument (scheduler-built scheduler)))
+    (unwind-protect (backend-build (scheduler-backend scheduler) instrument)
+      (with-scheduler-lock (scheduler)
+        (setf (gethash instrument (scheduler-built scheduler)) t)))))
+
+;;; The backend a step renders through: it judges each note late or dropped
+;;; against the step's NOW, and builds an instrument on first use.
+
+(defclass checked-backend ()
+  ((scheduler :initarg :scheduler :reader checked-scheduler)
+   (now :initarg :now :reader backend-now)
+   (late :initform 0 :accessor checked-late)
+   (dropped :initform 0 :accessor checked-dropped)))
+
+(defmethod backend-build ((b checked-backend) instrument)
+  (ensure-built (checked-scheduler b) instrument))
+
+(defmethod backend-note ((b checked-backend) instrument args onset end)
+  (let ((s (checked-scheduler b))
+        (now (backend-now b)))
+    (cond ((> (- now onset) (scheduler-lookahead s))
+           (incf (checked-dropped b)))
+          (t
+           (ensure-built s instrument)
+           (backend-note (scheduler-backend s) instrument args onset end)
+           (when (< onset now)
+             (incf (checked-late b)))))
+    nil))
+
+;;; Stepping
+
+(defun scheduler-step (scheduler)
+  "Renders SCHEDULER's next window live: from its horizon to the beat at the
+backend's time now plus the lookahead, then moves the horizon there. A clock
+that has not advanced past the horizon renders nothing. Notes whose onset is
+in the past are sent and counted late; those more than the lookahead in the
+past are not sent and are counted dropped. Errors in patterns, events or the
+backend are logged; ENGINE-GONE is signalled. Returns the number of notes
+sent, the window's start and its end (the new horizon)."
+  (let ((now (clock-seconds (backend-now (scheduler-backend scheduler)))))
+    (multiple-value-bind (from to transport players)
+        (with-scheduler-lock (scheduler)
+          (let* ((from (scheduler-horizon scheduler))
+                 (transport (scheduler-transport scheduler))
+                 (to (max from (seconds->beat transport
+                                              (+ now (scheduler-lookahead scheduler))))))
+            (setf (scheduler-horizon scheduler) to)
+            (values from to transport
+                    (when (< from to)
+                      (mapcar #'snapshot-player
+                              (player-list (scheduler-players scheduler)))))))
+      (if (= from to)
+          (values 0 from to)
+          (let* ((backend (make-instance 'checked-backend :scheduler scheduler :now now))
+                 (count (render-window players from to transport backend
+                                       (scheduler-log scheduler) :live t)))
+            (with-scheduler-lock (scheduler)
+              (incf (scheduler-late scheduler) (checked-late backend))
+              (incf (scheduler-dropped scheduler) (checked-dropped backend))
+              ;; Swaps before TO have happened. A replacement made since the
+              ;; claim swaps at or after TO, so it is not touched.
+              (loop for p being the hash-values of (scheduler-players scheduler)
+                    when (and (player-pending p) (< (player-swap-beat p) to))
+                      do (promote-player p)))
+            (values (- count (checked-dropped backend)) from to))))))
+
+(defun set-scheduler-tempo (scheduler bpm)
+  "Changes SCHEDULER's tempo to BPM from its horizon, the first beat not yet
+sent, so notes already sent keep their times."
+  (with-scheduler-lock (scheduler)
+    (let ((transport (copy-transport (scheduler-transport scheduler))))
+      (set-transport-bpm transport bpm (scheduler-horizon scheduler))
+      (setf (scheduler-transport scheduler) transport)))
+  bpm)
+
+;;; The notification hook
+
+(defun install-hook (scheduler)
+  "Wraps the engine client's notification hook: :LATE notifications count in
+SCHEDULER's ENGINE-LATE, and every notification goes on to the previous hook."
+  (let* ((previous engine:*notification-hook*)
+         (hook (lambda (notification)
+                 (when (and (consp notification) (eq (first notification) :late))
+                   (sb-ext:atomic-incf (scheduler-engine-late scheduler)))
+                 (when previous
+                   (funcall previous notification)))))
+    (with-scheduler-lock (scheduler)
+      (setf (scheduler-previous-hook scheduler) previous
+            (scheduler-hook scheduler) hook))
+    (setf engine:*notification-hook* hook)))
+
+(defun uninstall-hook (scheduler)
+  "Restores the hook INSTALL-HOOK replaced, if ours is still installed. Safe
+to call more than once."
+  (let (hook previous)
+    (with-scheduler-lock (scheduler)
+      (setf hook (scheduler-hook scheduler)
+            previous (scheduler-previous-hook scheduler)
+            (scheduler-hook scheduler) nil))
+    (when hook
+      (sb-ext:compare-and-swap (symbol-value 'engine:*notification-hook*) hook previous))
+    nil))
+
+;;; The thread
+
+(defun finish-scheduler (scheduler)
+  "Marks SCHEDULER stopped, drops its players and restores the notification
+hook. Idempotent."
+  (with-scheduler-lock (scheduler)
+    (setf (scheduler-stopping scheduler) t)
+    (clrhash (scheduler-players scheduler)))
+  (uninstall-hook scheduler))
+
+(defun scheduler-loop (scheduler)
+  "Steps SCHEDULER once per tick until it is stopped. It catches every error:
+ENGINE-GONE stops it with a log line, and anything else is logged and the
+loop goes on. However it ends, the notification hook is restored."
+  (let ((log (scheduler-log scheduler)))
+    (unwind-protect
+         (loop until (with-scheduler-lock (scheduler) (scheduler-stopping scheduler))
+               do (handler-case (scheduler-step scheduler)
+                    (engine:engine-gone (c)
+                      (safe-log log (list :scheduler 'engine:engine-gone) c :scheduler)
+                      (return))
+                    (error (c)
+                      (safe-log log (list :scheduler (type-of c)
+                                          (handler-case (princ-to-string c)
+                                            (error () "(unprintable condition)")))
+                                c :scheduler)))
+                  (sleep (scheduler-tick scheduler)))
+      (finish-scheduler scheduler))))
+
+(defun launch-scheduler (scheduler)
+  "Starts SCHEDULER's thread, after installing its notification hook, and
+makes it the global scheduler. If nothing has been sent yet (the horizon is
+beat 0), beat 0 is first moved to the backend's time now plus the lookahead,
+so time spent building instruments before the start does not make the first
+notes late. Returns SCHEDULER."
+  (let ((now (clock-seconds (backend-now (scheduler-backend scheduler)))))
+    (with-scheduler-lock (scheduler)
+      (when (zerop (scheduler-horizon scheduler))
+        (setf (scheduler-transport scheduler)
+              (make-transport :bpm (transport-bpm (scheduler-transport scheduler))
+                              :origin (+ now (scheduler-lookahead scheduler)))))))
+  (install-hook scheduler)
+  (handler-bind ((error (lambda (c) (declare (ignore c)) (finish-scheduler scheduler))))
+    (setf (scheduler-thread scheduler)
+          (sb-thread:make-thread #'scheduler-loop :name "nami-play scheduler"
+                                                   :arguments (list scheduler))))
+  (setf *scheduler* scheduler))
+
+(defun start-scheduler (backend &rest args &key lookahead tick log bpm)
+  "Makes a scheduler on BACKEND (see MAKE-SCHEDULER for ARGS) and launches it
+(see LAUNCH-SCHEDULER). Returns it."
+  (declare (ignore lookahead tick log bpm))
+  (launch-scheduler (apply #'make-scheduler backend args)))
+
+(defun stop-scheduler (scheduler)
+  "Stops SCHEDULER, joins its thread (unless called from it) and restores the
+notification hook. Idempotent."
+  (with-scheduler-lock (scheduler)
+    (setf (scheduler-stopping scheduler) t))
+  (let ((thread (scheduler-thread scheduler)))
+    (when (and thread (not (eq thread sb-thread:*current-thread*)))
+      (sb-thread:join-thread thread :default nil)))
+  (finish-scheduler scheduler))

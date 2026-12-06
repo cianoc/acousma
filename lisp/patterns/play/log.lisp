@@ -5,7 +5,10 @@
 
 (defstruct (rate-limited-log (:constructor %make-rate-limited-log))
   stream interval clock
-  (entries (make-hash-table :test 'equal))) ; key -> (total last-print suppressed)
+  (entries (make-hash-table :test 'equal)) ; key -> (total last-print suppressed)
+  ;; Guards ENTRIES and the stream: the scheduler thread and callers' threads
+  ;; both log, and a count update is a read-modify-write.
+  (lock (sb-thread:make-mutex :name "nami-play log")))
 
 (defun make-rate-limited-log (&key (stream *error-output*) (interval 10) clock)
   "Makes a log that prints the first occurrence of each error key and then
@@ -23,33 +26,34 @@ Examples:
 report-string). The first occurrence prints a line with the player, the
 condition's type and its report. Later ones within the log's interval are
 only counted; the next one after it prints \"(repeated N times)\" for the
-suppressed ones, then starts a new interval. Returns NIL.
+suppressed ones, then starts a new interval. It is safe to call from several
+threads at once. Returns NIL.
 
 Examples:
   (let ((log (make-rate-limited-log :stream (make-broadcast-stream))))
     (log-error log '(nil simple-error \"x\") (make-condition 'simple-error))
     (cdar (log-counts log)))
   => 1"
-  (let* ((now (funcall (rate-limited-log-clock log)))
-         (entry (gethash key (rate-limited-log-entries log))))
+  (let ((now (funcall (rate-limited-log-clock log)))
+        (report (handler-case (princ-to-string condition)
+                  (error () "(unprintable condition)"))))
     (flet ((line (suffix)
              (format (rate-limited-log-stream log) "~&~A: ~S: ~A~A~%"
-                     player (type-of condition)
-                     (handler-case (princ-to-string condition)
-                       (error () "(unprintable condition)"))
-                     suffix)))
-      (cond ((null entry)
-             (setf (gethash key (rate-limited-log-entries log)) (list 1 now 0))
-             (line ""))
-            (t
-             (incf (first entry))
-             (cond ((< (- now (second entry)) (rate-limited-log-interval log))
-                    (incf (third entry)))
-                   (t (let ((n (third entry)))
-                        (setf (second entry) now (third entry) 0)
-                        (line (if (plusp n)
-                                  (format nil " ... (repeated ~D times)" n)
-                                  ""))))))))
+                     player (type-of condition) report suffix)))
+      (sb-thread:with-mutex ((rate-limited-log-lock log))
+        (let ((entry (gethash key (rate-limited-log-entries log))))
+          (cond ((null entry)
+                 (setf (gethash key (rate-limited-log-entries log)) (list 1 now 0))
+                 (line ""))
+                (t
+                 (incf (first entry))
+                 (cond ((< (- now (second entry)) (rate-limited-log-interval log))
+                        (incf (third entry)))
+                       (t (let ((n (third entry)))
+                            (setf (second entry) now (third entry) 0)
+                            (line (if (plusp n)
+                                      (format nil " ... (repeated ~D times)" n)
+                                      ""))))))))))
     nil))
 
 (defun log-counts (log)
@@ -61,8 +65,9 @@ Examples:
     (log-counts log))
   => (((NIL SIMPLE-ERROR \"x\") . 1))"
   (let (out)
-    (maphash (lambda (k v) (push (cons k (first v)) out))
-             (rate-limited-log-entries log))
+    (sb-thread:with-mutex ((rate-limited-log-lock log))
+      (maphash (lambda (k v) (push (cons k (first v)) out))
+               (rate-limited-log-entries log)))
     out))
 
 (defvar *log* (make-rate-limited-log)

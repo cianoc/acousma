@@ -10,4 +10,7 @@
            #:event-notes #:play-error #:bad-event #:bad-event-event
            #:bad-event-player #:bad-event-reason #:bad-event-field
            #:unknown-parameter #:unknown-parameter-field
-           #:unknown-parameter-instrument #:unknown-parameter-cause))
+           #:unknown-parameter-instrument #:unknown-parameter-cause
+           #:play-pattern #:stop-pattern #:stop-all-patterns #:pattern-tempo
+           #:*lookahead* #:*tick* #:late-count #:reset-late-count
+           #:pattern-players #:shutdown-scheduler))

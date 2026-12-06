@@ -12,7 +12,9 @@
                (:file "transport")
                (:file "backend")
                (:file "notes")
-               (:file "players"))
+               (:file "players")
+               (:file "scheduler")
+               (:file "api"))
   :in-order-to ((test-op (test-op "nami-play/tests"))))
 
 (defsystem "nami-play/tests"
@@ -27,6 +29,7 @@
                (:file "notes-tests")
                (:file "transport-tests")
                (:file "players-tests")
+               (:file "scheduler-tests")
                (:file "alias-tests"))
   :perform (test-op (o c)
              (let ((report (uiop:symbol-call :parachute :test :nami-play/tests)))
