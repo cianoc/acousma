@@ -43,12 +43,13 @@ user function during a query. PATTERN-ERROR-CAUSE is the original condition."))
 (define-condition step-string-error (pattern-error)
   ((position :initarg :position :initform nil :reader error-position))
   (:documentation "A step string could not be parsed. ERROR-POSITION is the
-character index of the problem, or nil."))
+0-based character index of the problem, or nil."))
 
 (define-condition rhythm-tree-error (pattern-error)
   ((position :initarg :position :initform nil :reader error-position))
   (:documentation "A rhythm tree could not be parsed or was malformed.
-ERROR-POSITION is the character index of the problem, or nil."))
+ERROR-POSITION is the path
+of the bad element, as a list of indices, or nil."))
 
 (setf (documentation 'pattern-error-detail 'function)
       "The detail text of a pattern-error."
@@ -65,5 +66,6 @@ ERROR-POSITION is the character index of the problem, or nil."))
       (documentation 'pattern-error-cause 'function)
       "The original condition wrapped by a pattern-function-error."
       (documentation 'error-position 'function)
-      "The character index of the problem in a step-string-error or
-rhythm-tree-error, or nil.")
+      "Where the problem is, or nil. For a step-string-error, the 0-based
+character index; for a rhythm-tree-error, the path of the bad element, as a
+list of indices.")

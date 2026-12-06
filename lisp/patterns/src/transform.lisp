@@ -118,7 +118,7 @@ positive integer. Cycle c plays source cycle c, shifted: it shows the source
 from (mod c N)/N of a cycle into cycle c, and so on into cycle c+1. For a
 pattern that varies by cycle this differs from Tidal's slowcat-based code,
 which steps through source cycles N times more slowly; it matches Tidal's
-documentation of iter and Strudel."
+documentation of iter."
   (iter-by n p 1 "iter"))
 
 (defun iter-back (n p)

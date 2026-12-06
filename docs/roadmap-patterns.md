@@ -4,7 +4,7 @@ Nami is a Common Lisp library of patterns, functions of exact time in the style 
 
 | Plan | Contents | Needs the engine? |
 |---|---|---|
-| **P1. Core** | Rational time, spans, events with whole/part, `<>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
+| **P1. Core** (done) | Rational time, spans, events with whole/part, `<>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
 | **P2. Pitch, harmony and timelines** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords, timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice, alignment operators (`land-on`, eduppu offsets, tihai and korvai), mini-notation | No |
 | **P3. Scores, MIDI files, interim sound** | Neutral score, SMF writer, interim engine renderer in seconds (live and offline), named players | Uses the current client only |
 | **P4. Notation** | Notation model, quantiser, MusicXML and LilyPond writers with microtonal accidentals | No |
