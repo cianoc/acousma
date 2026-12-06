@@ -19,4 +19,9 @@
    #:value=
    ;; events
    #:make-event #:event-whole-start #:event-whole-end
-   #:event-part-start #:event-part-end #:event-value #:event-onset-p))
+   #:event-part-start #:event-part-end #:event-value #:event-onset-p
+   ;; patterns
+   #:make-pattern #:pattern-p #:pattern-meta #:query #:do-events
+   #:to-pattern #:pure #:silence #:pmap #:pfilter #:pfilter-onsets
+   #:fast #:slow #:shift #:with-cycle #:cycle-number #:pass-number
+   #:repeat-each-pass))
