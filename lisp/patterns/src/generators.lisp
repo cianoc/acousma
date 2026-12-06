@@ -281,8 +281,8 @@ WS..WE and value V, or nil."
 
 (defun unfold (structure init step &key (region-start 0) (salt 0) repeat-each-pass)
   "Return a pattern that steps a state through the onsets of STRUCTURE, in
-onset order from REGION-START (the loop start under a loop), starting from
-INIT. STEP is (lambda (state value r)) returning (values output new-state):
+onset order from REGION-START, a rational in beats (the loop start under a
+loop), starting from INIT. STEP is (lambda (state value r)) returning (values output new-state):
 VALUE is the structure event's value and R is (rand-at seed pass onset SALT).
 STEP must not mutate STATE: cached checkpoints share it. Each event's value
 is the output at its onset, and every fragment of the event carries it;
@@ -326,6 +326,14 @@ Examples:
 (mapcar #'event-value
         (query (unfold (seq :x :x) 0
                        (lambda (state v r)
+                         (declare (ignore v state))
+                         (values (floor (* r 100)) 0))
+                       :repeat-each-pass t)
+               0 4 (make-context :pass 1)))
+=> (16 83)
+(mapcar #'event-value
+        (query (unfold (seq :x :x) 0
+                       (lambda (state v r)
                          (declare (ignore v r))
                          (values state (+ state 1)))
                        :region-start 4)
@@ -355,7 +363,15 @@ Examples:
 (mapcar #'event-value (query (counter (seq :a :b :c)) 0 4))
 => (0 1 2)
 (mapcar #'event-value (query (counter (seq :a :b :c) :from 10 :by 5) 0 8))
-=> (10 15 20 25 30 35)"
+=> (10 15 20 25 30 35)
+(mapcar #'event-value
+        (query (counter (seq :a :b)) 0 4
+               (make-context :pass 1 :loop '(0 . 4))))
+=> (2 3)
+(mapcar #'event-value
+        (query (counter (seq :a :b) :repeat-each-pass t) 0 4
+               (make-context :pass 1 :loop '(0 . 4))))
+=> (0 1)"
   (unless (and (numberp from) (numberp by))
     (error 'pattern-error :value (list from by)
                           :detail "counter needs numbers for :from and :by"))
