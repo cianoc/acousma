@@ -24,4 +24,7 @@
    #:make-pattern #:pattern-p #:pattern-meta #:query #:do-events
    #:to-pattern #:pure #:silence #:pmap #:pfilter #:pfilter-onsets
    #:fast #:slow #:shift #:with-cycle #:cycle-number #:pass-number
-   #:repeat-each-pass))
+   #:repeat-each-pass
+   ;; sequencing and passages
+   #:seq #:fastcat #:cat #:timecat #:stack
+   #:passage #:passage-length #:then #:par #:fit #:loop-passage))
