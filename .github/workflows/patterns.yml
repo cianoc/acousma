@@ -1,0 +1,26 @@
+name: patterns
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the pinned SBCL version
+        id: sbcl
+        run: echo "version=$(cat lisp/patterns/sbcl-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/nami-patterns-tools
+          key: nami-patterns-tools-${{ runner.os }}-${{ steps.sbcl.outputs.version }}-${{ hashFiles('lisp/patterns/ci-setup.sh') }}
+      - name: Install tools
+        run: lisp/patterns/ci-setup.sh "$HOME/nami-patterns-tools"
+      - name: Put SBCL on PATH
+        run: cat "$HOME/nami-patterns-tools/path" >> "$GITHUB_PATH"
+      - name: Tests
+        run: lisp/patterns/test.sh
+      - name: Benchmark
+        run: lisp/patterns/test.sh bench
