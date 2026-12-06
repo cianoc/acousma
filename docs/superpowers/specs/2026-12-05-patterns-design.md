@@ -251,7 +251,7 @@ Steady-state rendering of a loop must allocate little:
 - the query path avoids building intermediate lists where it can;
 - a benchmark reports bytes consed per event (`sb-ext:get-bytes-consed`) for a reference loop, and the number is tracked across plans.
 
-There is no fixed target yet; the first plan measures and proposes one.
+**Target (agreed in P1, 2026-12-06):** the reference loop in `nami-patterns/bench` (cycle 4, `do-events` over consecutive windows) conses at most 1300 bytes per event with 1/8-beat windows and 950 with 1-beat windows, on the pinned SBCL. A later plan may lower these numbers; raising them needs approval.
 
 ### Packaging
 
