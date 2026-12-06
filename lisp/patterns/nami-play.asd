@@ -21,7 +21,7 @@
 (defsystem "nami-play/tests"
   :description "Parachute tests for nami-play that need no engine."
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-play" "nami-patterns/doc-tools" "parachute")
+  :depends-on ("nami-play" "nami-play/measure" "nami-patterns/doc-tools" "parachute")
   :pathname "play/tests/"
   :serial t
   :components ((:file "package")
@@ -32,6 +32,7 @@
                (:file "players-tests")
                (:file "scheduler-tests")
                (:file "alias-tests")
+               (:file "memory-tests")
                (:file "doc-tests"))
   :perform (test-op (o c)
              (let ((report (uiop:symbol-call :parachute :test :nami-play/tests)))

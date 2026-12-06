@@ -365,7 +365,7 @@ pass's context."
       (format t "  ~10,1F ~14:D ~14:D ~12:D~%"
               (getf s :minutes) (getf s :heap) (getf s :growth) (getf s :cache)))))
 
-(defun memory-run (&key (hours 1) (bpm 120) loop)
+(defun memory-run (&key (hours 1) (bpm 120) loop quiet)
   "Renders a generator-heavy pattern (WALK, MARKOV and COUNTER stacked over 8
 parts, 64 notes a cycle) offline for HOURS of simulated time at BPM, without
 the engine: the notes go to a backend that counts and drops them. It steps
@@ -379,18 +379,18 @@ At the start and every simulated 10 minutes (and at the end) it takes a
 sample: the heap in use after a full GC, its growth since the start, and the
 generator checkpoint-cache size (the states stored, over every generator alive).
 
-Returns, and prints as a table, a plist: :HOURS, :BPM and :RUNS, a list with
-one plist per run: :LOOP, :NOTES (discarded), :PASSES (NIL when free-running),
-:ELAPSED (real seconds) and :SAMPLES, a list of plists with :MINUTES, :HEAP
-(bytes), :GROWTH and :CACHE.
+Returns, and unless QUIET prints as a table, a plist: :HOURS, :BPM and :RUNS,
+a list with one plist per run: :LOOP, :NOTES (discarded), :PASSES (NIL when
+free-running), :ELAPSED (real seconds) and :SAMPLES, a list of plists with
+:MINUTES, :HEAP (bytes), :GROWTH and :CACHE.
 
 Examples:
-  (getf (memory-run :hours 1/3600) :hours)
+  (getf (memory-run :hours 1/3600 :quiet t) :hours)
   => 1/3600
-  (length (getf (first (getf (memory-run :hours 1/3600) :runs)) :samples))
+  (length (getf (first (getf (memory-run :hours 1/3600 :quiet t) :runs)) :samples))
   => 2"
   (let ((report (list :hours hours :bpm bpm
                       :runs (mapcar (lambda (l) (one-memory-run hours bpm l))
                                     (if loop (list loop) (list nil '(0 . 16)))))))
-    (print-memory-report report)
+    (unless quiet (print-memory-report report))
     report))
