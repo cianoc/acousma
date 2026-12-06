@@ -256,14 +256,18 @@ quiet log and the default tempo."
 
 (defclass raising-backend (wall-backend)
   ((raise :initform nil :accessor raise-type)
-   (stall :initform nil :accessor stall-seconds))
+   (stall :initform nil :accessor stall-seconds)
+   (stalling :initform nil :accessor stalling-p))
   (:documentation "Once RAISE-TYPE is set, every note signals a condition of
 that type with ERROR. Once STALL-SECONDS is set, every note first sleeps
-that long."))
+that long, with STALLING-P true while it sleeps."))
 
 (defmethod backend-note ((b raising-backend) instrument args onset end)
-  (when (stall-seconds b)
-    (sleep (stall-seconds b)))
+  (let ((stall (stall-seconds b)))
+    (when stall
+      (setf (stalling-p b) t)
+      (unwind-protect (sleep stall)
+        (setf (stalling-p b) nil))))
   (when (raise-type b)
     (error (raise-type b)))
   (call-next-method))
@@ -335,7 +339,14 @@ that the thread ends by itself, cleanly. Returns the log's keys."
            (setf thread (nami-play::scheduler-thread s))
            ;; A note that takes a second: the thread cannot be joined in 1/5 s.
            (setf (stall-seconds backend) 1)
-           (sleep 1/10)
+           ;; Wait until the thread is inside a stalled note (a fixed sleep
+           ;; raced the next note), for at most 5 s.
+           (let ((give-up (+ (get-internal-real-time)
+                             (* 5 internal-time-units-per-second))))
+             (loop until (or (stalling-p backend)
+                             (> (get-internal-real-time) give-up))
+                   do (sleep 1/1000)))
+           (true (stalling-p backend))
            (let ((start (get-internal-real-time)))
              (is eq nil (shutdown-scheduler))
              (true (< (- (get-internal-real-time) start)
