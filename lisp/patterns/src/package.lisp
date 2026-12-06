@@ -27,4 +27,8 @@
    #:repeat-each-pass
    ;; sequencing and passages
    #:seq #:fastcat #:cat #:timecat #:stack
-   #:passage #:passage-length #:then #:par #:fit #:loop-passage))
+   #:passage #:passage-length #:then #:par #:fit #:loop-passage
+   ;; combining values
+   #:combine #:<> #:merge-patterns #:value-op
+   #:p+ #:p- #:p* #:p/ #:pmin #:pmax
+   #:expand-tuples #:as-field #:structure-only))
