@@ -180,7 +180,7 @@ segment's output vector and the state after it."
                (setf (svref out i) ws
                      (svref out (+ i 1)) we
                      (svref out (+ i 2)) v
-                     (svref out (+ i 3)) output
+                     (svref out (+ i 3)) (check-value output)
                      state new)))
     (values out state)))
 

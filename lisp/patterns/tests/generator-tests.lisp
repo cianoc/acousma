@@ -260,3 +260,12 @@ a function giving the number of step calls so far."
         (dolist (mid '(1 3/2 5/2))
           (true (split-consistent-p c 0 4 mid :cycle 1)))
         (true (split-consistent-p c 1 4 5/2 :cycle 1))))))
+
+(define-test unfold-rejects-function-outputs
+  :parent nami-patterns/tests
+  (fail (query (unfold (seq :x :x) 0
+                       (lambda (state value r)
+                         (declare (ignore value r))
+                         (values #'car state)))
+               0 1 (make-context :cycle 1))
+        'fields-error))

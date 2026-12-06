@@ -8,6 +8,12 @@
   (keys #() :type simple-vector :read-only t)
   (vals #() :type simple-vector :read-only t))
 
+(setf (documentation 'fields 'type)
+      "A fields map: an immutable ordered map from keyword keys to values. Make
+one with the function FIELDS."
+      (documentation 'fields-p 'function)
+      "True when the argument is a fields map.")
+
 (defmethod print-object ((f fields) stream)
   (print-unreadable-object (f stream)
     (format stream "FIELDS")
@@ -64,6 +70,12 @@
                   (:copier nil))
   (vals #() :type simple-vector :read-only t))
 
+(setf (documentation 'tuple 'type)
+      "A tuple: an immutable sequence of values, read as a chord by notation.
+Make one with the function TUPLE."
+      (documentation 'tuple-p 'function)
+      "True when the argument is a tuple.")
+
 (defmethod print-object ((tp tuple) stream)
   (print-unreadable-object (tp stream)
     (format stream "TUPLE")
@@ -74,6 +86,7 @@
   (%make-tuple (coerce values 'simple-vector)))
 
 (defun tuple-length (tuple)
+  "The number of values in TUPLE."
   (length (%tuple-vals tuple)))
 
 (defun tuple-ref (tuple i)
@@ -84,6 +97,7 @@
     (svref (%tuple-vals tuple) (mod i n))))
 
 (defun tuple-values (tuple)
+  "The values of TUPLE as a fresh list."
   (coerce (%tuple-vals tuple) 'list))
 
 (defun value= (a b)

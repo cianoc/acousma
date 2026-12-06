@@ -74,8 +74,9 @@ to the outer whole."
              (lambda (ows owe ops ope ov)
                (let* ((from (or ows ops))
                       (to (or owe ope))
-                      (len (cycle-length ctx))
-                      (base (* (cycle-of ctx from) len))
+                      (cn (cycle-of ctx from))
+                      (len (cycle-length-of ctx cn))
+                      (base (cycle-start ctx cn))
                       (scale (/ len (- to from))) ; inner beats per outer beat
                       (inner (to-pattern (funcall fn ov))))
                  (flet ((in (time) (+ base (* (- time from) scale)))

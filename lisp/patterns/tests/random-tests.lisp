@@ -167,3 +167,8 @@
       (true (split-consistent-p p 0 4 3/2 :cycle cycle))
       (true (split-consistent-p p 1 4 5/3 :cycle cycle))
       (true (split-consistent-p p 7/2 9 5 :cycle cycle)))))
+
+(define-test rand-at-checks-time
+  :parent nami-patterns/tests
+  (fail (rand-at 0 0 0.5 0) 'time-not-rational)
+  (fail (rand-at 0 0 :a 0) 'time-not-rational))

@@ -7,6 +7,20 @@
                   (:copier nil))
   whole-start whole-end part-start part-end value)
 
+(setf (documentation 'make-event 'function)
+      "Make an event from :whole-start, :whole-end, :part-start, :part-end and
+:value. The whole bounds are nil for a continuous event."
+      (documentation 'event-whole-start 'function)
+      "The start of the event's whole, or nil when it is continuous."
+      (documentation 'event-whole-end 'function)
+      "The end of the event's whole, or nil when it is continuous."
+      (documentation 'event-part-start 'function)
+      "The start of the event's part, a rational."
+      (documentation 'event-part-end 'function)
+      "The end of the event's part, a rational."
+      (documentation 'event-value 'function)
+      "The value of the event.")
+
 (defmethod print-object ((e event) stream)
   (print-unreadable-object (e stream)
     (format stream "EVENT ~S" (event-value e))

@@ -56,3 +56,10 @@
                (subtract sb-ext:double-float-positive-infinity
                          sb-ext:double-float-positive-infinity))))
     (fail (check-time nan) 'time-not-rational)))
+
+(define-test cycle-index-must-be-an-integer
+  :parent nami-patterns/tests
+  (let ((ctx (make-context :cycle 4)))
+    (fail (cycle-start ctx 1/2) 'pattern-error)
+    (fail (cycle-end ctx 0.5) 'pattern-error)
+    (fail (cycle-start ctx :a) 'pattern-error)))

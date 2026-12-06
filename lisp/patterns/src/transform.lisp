@@ -21,9 +21,6 @@ zero-width span gives one call, for the cycle containing START."
       (funcall fn (cycle-of ctx start) start end)
       (map-cycles fn ctx start end)))
 
-(defun cycle-length-of (ctx n)
-  (- (cycle-end ctx n) (cycle-start ctx n)))
-
 (defun check-count (n what)
   "N when it is a positive integer, else a pattern-error naming WHAT."
   (unless (and (integerp n) (plusp n))
@@ -117,7 +114,11 @@ n at position pos for which (PRED n pos) is true, and the other events of P."
 
 (defun iter (n p)
   "P with cycle c starting (mod c N)/N of a cycle later in the pattern. N is a
-positive integer."
+positive integer. Cycle c plays source cycle c, shifted: it shows the source
+from (mod c N)/N of a cycle into cycle c, and so on into cycle c+1. For a
+pattern that varies by cycle this differs from Tidal's slowcat-based code,
+which steps through source cycles N times more slowly; it matches Tidal's
+documentation of iter and Strudel."
   (iter-by n p 1 "iter"))
 
 (defun iter-back (n p)
@@ -150,7 +151,11 @@ integer, B an integer."
                (lambda (c) (>= (mod c a) b)))))
 
 (defun palindrome (p)
-  "P in even cycles and (rev P) in odd ones."
+  "P in even cycles and (rev P) in odd ones. Cycle c plays source cycle c, so a
+pattern that varies by cycle plays its own cycles in order. For such patterns
+this differs from Tidal's slowcat-based code, which plays source cycle (floor c
+2) in both; it matches Tidal's documentation of palindrome and Strudel's
+palindrome."
   (let ((p (to-pattern p)))
     (per-cycle p (rev p) #'oddp)))
 
@@ -170,7 +175,14 @@ of them)."
 
 (defun ply (n p)
   "Each event of P repeated N times within its whole, as N equal events. N is
-a positive integer. A continuous event is left as it is."
+a positive integer or a pattern of them, applied with an inner bind. A
+continuous event is left as it is."
+  (if (pattern-p n)
+      (let ((p (to-pattern p)))
+        (bind n (lambda (k) (ply k p)) :mode :inner))
+      (ply-by n p)))
+
+(defun ply-by (n p)
   (check-count n "ply")
   (let ((p (to-pattern p)))
     (if (= n 1)
@@ -246,11 +258,28 @@ whole start. N is a positive integer."
   "FN applied to P slowed by N, then sped up by N again."
   (fast n (to-pattern (funcall fn (slow n p)))))
 
+(defun shift-by-cycles (amount p)
+  "P moved later by AMOUNT cycles (a rational or a pattern of them), where the
+length of a cycle is read from the context at each query."
+  (let ((p (to-pattern p)))
+    (unless (pattern-p amount) (check-time amount))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (let ((len (cycle-length-of ctx (cycle-of ctx start))))
+         (%query (shift (if (pattern-p amount)
+                            (pmap (lambda (a) (* a len)) amount)
+                            (* amount len))
+                        p)
+                 start end ctx emit)))
+     nil nil)))
+
 (defun swing-by (amount n p)
   "Every second of N equal slices of the cycle moved later by AMOUNT, a
 fraction of a slice (rational or pattern): inside N (within 1/2 1 (shift
-AMOUNT))."
-  (inside n (lambda (q) (within 1/2 1 (lambda (r) (shift amount r)) q)) p))
+AMOUNT cycles)). A slice is a Nth of the context's cycle, whatever its length."
+  (inside n (lambda (q)
+              (within 1/2 1 (lambda (r) (shift-by-cycles amount r)) q))
+          p))
 
 ;;; Fields
 

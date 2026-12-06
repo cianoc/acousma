@@ -1,5 +1,5 @@
-;;;; Tests for bench/bench.lisp. There is deliberately no threshold until a
-;;;; garbage target is agreed.
+;;;; Tests for bench/bench.lisp: the benchmark runs, and its bytes per event
+;;;; stay within the agreed garbage target (design doc, "Garbage").
 
 (in-package #:nami-patterns/tests)
 

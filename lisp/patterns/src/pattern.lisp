@@ -33,6 +33,11 @@ reorder time pass nil unless they can prove the order."
   (meta nil :type list :read-only t)
   (ordered nil :read-only t))
 
+(setf (documentation 'pattern-p 'function)
+      "True when the argument is a pattern."
+      (documentation 'pattern-meta 'function)
+      "The META plist given when the pattern was made.")
+
 (defmethod print-object ((p pattern) stream)
   (print-unreadable-object (p stream :identity t)
     (format stream "PATTERN")
@@ -42,9 +47,16 @@ reorder time pass nil unless they can prove the order."
 (defun make-pattern (fn &optional meta)
   "A pattern from the query function FN, (lambda (start end ctx emit)). FN
 calls EMIT, (lambda (ws we ps pe value)), once per event, with every part
-inside [start, end). META is a plist for later use. The pattern is
-unordered, so do-events buffers and sorts its events."
-  (%make-pattern (coerce fn 'function) meta nil))
+inside [start, end). A function as a value signals fields-error. META is a
+plist for later use. The pattern is unordered, so do-events buffers and sorts
+its events."
+  (let ((fn (coerce fn 'function)))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (funcall fn start end ctx
+                (lambda (ws we ps pe v)
+                  (funcall emit ws we ps pe (check-value v)))))
+     meta nil)))
 
 (declaim (inline %query))
 (defun %query (pattern start end ctx emit)
@@ -81,6 +93,8 @@ events. Signals honour this; query and do-events still reject START >= END."
                    nil t))
 
 (define-symbol-macro silence +silence+)
+(setf (documentation 'silence 'variable)
+      "The pattern with no events.")
 
 (defun to-pattern (x)
   "X when it is a pattern, else (pure X). A function signals fields-error."

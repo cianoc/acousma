@@ -25,6 +25,15 @@
   (pass 0 :read-only t)
   (loop nil :read-only t))
 
+(setf (documentation 'context-cycle 'function)
+      "The context's cycle length in beats (a positive rational), or :free."
+      (documentation 'context-seed 'function)
+      "The context's random seed, an integer."
+      (documentation 'context-pass 'function)
+      "The context's pass number, an integer >= 0."
+      (documentation 'context-loop 'function)
+      "The context's loop region, nil or a cons (start . end) of beats.")
+
 (defun make-context (&key (cycle 4) (seed 0) (pass 0) loop)
   "A query context. CYCLE is a positive rational number of beats or :free,
 SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
@@ -65,13 +74,23 @@ SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
   "The integer index of the cycle containing TIME."
   (values (floor (check-time time) (cycle-length ctx))))
 
+(defun check-cycle-index (n)
+  (unless (integerp n)
+    (error 'pattern-error :value n
+                          :detail (format nil "a cycle index must be an integer, got ~S" n)))
+  n)
+
 (defun cycle-start (ctx n)
-  "The start, in beats, of cycle N."
-  (* n (cycle-length ctx)))
+  "The start, in beats, of cycle N, an integer."
+  (* (check-cycle-index n) (cycle-length ctx)))
 
 (defun cycle-end (ctx n)
-  "The end, in beats, of cycle N."
-  (* (1+ n) (cycle-length ctx)))
+  "The end, in beats, of cycle N, an integer."
+  (* (1+ (check-cycle-index n)) (cycle-length ctx)))
+
+(defun cycle-length-of (ctx n)
+  "The length in beats of cycle N, found through cycle-start and cycle-end."
+  (- (cycle-end ctx n) (cycle-start ctx n)))
 
 (defun map-cycles (fn ctx start end)
   "Call (FN n s e) for each cycle piece of [START, END), in order."

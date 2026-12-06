@@ -72,6 +72,19 @@
                   (funcall emit 0 1 ps pe :b)))))))
     (true (split-consistent-p p 0 1 1/2 :cycle 1))))
 
+(define-test make-pattern-rejects-function-values
+  :parent nami-patterns/tests
+  (fail (query (make-pattern (lambda (start end ctx emit)
+                               (declare (ignore ctx))
+                               (funcall emit 0 1 start end #'car)))
+               0 1)
+        'fields-error)
+  (true (evs= '((0 1 0 1 :a))
+              (evs (make-pattern (lambda (start end ctx emit)
+                                   (declare (ignore ctx))
+                                   (funcall emit 0 1 start end :a)))
+                   0 1))))
+
 (define-test user-function-errors-are-wrapped
   :parent nami-patterns/tests
   (let ((c (handler-case (query (pmap (lambda (v) (declare (ignore v)) (error "boom")) :a)

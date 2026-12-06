@@ -29,6 +29,7 @@
 (defun rand-at (seed pass time salt)
   "A double-float in [0, 1), a pure hash of the integers SEED, PASS and SALT
 and the rational TIME. A negative integer counts as its two's complement."
+  (check-time time)
   (let ((h (mix64 (logand seed +m64+))))
     (setf h (hash-step h salt))
     (setf h (hash-step h pass))
@@ -57,7 +58,7 @@ query). Emits in query order."
 (defun cycle-position (ctx time)
   "The cycle number of TIME and its exact position within the cycle, [0, 1)."
   (let ((n (cycle-of ctx time)))
-    (values n (/ (- time (cycle-start ctx n)) (cycle-length ctx)))))
+    (values n (/ (- time (cycle-start ctx n)) (cycle-length-of ctx n)))))
 
 (defun signal-pattern (fn)
   "A signal: the continuous pattern of (FN x) at the position x in the cycle."
@@ -218,3 +219,19 @@ its start is below X."
            ctx start end)))
       nil (and (pattern-ordered p) (pattern-ordered q)))
      repeat-each-pass)))
+
+(setf (documentation 'saw 'variable)
+      "A continuous pattern rising from 0 to 1 over each cycle."
+      (documentation 'isaw 'variable)
+      "A continuous pattern falling from 1 to 0 over each cycle."
+      (documentation 'sine 'variable)
+      "A continuous sine wave between 0 and 1: 0.5 at the start of the cycle,
+peaking at a quarter."
+      (documentation 'cosine 'variable)
+      "A continuous cosine wave between 0 and 1: sine delayed by a quarter
+cycle, as in Tidal."
+      (documentation 'tri 'variable)
+      "A continuous triangle wave: 0 rising to 1 at mid-cycle and back to 0."
+      (documentation 'square 'variable)
+      "A continuous square wave: 0 in the first half of each cycle, 1 in the
+second.")

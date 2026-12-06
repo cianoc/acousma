@@ -133,9 +133,38 @@
     (dolist (p (list (rev (seq :a :b :c))
                      (iter 4 (abcd))
                      (ply 3 (seq :a :b))
+                     (ply (seq 2 3) (seq :a :b))
                      (linger 1/4 (abcd))
                      (chunk 4 #'to-z (abcd))
                      (swing-by 1/3 4 (fast 8 :x))))
       (let ((a (* 2 cycle)) (b (* 3 cycle)))
         (true (split-consistent-p p a b (+ a (* 2/5 cycle)) :cycle cycle))
         (true (split-consistent-p p a b (+ a (* 1/2 cycle)) :cycle cycle))))))
+
+(define-test ply-takes-a-pattern
+  :parent nami-patterns/tests
+  ;; ply 2 in the first half of the cycle, ply 3 in the second
+  (is equal '((0 1/4 0 1/4 :a) (1/4 1/2 1/4 1/2 :a)
+              (1/2 2/3 1/2 2/3 :b) (2/3 5/6 2/3 5/6 :b) (5/6 1 5/6 1 :b)
+              (1 5/4 1 5/4 :a) (5/4 3/2 5/4 3/2 :a)
+              (3/2 5/3 3/2 5/3 :b) (5/3 11/6 5/3 11/6 :b) (11/6 2 11/6 2 :b))
+      (evs (ply (seq 2 3) (seq :a :b)) 0 2 :cycle 1))
+  (fail (query (ply (seq 2 -1) :a) 0 1 (make-context :cycle 1)) 'pattern-error))
+
+(defun swing-note-starts (cycle end)
+  "Whole starts of the events of the swung pattern over [0, END)."
+  (mapcar #'first (evs (swing-by 1/3 4 (fast 8 :x)) 0 end :cycle cycle)))
+
+(define-test swing-by-scales-with-the-cycle
+  :parent nami-patterns/tests
+  ;; cycle 4: slices are 1 beat, the swung note moves from 1/2 to 1/2 + 1/3
+  (true (member 5/6 (swing-note-starts 4 2)))
+  (true (not (member 1/2 (remove-if-not (lambda (e) (= (third e) (first e)))
+                                        (evs (swing-by 1/3 4 (fast 8 :x)) 0 2 :cycle 4)))))
+  ;; cycle 7/2: slices are 7/8 beat, notes are 7/16 apart; the swung note
+  ;; moves from 7/16 to 7/16 + 1/3 * 7/8
+  (true (member 35/48 (swing-note-starts 7/2 7/4)))
+  (true (member (+ 7/8 35/48) (swing-note-starts 7/2 7/2)))
+  ;; a later cycle gives the same offsets within it
+  (true (member (+ 4 5/6) (mapcar #'first
+                                   (evs (swing-by 1/3 4 (fast 8 :x)) 4 6 :cycle 4)))))
