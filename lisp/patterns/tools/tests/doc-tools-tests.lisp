@@ -286,3 +286,26 @@ Examples:
   (with-temp-file (path "md")
     (write-reference "nami-patterns" path)
     (false (search "sb-kernel" (octets-string (read-octets path))))))
+
+;;; Examples read through the system package's local nicknames.
+
+(defpackage #:nami-doc-tools-nick
+  (:use #:cl)
+  (:local-nicknames (#:fx #:nami-doc-tools-fixture))
+  (:export #:via-nickname))
+
+(defun nami-doc-tools-nick:via-nickname ()
+  "Calls a fixture function through the package-local nickname.
+Examples:
+(fx:twice 4)
+=> 8"
+  nil)
+
+(define-test local-nicknames-copied
+  :parent nami-patterns/doc-tests
+  (let ((user (ensure-user-package "NAMI-DOC-TOOLS-NICK")))
+    (is eq (find-package "NAMI-DOC-TOOLS-FIXTURE")
+        (cdr (assoc "FX" (sb-ext:package-local-nicknames user) :test #'string=)))
+    ;; Idempotent, also for a user package that already exists.
+    (is eq user (ensure-user-package "NAMI-DOC-TOOLS-NICK")))
+  (is equal nil (run-doc-examples "NAMI-DOC-TOOLS-NICK")))

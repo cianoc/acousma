@@ -94,3 +94,26 @@
     (is eq :cutoff (unknown-parameter-field c))
     (is eq 'sine (unknown-parameter-instrument c))
     (true (search "CUTOFF" (string-upcase (princ-to-string c))))))
+
+(defun time-field-error (&rest more)
+  (handler-case (progn (event-notes (test-event (apply #'nami-patterns:fields
+                                                       :instrument 'sine more))
+                                    (test-transport))
+                       :no-error)
+    (nami-patterns:time-not-rational () :time-not-rational)
+    (bad-event (c) (list :bad-event (bad-event-field c)))))
+
+(define-test time-field-errors
+  :parent nami-play/tests
+  (is eq :time-not-rational (time-field-error :nudge 0.5))
+  (is eq :time-not-rational (time-field-error :legato 0.5))
+  (is equal '(:bad-event :legato) (time-field-error :legato :long))
+  (is equal '(:bad-event :nudge) (time-field-error :nudge :late)))
+
+(define-test negative-nudge
+  :parent nami-play/tests
+  (let ((note (first (event-notes (test-event (nami-patterns:fields :instrument 'sine :nudge -1/4))
+                                  (test-transport)))))
+    ;; Whole [1, 3/2), nudged to beat 3/4: 10 + 3/8 s; length 1/2 beat = 1/4 s.
+    (is = 83/8 (third note))
+    (is = 85/8 (fourth note))))

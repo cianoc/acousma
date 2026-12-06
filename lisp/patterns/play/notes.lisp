@@ -74,10 +74,12 @@ Examples:
 
 (defun synthdef-param-names (instrument event)
   "The parameter names (lowercase strings) of INSTRUMENT, or a BAD-EVENT when
-it has no synthdef."
+the engine client cannot look it up (the reason carries the client's own text).
+The client signals a plain error for an undefined synthdef, so there is no
+narrower type to catch."
   (handler-case (mapcar #'first (engine:synthdef-params instrument))
-    (error ()
-      (signal-bad-event event (format nil "no synthdef named ~S is defined" instrument)
+    (error (c)
+      (signal-bad-event event (format nil "cannot find synthdef ~S: ~A" instrument c)
                         :instrument))))
 
 (defun time-field (event fields key default)

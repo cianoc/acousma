@@ -26,12 +26,22 @@
           (error "No package for system ~A." system-name))))
 
 (defun ensure-user-package (system-name)
-  "The reader package S-USER for system S, defined (using CL and S's package)
-when missing."
+  "The reader package S-USER for system S, defined when missing, using CL, S's
+package and the packages S's package uses (so an example in nami-play can say
+FIELDS). It has the same package-local nicknames as S's package, added
+also when it already exists, so examples can read through them."
   (let* ((pkg (system-package system-name))
-         (name (concatenate 'string (package-name pkg) "-USER")))
-    (or (find-package name)
-        (make-package name :use (list (find-package "COMMON-LISP") pkg)))))
+         (name (concatenate 'string (package-name pkg) "-USER"))
+         (user (or (find-package name)
+                   (make-package name :use (remove-duplicates
+                                            (list* (find-package "COMMON-LISP") pkg
+                                                   (package-use-list pkg)))))))
+    (loop for (nick . target) in (sb-ext:package-local-nicknames pkg)
+          unless (eq (cdr (assoc nick (sb-ext:package-local-nicknames user)
+                                 :test #'string=))
+                     target)
+            do (sb-ext:add-package-local-nickname nick target user))
+    user))
 
 (ensure-user-package "NAMI-PATTERNS")
 
