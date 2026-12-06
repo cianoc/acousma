@@ -145,3 +145,84 @@ a function giving the number of step calls so far."
       (true (split-consistent-p c 1 9 13/3 :cycle cycle))
       (true (split-consistent-p w 0 4 3/2 :cycle cycle))
       (true (split-consistent-p w 1 8 7/3 :cycle cycle)))))
+
+(define-test onset-less-events
+  :parent nami-patterns/tests
+  ;; The [1, 2) fragment has whole [0, 2), but cycle 0 holds the fast-2
+  ;; event [0, 1): the event has no onset fragment, so it yields nothing.
+  (flet ((mk () (counter (every-n 2 (lambda (p) (fast 2 p)) (slow 2 :x)))))
+    (is eq nil (evs (mk) 1 2))
+    (is evs= '((0 1 0 1 0)) (evs (mk) 0 2))
+    (is evs= '((0 1 0 1 0) (2 3 2 3 1)) (evs (mk) 0 4))
+    (let ((c (mk)))
+      (true (split-consistent-p c 0 4 1 :cycle 1))
+      (true (split-consistent-p c 0 4 3/2 :cycle 1))
+      (true (split-consistent-p c 1 4 5/2 :cycle 1)))))
+
+(define-test warm-slices-make-no-steps
+  :parent nami-patterns/tests
+  (multiple-value-bind (p calls) (counting-unfold (fast 16 :x))
+    (let ((whole (evs p 0 1))
+          (before (funcall calls)))
+      (is = 16 before)
+      (is evs= whole
+          (loop for i from 0 below 16
+                append (evs p (/ i 16) (/ (1+ i) 16))))
+      (is = 0 (- (funcall calls) before)))))
+
+(define-test fresh-mid-cycle-query
+  :parent nami-patterns/tests
+  (is evs= '((14/3 35/6 5 35/6 4) (35/6 7 35/6 6 5))
+      (evs (counter (seq :x :x :x)) 5 6 :cycle 7/2))
+  ;; a fresh walk queried mid-cycle first agrees with a warm one
+  (let ((fresh (walk (fast 4 :x) :max-step 2))
+        (warm (walk (fast 4 :x) :max-step 2)))
+    (evs warm 0 6 :cycle 7/2)
+    (let ((mid (evs fresh 5 6 :cycle 7/2)))
+      (is evs= (evs warm 5 6 :cycle 7/2) mid)
+      (is evs= (evs warm 0 6 :cycle 7/2) (evs fresh 0 6 :cycle 7/2)))))
+
+(define-test seed-isolation
+  :parent nami-patterns/tests
+  (let* ((mk (lambda () (walk (fast 16 :x) :max-step 3)))
+         (w (funcall mk))
+         (s0 (evs w 0 4 :seed 0))
+         (s1 (evs w 0 4 :seed 1)))
+    (false (evs= s0 s1))
+    (is evs= s0 (evs w 0 4 :seed 0))
+    (is evs= s1 (evs (funcall mk) 0 4 :seed 1))
+    (is evs= s0 (evs (funcall mk) 0 4 :seed 0))))
+
+(define-test lock-released-after-step-error
+  :parent nami-patterns/tests
+  (let* ((boom t)
+         (p (unfold (seq :x :x) 0
+                    (lambda (state value r)
+                      (declare (ignore value r))
+                      (when boom (error "boom"))
+                      (values state (1+ state))))))
+    (true (signals-pattern-error-p (lambda () (evs p 0 2))))
+    (setf boom nil)
+    (is equal '(0 1 2 3) (gen-values p 0 2))
+    (let ((thread (sb-thread:make-thread (lambda () (gen-values p 2 3)))))
+      (is equal '(4 5) (sb-thread:join-thread thread :timeout 10 :default :timeout)))))
+
+(define-test repeat-each-pass-warm
+  :parent nami-patterns/tests
+  (let ((w (walk (fast 4 :x) :max-step 2 :repeat-each-pass t)))
+    (let ((p0 (evs w 0 4 :loop '(0 . 4) :pass 0)))
+      (is evs= p0 (evs w 0 4 :loop '(0 . 4) :pass 3))
+      (is evs= p0 (evs w 0 4 :loop '(0 . 4) :pass 0)))
+    (let ((p0 (evs w 0 4 :pass 0)))
+      (is evs= p0 (evs w 0 4 :pass 3)))))
+
+(define-test generator-error-context
+  :parent nami-patterns/tests
+  (let ((c (handler-case (evs (markov (fast 8 :x) '((:a :b))) 0 1)
+             (pattern-error (c) c))))
+    (true (typep c 'pattern-error))
+    (is eql 1/8 (pattern-error-start c))
+    (true (pattern-error-context c)))
+  (let ((c (handler-case (evs (counter saw) 0 1) (pattern-error (c) c))))
+    (true (pattern-error-context c))
+    (is eql 0 (pattern-error-start c))))
