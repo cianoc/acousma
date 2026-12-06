@@ -1,0 +1,28 @@
+;;;; Nami patterns: a library of patterns, functions of time, in Common Lisp.
+;;;; It depends on nothing but SBCL; the tests add Parachute.
+
+(defsystem "nami-patterns"
+  :description "Nami patterns: TidalCycles-style functions of exact time."
+  :version "0.1.0"
+  :license "GPL-3.0-or-later"
+  :pathname "src/"
+  :serial t
+  :components ((:file "package"))
+  :in-order-to ((test-op (test-op "nami-patterns/tests"))))
+
+(defsystem "nami-patterns/tests"
+  :description "Parachute tests for nami-patterns."
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-patterns" "parachute")
+  :pathname "tests/"
+  :serial t
+  ;; tests/helpers.lisp is added by Task 3, once `query` and the event
+  ;; accessors it uses exist.
+  :components ((:file "package")
+               (:file "smoke-tests"))
+  ;; Signals an error when any test fails, so `asdf:test-system` (and
+  ;; test.sh, which exits nonzero on an error) sees the failure.
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :nami-patterns/tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "nami-patterns/tests failed")))))
