@@ -11,13 +11,14 @@
 engine's offline path (a :null engine that renders faster than real time).
 Returns PATH, or NIL if the render was aborted (see below). The file lasts
 BEATS at BPM beats a minute, plus TAIL seconds (default 1) for the notes' ends
-and any ringing. BEATS, BPM and TAIL are exact rationals (a
-float signals TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are
-positive and TAIL not negative; a missing or non-positive BEATS, a non-positive
-BPM or a negative TAIL signals PLAY-ERROR. SEED is the integer seed of the pattern's random
-choices, SAMPLE-RATE the file's rate in Hz and FORMAT the engine's sample
-format, :F32 or :F64. The duration is computed exactly, and becomes frames only
-as the engine rounds it.
+and any ringing. BEATS, BPM and TAIL are exact rationals (a float signals
+TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are positive and
+TAIL not negative. A missing or non-positive BEATS or a negative TAIL signals
+PLAY-ERROR, and a non-positive BPM signals PATTERN-ERROR (PLAY-ERROR is a kind
+of PATTERN-ERROR, so handling PLAY-ERROR does not catch it). SEED is the
+integer seed of the pattern's random choices, SAMPLE-RATE the file's rate in Hz
+and FORMAT the engine's sample format, :F32 or :F64. The duration is computed
+exactly, and becomes frames only as the engine rounds it.
 
 The pattern is played as PLAY-PATTERN plays it (see EVENT-NOTES): each event's
 value is a fields map with an :INSTRUMENT, the synthdef's symbol, which must be
@@ -30,13 +31,16 @@ Rendering needs the engine (run `make engine client`). The plain examples show
 what is checked before it starts; the engine example renders one beat.
 
 Examples (engine):
-  (let ((path (merge-pathnames (format nil \"nami-play-doc-~36R.wav\"
-                                       (random (expt 36 8) (make-random-state t)))
-                               (uiop:temporary-directory))))
-    (engine:defsynth render-doc-tone ((freq 440)) (out 0 (* 1/4 (sin-osc freq))))
+  (let ((path (merge-pathnames
+               (format nil \"nami-play-doc-~36R.wav\"
+                       (random (expt 36 8) (make-random-state t)))
+               (uiop:temporary-directory))))
+    (engine:defsynth render-doc-tone ((freq 440))
+      (out 0 (* 1/4 (sin-osc freq))))
     (unwind-protect
-         (and (equal (render-pattern (pure (fields :instrument 'render-doc-tone :freq 440))
-                                     path :beats 1)
+         (and (equal (render-pattern
+                      (pure (fields :instrument 'render-doc-tone :freq 440))
+                      path :beats 1)
                      path)
               (probe-file path)
               (plusp (with-open-file (s path :element-type '(unsigned-byte 8))

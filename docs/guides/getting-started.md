@@ -5,7 +5,7 @@ session, replace the pattern without stopping the sound, stop it, and then
 render the same pattern to a WAV file. You need to know basic Lisp and have an
 SBCL REPL; no music theory is needed.
 
-The blocks run in order in one session. Everything except the boot line is run
+The blocks run in order in one session. Everything except the load and boot blocks is run
 as part of the project's tests, on the engine's `:null` driver, which makes no
 sound. With the real driver you hear it.
 
@@ -127,9 +127,22 @@ the old version plays out its cycle and no note is played by both:
 => (LEAD)
 ```
 
-There is still one player. If the new pattern had signalled an error when
-queried, `play-pattern` would have returned `:kept`, the error and a log entry,
-and the old pattern would have gone on unchanged.
+There is still one player. If the new pattern signals an error when it is
+queried, `play-pattern` logs the error and keeps the old pattern. Its values
+are then `:kept`, `nil` and the condition. Here `as-field` is given a string
+where it needs a keyword:
+
+```lisp
+(nth-value 0 (play-pattern 'lead (as-field "freq" (seq 220 330))))
+=> :KEPT
+```
+
+```lisp
+(pattern-players)
+=> (LEAD)
+```
+
+The player named `lead` is still there, playing the pattern from before.
 
 ## Stop it
 
@@ -158,7 +171,9 @@ the notes' ends:
 
 ```lisp
 (defparameter *wav*
-  (merge-pathnames "nami-play-tutorial.wav" (uiop:temporary-directory)))
+  (merge-pathnames (format nil "nami-play-tutorial-~36R.wav"
+                           (random (expt 36 8) (make-random-state t)))
+                   (uiop:temporary-directory)))
 ```
 
 ```lisp

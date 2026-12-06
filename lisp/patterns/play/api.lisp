@@ -204,8 +204,8 @@ Examples:
   "Stops the scheduler: its thread finishes its step and is joined, the
 players are dropped, and the engine client's notification hook is restored.
 The join waits at most a set time (by default 5 seconds); a thread still busy
-after that (a note or a build that hangs) is logged with a warning and left to finish its step, and
-the scheduler is stopped all the same.
+after that (a note or a build that hangs) is logged with a warning and left to
+finish its step, and the scheduler is stopped all the same.
 Notes already sent end with their own frees. Doing it again, or with no
 scheduler, does nothing. Returns NIL.
 
