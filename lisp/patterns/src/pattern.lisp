@@ -1,0 +1,367 @@
+;;;; The pattern core: the pattern struct, the query protocol, query,
+;;;; do-events, and the first constructors and combinators.
+;;;;
+;;;; The internal protocol: a pattern holds a query function
+;;;; (lambda (start end ctx emit)). It calls EMIT once per event with
+;;;; (ws we ps pe value): the whole (nil nil for a continuous event), the part,
+;;;; which lies inside [start, end), and the value. Combinators call %query on
+;;;; their inputs and pass a wrapped EMIT through, so no lists or event structs
+;;;; are built between patterns. Only query and do-events check their
+;;;; arguments, sort and wrap errors.
+;;;;
+;;;; A pattern is ORDERED when it is known to emit in query order (part start,
+;;;; then whole start, continuous first). do-events streams an ordered
+;;;; pattern's events straight to its body; anything else is collected and
+;;;; sorted first. make-pattern makes unordered patterns, the safe default.
+
+(in-package #:nami-patterns)
+
+;;; %MAKE-PATTERN (fn meta ordered): ORDERED obligation. Pass ordered = true
+;;; only when the query function ALWAYS emits in query order (part start, then
+;;; whole start, continuous first), for every span and context. do-events
+;;; streams such a pattern without sorting, so a false claim gives wrongly
+;;; ordered events. A combinator that merges several inputs or reorders time
+;;; must pass nil unless it can prove the order.
+(defstruct (pattern (:constructor %make-pattern (fn meta ordered))
+                    (:copier nil)
+                    (:predicate pattern-p))
+  "A pattern: query function FN, META plist, ORDERED flag. Construct with
+%make-pattern (fn meta ordered): ordered must be true only if FN always emits
+in query order (part start, then whole start); combinators that merge inputs or
+reorder time pass nil unless they can prove the order."
+  (fn nil :type function :read-only t)
+  (meta nil :type list :read-only t)
+  (ordered nil :read-only t))
+
+(setf (documentation 'pattern-p 'function)
+      "True when the argument is a pattern."
+      (documentation 'pattern-meta 'function)
+      "The META plist given when the pattern was made.")
+
+(defmethod print-object ((p pattern) stream)
+  (print-unreadable-object (p stream :identity t)
+    (format stream "PATTERN")
+    (when (pattern-meta p)
+      (format stream " ~S" (pattern-meta p)))))
+
+(defun make-pattern (fn &optional meta)
+  "A pattern from the query function FN, (lambda (start end ctx emit)). FN
+calls EMIT, (lambda (ws we ps pe value)), once per event, with every part
+inside [start, end). A function as a value signals fields-error. META is a
+plist for later use. The pattern is unordered, so do-events buffers and sorts
+its events."
+  (let ((fn (coerce fn 'function)))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (funcall fn start end ctx
+                (lambda (ws we ps pe v)
+                  (funcall emit ws we ps pe (check-value v)))))
+     meta nil)))
+
+(declaim (inline %query))
+(defun %query (pattern start end ctx emit)
+  "Run PATTERN's query function over [START, END) with CTX and EMIT. No
+checks, no sorting, no error wrapping. Internal callers may pass a zero-width
+span (START = END) to sample continuous patterns: the continuous events (nil
+whole) it emits carry the value at START. A discrete pattern may emit nothing,
+or zero-width fragments, for such a span, so callers keep only the continuous
+events. Signals honour this; query and do-events still reject START >= END."
+  (funcall (pattern-fn pattern) start end ctx emit))
+
+;;; Constructors
+
+(defun check-value (value)
+  "Return VALUE, or signal fields-error when it is a function."
+  (when (functionp value)
+    (error 'fields-error :value value
+                         :detail "events never contain functions"))
+  value)
+
+(defun pure (value)
+  "One event per cycle with VALUE, whole = the cycle."
+  (check-value value)
+  (%make-pattern
+   (lambda (start end ctx emit)
+     (map-cycles (lambda (n s e)
+                   (funcall emit (cycle-start ctx n) (cycle-end ctx n) s e value))
+                 ctx start end))
+   nil t))
+
+(sb-ext:define-load-time-global +silence+
+    (%make-pattern (lambda (start end ctx emit)
+                     (declare (ignore start end ctx emit)))
+                   nil t))
+
+(define-symbol-macro silence +silence+)
+(setf (documentation 'silence 'variable)
+      "The pattern with no events.")
+
+(defun to-pattern (x)
+  "X when it is a pattern, else (pure X). A function signals fields-error."
+  (if (pattern-p x) x (pure x)))
+
+(defun cycle-number ()
+  "One event per cycle whose value is the cycle's integer number."
+  (%make-pattern
+   (lambda (start end ctx emit)
+     (map-cycles (lambda (n s e)
+                   (funcall emit (cycle-start ctx n) (cycle-end ctx n) s e n))
+                 ctx start end))
+   nil t))
+
+(defun pass-number ()
+  "One event per cycle whose value is the context's pass."
+  (%make-pattern
+   (lambda (start end ctx emit)
+     (let ((pass (context-pass ctx)))
+       (map-cycles (lambda (n s e)
+                     (funcall emit (cycle-start ctx n) (cycle-end ctx n) s e pass))
+                   ctx start end)))
+   nil t))
+
+;;; Value combinators
+
+(defun pmap (fn p)
+  "P with each value replaced by (FN value)."
+  (let ((p (to-pattern p)))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (%query p start end ctx
+               (lambda (ws we ps pe v)
+                 (funcall emit ws we ps pe (check-value (funcall fn v))))))
+     nil (pattern-ordered p))))
+
+(defun pfilter (pred p)
+  "The events of P whose value satisfies PRED."
+  (let ((p (to-pattern p)))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (%query p start end ctx
+               (lambda (ws we ps pe v)
+                 (when (funcall pred v)
+                   (funcall emit ws we ps pe v)))))
+     nil (pattern-ordered p))))
+
+(defun pfilter-onsets (p)
+  "The events of P that are onsets: they have a whole that starts where the
+part does."
+  (let ((p (to-pattern p)))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (%query p start end ctx
+               (lambda (ws we ps pe v)
+                 (when (and ws (= ws ps))
+                   (funcall emit ws we ps pe v)))))
+     nil (pattern-ordered p))))
+
+;;; Time combinators. These are the rational-only versions; join.lisp
+;;; defines the public fast, slow and shift, which also take patterns.
+
+(defun %fast (factor p)
+  "P sped up by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
+silence."
+  (check-time factor)
+  (when (minusp factor)
+    (error 'bad-span :value factor :detail "fast/slow factor must not be negative"))
+  (let ((p (to-pattern p)))
+    (cond ((zerop factor) silence)
+          ((= factor 1) p)
+          (t (%make-pattern
+              (lambda (start end ctx emit)
+                (%query p (* start factor) (* end factor) ctx
+                        (lambda (ws we ps pe v)
+                          (funcall emit
+                                   (and ws (/ ws factor)) (and we (/ we factor))
+                                   (/ ps factor) (/ pe factor) v))))
+              nil (pattern-ordered p))))))
+
+(defun %slow (factor p)
+  "P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
+silence."
+  (check-time factor)
+  (when (minusp factor)
+    (error 'bad-span :value factor :detail "fast/slow factor must not be negative"))
+  (if (zerop factor)
+      (progn (to-pattern p) silence)
+      (%fast (/ factor) p)))
+
+(defun %shift (amount p)
+  "P moved later by AMOUNT beats (earlier when AMOUNT is negative)."
+  (check-time amount)
+  (let ((p (to-pattern p)))
+    (if (zerop amount)
+        p
+        (%make-pattern
+         (lambda (start end ctx emit)
+           (%query p (- start amount) (- end amount) ctx
+                   (lambda (ws we ps pe v)
+                     (funcall emit
+                              (and ws (+ ws amount)) (and we (+ we amount))
+                              (+ ps amount) (+ pe amount) v))))
+         nil (pattern-ordered p)))))
+
+;;; Context combinators
+
+(defun with-cycle (p cycle)
+  "P queried with the context's cycle replaced by CYCLE, a positive rational
+or :free."
+  (let ((p (to-pattern p)))
+    (unless (eq cycle :free)
+      (check-time cycle)
+      (unless (plusp cycle)
+        (error 'bad-span :value cycle
+                         :detail "cycle length must be a positive rational or :free")))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (%query p start end (context-with ctx :cycle cycle) emit))
+     nil (pattern-ordered p))))
+
+(defun repeat-each-pass (p)
+  "P queried with pass 0, so every pass repeats the first."
+  (let ((p (to-pattern p)))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (%query p start end
+               (if (zerop (context-pass ctx)) ctx (context-with ctx :pass 0))
+               emit))
+     nil (pattern-ordered p))))
+
+;;; Querying
+
+(declaim (inline event-key<))
+(defun event-key< (ps-a ws-a ps-b ws-b)
+  "Query order: part start, then whole start, continuous (nil whole) first."
+  (or (< ps-a ps-b)
+      (and (= ps-a ps-b)
+           ws-b
+           (or (null ws-a) (< ws-a ws-b)))))
+
+(defun event< (a b)
+  (event-key< (event-part-start a) (event-whole-start a)
+              (event-part-start b) (event-whole-start b)))
+
+(defun check-span (start end)
+  (check-time start)
+  (check-time end)
+  (unless (< start end)
+    (error 'bad-span :start start :end end
+                     :detail "a query span needs start < end")))
+
+(defmacro with-wrapped-errors ((pattern start end ctx &optional (suspended nil))
+                               &body body)
+  "Run BODY. An error that is not a pattern-error is resignalled, while its
+stack is intact, as pattern-function-error with the pattern, span, context and
+cause. SUSPENDED names a variable that is true while the wrapping is off (a
+do-events body runs, whose errors are the caller's)."
+  `(handler-bind
+       ((error (lambda (c)
+                 (unless (or (typep c 'pattern-error)
+                             ,@(when suspended (list suspended)))
+                   (error 'pattern-function-error
+                          :pattern ,pattern :start ,start :end ,end
+                          :context ,ctx :cause c
+                          :detail (format nil "error in a pattern function: ~A" c))))))
+     ,@body))
+
+(defun query (pattern start end &optional (ctx (make-context)))
+  "The events of PATTERN over [START, END) as a list of event structs, sorted
+stably by part start, then whole start (continuous events first)."
+  (let ((pattern (to-pattern pattern)))
+    (check-span start end)
+    (let ((events '())
+          (sorted t)
+          (last-ps nil)
+          (last-ws nil))
+      (with-wrapped-errors (pattern start end ctx)
+        (%query pattern start end ctx
+                (lambda (ws we ps pe v)
+                  (when (and last-ps (event-key< ps ws last-ps last-ws))
+                    (setf sorted nil))
+                  (setf last-ps ps last-ws ws)
+                  (push (make-event :whole-start ws :whole-end we
+                                    :part-start ps :part-end pe :value v)
+                        events))))
+      (setf events (nreverse events))
+      (if sorted events (stable-sort events #'event<)))))
+
+;;; do-events
+
+;;; A free buffer of event structs for out-of-order patterns. A call takes it
+;;; (leaving nil, so a nested or concurrent call makes its own) and puts it
+;;; back when done.
+(sb-ext:define-load-time-global **event-buffer** nil)
+
+(defun take-event-buffer ()
+  (loop
+    (let ((buf **event-buffer**))
+      (when (null buf)
+        (return (make-array 16 :adjustable t :fill-pointer 0 :initial-element nil)))
+      (when (eq buf (sb-ext:compare-and-swap (symbol-value '**event-buffer**) buf nil))
+        (setf (fill-pointer buf) 0)
+        (return buf)))))
+
+;;; Buffers that grew past this many entries are dropped, not kept.
+(defconstant +max-kept-buffer+ 4096)
+
+(defun give-event-buffer (buf)
+  "Put BUF back for the next call. A buffer that grew past +max-kept-buffer+
+entries is dropped. Otherwise the values of the event structs used by this
+call are cleared so old events are not kept alive, and a write barrier makes the buffer's contents
+visible before another thread can take it (arm64 reorders stores)."
+  (when (<= (array-dimension buf 0) +max-kept-buffer+)
+    ;; Slots at or past the fill pointer were cleared by the previous give, and
+    ;; take resets the fill pointer to 0, so only this call's slots are stale.
+    (dotimes (i (fill-pointer buf))
+      (setf (event-value (aref buf i)) nil))
+    (sb-thread:barrier (:write))
+    (setf **event-buffer** buf)))
+
+(defun set-event (ev ws we ps pe v)
+  (setf (event-whole-start ev) ws (event-whole-end ev) we
+        (event-part-start ev) ps (event-part-end ev) pe
+        (event-value ev) v)
+  ev)
+
+(defun call-with-events (fn pattern start end ctx)
+  "Call FN on each event of PATTERN over [START, END), in query order. The
+event struct passed to FN is reused."
+  (let ((pattern (to-pattern pattern))
+        (ctx (or ctx (make-context)))
+        (in-body nil))
+    (check-span start end)
+    (if (pattern-ordered pattern)
+        (let ((ev (make-event)))
+          (with-wrapped-errors (pattern start end ctx in-body)
+            (%query pattern start end ctx
+                    (lambda (ws we ps pe v)
+                      (set-event ev ws we ps pe v)
+                      (setf in-body t)
+                      (funcall fn ev)
+                      (setf in-body nil)))))
+        (let ((buf (take-event-buffer))
+              (sorted t)
+              (last-ps nil)
+              (last-ws nil))
+          (with-wrapped-errors (pattern start end ctx)
+            (%query pattern start end ctx
+                    (lambda (ws we ps pe v)
+                      (when (and last-ps (event-key< ps ws last-ps last-ws))
+                        (setf sorted nil))
+                      (setf last-ps ps last-ws ws)
+                      (let ((i (fill-pointer buf)))
+                        (if (< i (array-dimension buf 0))
+                            (progn (incf (fill-pointer buf))
+                                   (unless (typep (aref buf i) 'event)
+                                     (setf (aref buf i) (make-event))))
+                            (vector-push-extend (make-event) buf))
+                        (set-event (aref buf i) ws we ps pe v)))))
+          (unless sorted
+            (setf buf (stable-sort buf #'event<)))
+          (loop for ev across buf do (funcall fn ev))
+          (give-event-buffer buf)))
+    nil))
+
+(defmacro do-events (((var) pattern start end &optional ctx) &body body)
+  "Run BODY with VAR bound to each event of PATTERN over [START, END), in
+query order. The event struct is reused: it is valid only during BODY."
+  `(call-with-events (lambda (,var) ,@body) ,pattern ,start ,end ,ctx))

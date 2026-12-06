@@ -1,0 +1,46 @@
+(defpackage #:nami-patterns
+  (:use #:cl)
+  (:export
+   ;; conditions
+   #:pattern-error #:pattern-error-pattern #:pattern-error-start
+   #:pattern-error-end #:pattern-error-context
+   #:time-not-rational #:offending-value
+   #:bad-span #:no-cycle #:fields-error
+   #:pattern-function-error #:pattern-error-cause
+   #:step-string-error #:rhythm-tree-error #:error-position
+   ;; time and context
+   #:check-time
+   #:make-context #:context-cycle #:context-seed #:context-pass #:context-loop
+   #:context-with
+   #:cycle-of #:cycle-start #:cycle-end #:map-cycles
+   ;; values
+   #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
+   #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values
+   #:value=
+   ;; events
+   #:make-event #:event-whole-start #:event-whole-end
+   #:event-part-start #:event-part-end #:event-value #:event-onset-p
+   ;; patterns
+   #:make-pattern #:pattern-p #:pattern-meta #:query #:do-events
+   #:to-pattern #:pure #:silence #:pmap #:pfilter #:pfilter-onsets
+   #:bind #:join #:fast #:slow #:shift #:with-cycle #:cycle-number #:pass-number
+   #:repeat-each-pass
+   ;; sequencing and passages
+   #:seq #:fastcat #:cat #:timecat #:stack
+   #:passage #:passage-length #:then #:par #:fit #:loop-passage
+   ;; combining values
+   #:combine #:<> #:merge-patterns #:value-op
+   #:p+ #:p- #:p* #:p/ #:pmin #:pmax
+   #:expand-tuples #:as-field #:structure-only
+   ;; signals and randomness
+   #:saw #:isaw #:sine #:cosine #:tri #:square
+   #:rand-at #:rand #:irand #:choose #:perlin #:segment #:range
+   #:degrade-by #:undegrade-by #:sometimes-by #:sometimes #:often #:rarely
+   #:almost-never #:almost-always #:some-cycles-by
+   ;; transformations
+   #:rev #:every-n #:when-cycle #:whenmod #:iter #:iter-back #:palindrome
+   #:superimpose #:off #:ply #:linger #:chunk #:within #:swing-by #:nudge
+   ;; rhythm inputs
+   #:steps #:rhythm-tree #:rhythm-tree-of #:euclid
+   ;; stateful generators
+   #:unfold #:counter #:walk #:markov))

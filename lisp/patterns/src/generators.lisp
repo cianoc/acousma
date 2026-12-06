@@ -1,0 +1,369 @@
+;;;; Stateful generators: patterns whose next value depends on the last.
+;;;;
+;;;; An unfold steps a state through the onsets of a structure pattern, in
+;;;; onset order, from the start of its region (region-start, or the loop
+;;;; start under a loop). Each event's output is computed at its onset; every
+;;;; fragment of the event carries it. An event with no onset in the region
+;;;; (it starts before the region, or the structure never gives its onset
+;;;; fragment) has no output and yields nothing.
+;;;;
+;;;; The grid: the region start, then each cycle start after it (with a :free
+;;;; cycle, each multiple of 16 beats after it). Segment K runs from grid
+;;;; point K to grid point K + 1, cut at the loop end under a loop. When a
+;;;; segment is stepped through, its outputs (a vector of onsets and outputs)
+;;;; and the state after it (the next checkpoint) are cached together, keyed
+;;;; by (pass, K). Completed segments of a pass always form a prefix of its
+;;;; grid, so they live in vectors. A query fills any missing segments forward
+;;;; from the last completed one, then queries the structure for its span and
+;;;; looks each fragment's output up in its segment's vector: a warm query
+;;;; makes no step calls. The cache never changes a result: it holds only
+;;;; what the replay would compute.
+;;;;
+;;;; Under a loop (ls . le) (spec note 7) the region is [ls, le), every
+;;;; queried position must lie inside it, and passes run in order: pass p
+;;;; starts from the state at the end of pass p - 1, and replays with pass p's
+;;;; context. With repeat-each-pass every pass is pass 0, starting from init.
+
+(in-package #:nami-patterns)
+
+;;; Checkpoint spacing, in beats, for a :free cycle.
+(defconstant +free-grid-beats+ 16)
+
+;;; Entries per onset in a segment's output vector: ws, we, value, output.
+(defconstant +entry-size+ 4)
+
+(defstruct (unfold-pass (:constructor make-unfold-pass (ctx)))
+  "The cache of one pass. STATES holds the state at each grid point, from
+index 0 (the region start); OUTPUTS holds each completed segment's output
+vector. END is the state at the loop end, once known. CTX is the pass's
+context."
+  (states (make-array 8 :adjustable t :fill-pointer 0) :read-only t)
+  (outputs (make-array 8 :adjustable t :fill-pointer 0) :read-only t)
+  (end nil)
+  (end-p nil)
+  (ctx nil :read-only t))
+
+(defstruct (unfold-run (:constructor make-unfold-run (ctx r le last)))
+  "Everything cached for one (seed, cycle, loop): CTX, a context with those
+slots; the region start R; the loop end LE (or nil); LAST, the index of the
+final segment under a loop; PASSES, a table from pass to unfold-pass; DONE,
+the highest pass whose end state is known (-1 for none). Passes complete
+only in order, so every pass up to DONE is complete."
+  (ctx nil :read-only t)
+  (r 0 :read-only t)
+  (le nil :read-only t)
+  (last nil :read-only t)
+  (passes (make-hash-table) :read-only t)
+  (done -1))
+
+(defstruct (unfolding (:constructor make-unfolding
+                          (structure init step salt region-start repeat)))
+  "What an unfold pattern closes over: its arguments, its cache and the mutex
+guarding the cache. RUNS maps (seed cycle loop) to an unfold-run; LAST-RUN
+is the run used most recently, checked first."
+  (structure nil :read-only t)
+  (init nil :read-only t)
+  (step nil :read-only t)
+  (salt 0 :read-only t)
+  (region-start 0 :read-only t)
+  (repeat nil :read-only t)
+  (lock (sb-thread:make-mutex :name "unfold checkpoints") :read-only t)
+  (runs (make-hash-table :test 'equal) :read-only t)
+  (last-run nil))
+
+;;; The grid
+
+(defun grid-index (ctx r time)
+  "The index of the grid segment containing TIME (>= R)."
+  (if (eq (context-cycle ctx) :free)
+      (- (floor time +free-grid-beats+) (floor r +free-grid-beats+))
+      (- (cycle-of ctx time) (cycle-of ctx r))))
+
+(defun grid-point (ctx r k)
+  "The start of grid segment K: R for 0, else the start of the Kth cycle (or
+16-beat block) after R's."
+  (cond ((zerop k) r)
+        ((eq (context-cycle ctx) :free)
+         (* +free-grid-beats+ (+ (floor r +free-grid-beats+) k)))
+        (t (cycle-start ctx (+ (cycle-of ctx r) k)))))
+
+;;; Runs and passes
+
+(defun same-run-p (run ctx)
+  (let ((rc (unfold-run-ctx run))
+        (loop (context-loop ctx)))
+    (and (eql (context-seed rc) (context-seed ctx))
+         (eql (context-cycle rc) (context-cycle ctx))
+         (let ((rl (context-loop rc)))
+           (if rl
+               (and loop (eql (car rl) (car loop)) (eql (cdr rl) (cdr loop)))
+               (null loop))))))
+
+(defun find-run (u ctx)
+  "The run for CTX's seed, cycle and loop. The last run is checked slot by
+slot first, so a warm query conses no key."
+  (let ((last (unfolding-last-run u)))
+    (if (and last (same-run-p last ctx))
+        last
+        (let* ((key (list (context-seed ctx) (context-cycle ctx) (context-loop ctx)))
+               (run (or (gethash key (unfolding-runs u))
+                        (setf (gethash key (unfolding-runs u)) (new-run u ctx)))))
+          (setf (unfolding-last-run u) run)))))
+
+(defun new-run (u ctx)
+  (let* ((loop (context-loop ctx))
+         (r (if loop (car loop) (unfolding-region-start u)))
+         (le (cdr loop)))
+    (make-unfold-run ctx r le
+                     (when le
+                       ;; the largest K whose grid point is < LE
+                       (loop for k from 0
+                             while (< (grid-point ctx r (1+ k)) le)
+                             finally (return k))))))
+
+(defun run-pass (run pass)
+  "The unfold-pass of PASS in RUN, made with its context on first use."
+  (let ((passes (unfold-run-passes run)))
+    (or (gethash pass passes)
+        (setf (gethash pass passes)
+              (make-unfold-pass
+               (let ((ctx (unfold-run-ctx run)))
+                 (if (= pass (context-pass ctx)) ctx (context-with ctx :pass pass))))))))
+
+;;; Stepping
+
+(defvar *step-context* nil
+  "The context of the segment being stepped, for errors raised by a step.")
+(defvar *step-onset* nil
+  "The onset of the event being stepped, for errors raised by a step.")
+
+(defun continuous-structure-error (u start end ctx)
+  (error 'pattern-error
+         :pattern (unfolding-structure u) :start start :end end :context ctx
+         :detail "a generator's structure must be discrete: a continuous event has no onset"))
+
+(defun segment-onsets (u a b ctx)
+  "The onsets of the structure in [A, B), as (ws we value) lists, sorted
+stably by whole start. Only an event's onset fragment (part start = whole
+start) counts, so an event split across segments is taken once."
+  (let ((onsets '()))
+    (%query (unfolding-structure u) a b ctx
+            (lambda (ws we ps pe v)
+              (declare (ignore pe))
+              (unless ws (continuous-structure-error u a b ctx))
+              (when (and (= ps ws) (<= a ws) (< ws b))
+                (push (list ws we v) onsets))))
+    (stable-sort (nreverse onsets) #'< :key #'first)))
+
+(defun step-segment (u run pd k state)
+  "Step STATE through the onsets of segment K with PD's context. Return the
+segment's output vector and the state after it."
+  (let* ((ctx (unfold-pass-ctx pd))
+         (r (unfold-run-r run))
+         (le (unfold-run-le run))
+         (a (grid-point ctx r k))
+         (b (grid-point ctx r (1+ k)))
+         (b (if (and le (> b le)) le b))
+         (onsets (segment-onsets u a b ctx))
+         (out (make-array (* +entry-size+ (length onsets))))
+         (step (unfolding-step u))
+         (seed (context-seed ctx))
+         (pass (context-pass ctx))
+         (salt (unfolding-salt u))
+         (*step-context* ctx)
+         (*step-onset* nil))
+    (loop for (ws we v) in onsets
+          for i from 0 by +entry-size+
+          do (setf *step-onset* ws)
+             (multiple-value-bind (output new)
+                 (funcall step state v (rand-at seed pass ws salt))
+               (setf (svref out i) ws
+                     (svref out (+ i 1)) we
+                     (svref out (+ i 2)) v
+                     (svref out (+ i 3)) (check-value output)
+                     state new)))
+    (values out state)))
+
+(defun fill-segments (u run pass k)
+  "Complete the segments of PASS up to K, from the last completed one. A
+segment's outputs and the checkpoint after it are stored only once the whole
+segment has been stepped."
+  (let* ((pd (run-pass run pass))
+         (states (unfold-pass-states pd))
+         (outputs (unfold-pass-outputs pd))
+         (last (unfold-run-last run)))
+    (when (zerop (fill-pointer states))
+      (vector-push-extend (pass-start-state u run pass) states))
+    (loop for i = (fill-pointer outputs)
+          while (<= i k)
+          do (multiple-value-bind (out state)
+                 (step-segment u run pd i (aref states i))
+               (if (and last (= i last))
+                   (setf (unfold-pass-end pd) state
+                         (unfold-pass-end-p pd) t
+                         (unfold-run-done run) (max pass (unfold-run-done run)))
+                   (vector-push-extend state states))
+               (vector-push-extend out outputs)))
+    pd))
+
+(defun pass-end-state (u run pass)
+  "The state of PASS at the loop end."
+  (unfold-pass-end (fill-segments u run pass (unfold-run-last run))))
+
+(defun pass-start-state (u run pass)
+  "The state at the start of PASS: init, or under a loop the end state of
+the pass before. Missing passes are completed in order from the highest
+complete one, each finding its predecessor's end cached, so the stack depth
+does not grow with PASS."
+  (if (or (null (unfold-run-le run)) (zerop pass))
+      (unfolding-init u)
+      (loop for q from (1+ (unfold-run-done run)) below (1- pass)
+            do (pass-end-state u run q)
+            finally (return (pass-end-state u run (1- pass))))))
+
+;;; Querying
+
+(defun segment-entry (out ws we v nth)
+  "The index in the output vector OUT of the NTH (from 0) entry with whole
+WS..WE and value V, or nil."
+  (loop for i from 0 below (length out) by +entry-size+
+        for ews = (svref out i)
+        until (> ews ws)
+        when (and (eql ews ws) (eql (svref out (+ i 1)) we)
+                  (value= (svref out (+ i 2)) v))
+          do (if (zerop nth) (return i) (decf nth))))
+
+(defun unfold-query (u start end ctx emit)
+  (let ((loop (context-loop ctx)))
+    (when (and loop (or (< start (car loop)) (> end (cdr loop))))
+      (error 'pattern-error
+             :pattern (unfolding-structure u) :start start :end end :context ctx
+             :value loop
+             :detail "a generator under a loop needs every queried position inside the loop"))
+    (let* ((run (find-run u ctx))
+           (r (unfold-run-r run))
+           (le (unfold-run-le run))
+           (pass (if (unfolding-repeat u) 0 (context-pass ctx)))
+           (pd (run-pass run pass))
+           (qctx (if (= pass (context-pass ctx)) ctx (unfold-pass-ctx pd)))
+           (outputs (unfold-pass-outputs pd))
+           (dups '()))
+      ;; Complete every segment an emitted event can start in: up to the one
+      ;; holding the last instant before END.
+      (when (> end r)
+        (fill-segments u run pass
+                       (let ((k (grid-index qctx r end)))
+                         (cond ((and le (>= end le)) (unfold-run-last run))
+                               ((= (grid-point qctx r k) end) (1- k))
+                               (t k)))))
+      (%query (unfolding-structure u) start end qctx
+              (lambda (ws we ps pe v)
+                (unless ws (continuous-structure-error u start end qctx))
+                (when (>= ws r)
+                  (let* ((out (aref outputs (grid-index qctx r ws)))
+                         (i (segment-entry out ws we v 0)))
+                    (when i
+                      ;; Identical events (same whole and value) take their
+                      ;; outputs in emission order: the Nth fragment at a
+                      ;; part start gets the Nth entry. This bookkeeping runs
+                      ;; only when the segment holds two or more such entries.
+                      (when (segment-entry out ws we v 1)
+                        (let ((seen (find-if (lambda (d)
+                                               (and (eql (first d) ws) (eql (second d) we)
+                                                    (eql (third d) ps)
+                                                    (value= (fourth d) v)))
+                                             dups)))
+                          (if seen
+                              (setf i (segment-entry out ws we v (incf (fifth seen))))
+                              (push (list ws we ps v 0) dups))))
+                      (when i
+                        (funcall emit ws we ps pe (svref out (+ i 3))))))))))))
+
+(defun unfold (structure init step &key (region-start 0) (salt 0) repeat-each-pass)
+  "A pattern that steps a state through the onsets of STRUCTURE, in onset
+order from REGION-START (the loop start under a loop). STEP is (lambda
+(state value r)) returning (values output new-state): VALUE is the structure
+event's value and R is (rand-at seed pass onset SALT). STEP must not mutate
+STATE: cached checkpoints share it. Each event's value is the output at its
+onset; simultaneous events are stepped in the structure's emission order,
+and identical simultaneous events (same whole and value) are matched to
+their outputs in that order. An event with no onset in the region (it
+starts before it, or the structure never gives its onset fragment) yields
+nothing, except that an onset-less fragment identical in whole and value to
+a real event carries that event's output: the two can't be told apart.
+Renderers trigger only on onsets, so this changes no sound.
+Under a loop pass p continues from the end of pass p - 1; with
+REPEAT-EACH-PASS every pass starts from INIT as pass 0. Continuous structure,
+and under a loop a position outside it, signal pattern-error."
+  (let ((structure (to-pattern structure)))
+    (check-time region-start)
+    (unless (integerp salt)
+      (error 'pattern-error :value salt :detail "salt must be an integer"))
+    (let ((u (make-unfolding structure init (coerce step 'function) salt
+                             region-start repeat-each-pass)))
+      (%make-pattern
+       (lambda (start end ctx emit)
+         (unless (= start end)
+           (sb-thread:with-recursive-lock ((unfolding-lock u))
+             (unfold-query u start end ctx emit))))
+       nil nil))))
+
+(defun counter (structure &key (from 0) (by 1) (region-start 0) (salt 0)
+                            repeat-each-pass)
+  "Counts the onsets of STRUCTURE: FROM, FROM + BY, ..."
+  (unless (and (numberp from) (numberp by))
+    (error 'pattern-error :value (list from by)
+                          :detail "counter needs numbers for :from and :by"))
+  (unfold structure from
+          (lambda (state value r)
+            (declare (ignore value r))
+            (values state (+ state by)))
+          :region-start region-start :salt salt
+          :repeat-each-pass repeat-each-pass))
+
+(defun walk (structure &key (start 0) (max-step 1) low high (region-start 0)
+                         (salt 0) repeat-each-pass)
+  "A random walk over the onsets of STRUCTURE, from START. Each step moves by
+a random integer in [-MAX-STEP, MAX-STEP], then clamps to [LOW, HIGH] where
+given."
+  (unless (numberp start)
+    (error 'pattern-error :value start :detail "walk needs a number for :start"))
+  (unless (and (integerp max-step) (>= max-step 0))
+    (error 'pattern-error :value max-step
+                          :detail "walk needs an integer :max-step >= 0"))
+  (unless (and (or (null low) (realp low)) (or (null high) (realp high)))
+    (error 'pattern-error :value (list low high)
+                          :detail "walk needs real numbers or nil for :low and :high"))
+  (unfold structure start
+          (lambda (state value r)
+            (declare (ignore value))
+            (let ((next (+ state (- (floor (* r (1+ (* 2 max-step)))) max-step))))
+              (when low (setf next (max low next)))
+              (when high (setf next (min high next)))
+              (values state next)))
+          :region-start region-start :salt salt
+          :repeat-each-pass repeat-each-pass))
+
+(defun markov (structure table &key start (region-start 0) (salt 0)
+                                 repeat-each-pass)
+  "A Markov chain over the onsets of STRUCTURE. TABLE is an alist (state .
+choices); the next state is chosen at random from the current state's
+choices. START defaults to the first key. A state missing from TABLE
+signals pattern-error."
+  (unless (and table (listp table)
+               (every (lambda (e) (and (consp e) (consp (cdr e)))) table))
+    (error 'pattern-error :value table
+                          :detail "markov needs an alist of (state . non-empty choices)"))
+  (unfold structure (if (null start) (car (first table)) start)
+          (lambda (state value r)
+            (declare (ignore value))
+            (let ((choices (cdr (assoc state table :test #'value=))))
+              (unless choices
+                (error 'pattern-error
+                       :value state :context *step-context*
+                       :start *step-onset* :end *step-onset*
+                       :detail (format nil "markov: state ~S at onset ~A is missing from the table"
+                                       state *step-onset*)))
+              (values state (nth (floor (* r (length choices))) choices))))
+          :region-start region-start :salt salt
+          :repeat-each-pass repeat-each-pass))

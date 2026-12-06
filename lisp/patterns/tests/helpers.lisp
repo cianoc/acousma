@@ -1,0 +1,76 @@
+;;;; Test helpers, shared by every test file.
+
+(in-package #:nami-patterns/tests)
+
+(defun evs (pattern start end &key (cycle 1) (seed 0) (pass 0) loop)
+  "The events of PATTERN over [START, END) as lists (ws we ps pe value), in
+query order. WS and WE are nil for a continuous event."
+  (mapcar (lambda (e)
+            (list (event-whole-start e) (event-whole-end e)
+                  (event-part-start e) (event-part-end e)
+                  (event-value e)))
+          (query pattern start end
+                 (make-context :cycle cycle :seed seed :pass pass :loop loop))))
+
+(defun evs= (a b)
+  "True when the event lists A and B have the same length and each pair is
+equal: times by eql, values by value=."
+  (and (= (length a) (length b))
+       (every (lambda (x y)
+                (and (eql (first x) (first y))
+                     (eql (second x) (second y))
+                     (eql (third x) (third y))
+                     (eql (fourth x) (fourth y))
+                     (value= (fifth x) (fifth y))))
+              a b)))
+
+;;; Fragments of one event need not be adjacent in query order: with
+;;; simultaneous events a split query gives e1-part1, e2-part1, e1-part2,
+;;; e2-part2. So fragments are joined by lookup, not by adjacency.
+(defun defragment (events)
+  "Join the fragments of each event: a fragment joins an earlier entry with
+the same whole, a value= value and a part end equal to the fragment's part
+start. EVENTS are (ws we ps pe value) lists. Continuous events (nil whole)
+are never joined. Returns fresh lists, in order of each event's first
+fragment."
+  (let ((out '()))
+    (dolist (e events (nreverse out))
+      (let ((prev (and (first e)
+                       (find-if (lambda (o)
+                                  (and (eql (first o) (first e))
+                                       (eql (second o) (second e))
+                                       (eql (fourth o) (third e))
+                                       (value= (fifth o) (fifth e))))
+                                out))))
+        (if prev
+            (setf (fourth prev) (fourth e))
+            (push (copy-list e) out))))))
+
+(defun evs-same-set-p (a b)
+  "True when the event lists A and B hold the same events, in any order:
+each event of A matches a distinct event of B, times by eql, values by
+value=."
+  (and (= (length a) (length b))
+       (let ((remaining (copy-list b)))
+         (every (lambda (x)
+                  (let ((y (find-if (lambda (y) (evs= (list x) (list y)))
+                                    remaining)))
+                    (when y
+                      (setf remaining (delete y remaining :test #'eq :count 1))
+                      t)))
+                a))))
+
+(defun split-consistent-p (pattern start end mid &rest ctx-args)
+  "True when querying [START, END) gives the same events as querying
+[START, MID) and [MID, END) and defragmenting the two results together.
+The comparison is exact but ignores order. CTX-ARGS are keyword arguments
+for make-context."
+  (let ((ctx (apply #'make-context ctx-args)))
+    (flet ((q (s e)
+             (mapcar (lambda (ev)
+                       (list (event-whole-start ev) (event-whole-end ev)
+                             (event-part-start ev) (event-part-end ev)
+                             (event-value ev)))
+                     (query pattern s e ctx))))
+      (evs-same-set-p (defragment (q start end))
+                      (defragment (append (q start mid) (q mid end)))))))
