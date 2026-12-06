@@ -107,14 +107,18 @@
 
 (define-test seq-cat-do-events-match-query
   :parent nami-patterns/tests
-  (dolist (p (list (seq :a (seq :b :c) (stack :d :e)) (cat :a (seq :b :c) :d)
-                   (stack (seq :a :b) (cat :c :d))))
-    (let ((via-do '()))
-      (do-events ((e) p 0 5 (make-context :cycle 1))
-        (push (list (event-whole-start e) (event-whole-end e)
-                    (event-part-start e) (event-part-end e) (event-value e))
-              via-do))
-      (is evs= (evs p 0 5) (nreverse via-do)))))
+  (dolist (cycle '(1 7/2))
+    (dolist (p (list (seq :a (seq :b :c) (stack :d :e)) (cat :a (seq :b :c) :d)
+                     (stack (seq :a :b) (cat :c :d))
+                     (seq (slow 2 :a) :b)
+                     (seq (shift 1/3 :a) :b)
+                     (timecat 1 (shift 1/7 :a) 2 :b)))
+      (let ((via-do '()))
+        (do-events ((e) p 0 5 (make-context :cycle cycle))
+          (push (list (event-whole-start e) (event-whole-end e)
+                      (event-part-start e) (event-part-end e) (event-value e))
+                via-do))
+        (is evs= (evs p 0 5 :cycle cycle) (nreverse via-do))))))
 
 (define-test split-consistency
   :parent nami-patterns/tests

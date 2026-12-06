@@ -286,14 +286,14 @@ stably by part start, then whole start (continuous events first)."
 
 (defun give-event-buffer (buf)
   "Put BUF back for the next call. A buffer that grew past +max-kept-buffer+
-entries is dropped. Otherwise the values of its event structs are cleared so
-old events are not kept alive, and a write barrier makes the buffer's contents
+entries is dropped. Otherwise the values of the event structs used by this
+call are cleared so old events are not kept alive, and a write barrier makes the buffer's contents
 visible before another thread can take it (arm64 reorders stores)."
   (when (<= (array-dimension buf 0) +max-kept-buffer+)
-    (dotimes (i (array-dimension buf 0))
-      (let ((ev (aref buf i)))
-        ;; slots added by vector-push-extend hold 0, not nil, until used
-        (when (typep ev 'event) (setf (event-value ev) nil))))
+    ;; Slots at or past the fill pointer were cleared by the previous give, and
+    ;; take resets the fill pointer to 0, so only this call's slots are stale.
+    (dotimes (i (fill-pointer buf))
+      (setf (event-value (aref buf i)) nil))
     (sb-thread:barrier (:write))
     (setf **event-buffer** buf)))
 
