@@ -1,2 +1,22 @@
 (defpackage #:nami-patterns
-  (:use #:cl))
+  (:use #:cl)
+  (:export
+   ;; conditions
+   #:pattern-error #:pattern-error-pattern #:pattern-error-start
+   #:pattern-error-end #:pattern-error-context
+   #:time-not-rational #:offending-value
+   #:bad-span #:no-cycle #:fields-error
+   #:pattern-function-error #:pattern-error-cause
+   #:step-string-error #:rhythm-tree-error #:error-position
+   ;; time and context
+   #:check-time
+   #:make-context #:context-cycle #:context-seed #:context-pass #:context-loop
+   #:context-with
+   #:cycle-of #:cycle-start #:cycle-end #:map-cycles
+   ;; values
+   #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
+   #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values
+   #:value=
+   ;; events
+   #:make-event #:event-whole-start #:event-whole-end
+   #:event-part-start #:event-part-end #:event-value #:event-onset-p))

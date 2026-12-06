@@ -7,7 +7,11 @@
   :license "GPL-3.0-or-later"
   :pathname "src/"
   :serial t
-  :components ((:file "package"))
+  :components ((:file "package")
+               (:file "conditions")
+               (:file "time")
+               (:file "values")
+               (:file "event"))
   :in-order-to ((test-op (test-op "nami-patterns/tests"))))
 
 (defsystem "nami-patterns/tests"
@@ -19,7 +23,9 @@
   ;; tests/helpers.lisp is added by Task 3, once `query` and the event
   ;; accessors it uses exist.
   :components ((:file "package")
-               (:file "smoke-tests"))
+               (:file "smoke-tests")
+               (:file "time-tests")
+               (:file "values-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
   ;; test.sh, which exits nonzero on an error) sees the failure.
   :perform (test-op (o c)
