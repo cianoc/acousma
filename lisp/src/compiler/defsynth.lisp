@@ -35,7 +35,13 @@ list giving consecutive channels. Signals are numbers, parameter names,
 ugen calls such as (SAW freq), (SIN-OSC freq), (PULSE freq width), (LPF in
 freq q), (HPF in freq q), (BPF in freq q) and (ONEPOLE in freq) (see
 ugen-library.lisp), (+ a b ...), (- a b ...), (- a) (a sign flip), (* a b ...), (/ a b) and (/ a)
-(the reciprocal).
+(the reciprocal); (min a b), (max a b), (abs x), (floor x), (sqrt x), (sin x), (cos x),
+(tan x), (exp x), (log x); the comparisons (< a b), (<= a b), (> a b), (>= a b), (= a b)
+and (/= a b), giving 1 or 0; (if c a b), a where c is not 0 (NaN included) and b
+otherwise, chosen per sample with both branches evaluated every sample (as in
+SuperCollider, so stateful ugens in either branch keep advancing); pi and
+(sample-rate); and (let ((name value) ...) body ...) and let*, which name
+signals (no nodes are created for the names; a name shadows a parameter).
 
 The definition is compiled to the graph IR when the DEFSYNTH form is
 evaluated (anything else in the body is a SYNTH-COMPILE-ERROR then);

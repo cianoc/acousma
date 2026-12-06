@@ -601,3 +601,80 @@ string) of UGEN's metadata."
     (let ((dead (ac::%make-server :profile :live :profile-overrides '(:compile-jobs 5))))
       (setf (ac::server-alive dead) nil)
       (is eq :auto (ac:profile-setting :compile-jobs dead)))))
+
+;;; The expression language: let, comparisons, if, min/max and libm functions
+;;; (the bit-exact checks through the harness are in measure-tests.lisp).
+
+(define-test let-makes-no-nodes
+  (ac:defsynth let-ir ((x 2))
+    (out 0 (let ((a (* x 3)) (b 5)) (+ a b))))
+  (ac:defsynth let-ir-plain ((x 2))
+    (out 0 (+ (* x 3) 5)))
+  ;; Same nodes as the expression with the bindings substituted.
+  (is equal (ac:synthdef-ir 'let-ir-plain) (ac:synthdef-ir 'let-ir)))
+
+(define-test let-scoping
+  ;; A let variable shadows a parameter, in its body only.
+  (ac:defsynth shadow ((x 2))
+    (out 0 (list (let ((x 5)) x) x)))
+  (let ((ir (ac:synthdef-ir 'shadow)))
+    (is equal '(:const 5d0) (rest (nth (fourth (first (ir-ops ir :out))) ir)))
+    (is = 0 (fifth (first (ir-ops ir :out)))))
+  ;; let: the values see the outer names; let*: each binding sees the earlier ones.
+  (ac:defsynth let-parallel ((a 2)) (out 0 (let ((a 1) (b a)) b)))
+  (ac:defsynth let-sequential ((a 2)) (out 0 (let* ((a 1) (b a)) b)))
+  (let ((p (ac:synthdef-ir 'let-parallel)) (s (ac:synthdef-ir 'let-sequential)))
+    (is eq :param (second (nth (fourth (first (ir-ops p :out))) p)))
+    (is equal '(:const 1d0) (rest (nth (fourth (first (ir-ops s :out))) s))))
+  ;; Several body forms: the value of the last.
+  (ac:defsynth let-body ((a 2)) (out 0 (let ((b 3)) a b)))
+  (let ((ir (ac:synthdef-ir 'let-body)))
+    (is equal '(:const 3d0) (rest (nth (fourth (first (ir-ops ir :out))) ir))))
+  ;; Unbound names name themselves; a binding's scope ends with its let.
+  (let ((c (handler-case (progn (ac:defsynth unbound () (out 0 (let ((a 1)) (+ a zzz)))) nil)
+             (ac:synth-compile-error (e) e))))
+    (true c)
+    (true (search "ZZZ" (string-upcase (ac:synth-compile-error-message c)))))
+  (fail (ac:defsynth leaked () (out 0 (list (let ((a 1)) a) a))) 'ac:synth-compile-error)
+  (fail (ac:defsynth let-parallel-bad () (out 0 (let ((a 1) (b a)) b))) 'ac:synth-compile-error)
+  ;; Malformed lets.
+  (fail (ac:defsynth bad-let () (out 0 (let ((a 1))))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-let () (out 0 (let (a) 1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-let () (out 0 (let ((a 1 2)) a))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-let () (out 0 (let ((:k 1)) 1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-let () (out 0 (let a 1))) 'ac:synth-compile-error))
+
+(define-test expression-operators-ir
+  (ac:defsynth ops ((x 0.5d0) (y 2d0))
+    (out 0 (list (min x y) (max x y) (abs x) (floor x) (sqrt x) (sin x) (cos x) (tan x)
+                 (exp x) (log x) (< x y) (<= x y) (> x y) (>= x y) (= x y) (/= x y)
+                 (if x y 1d0) pi (sample-rate))))
+  (let ((ir (ac:synthdef-ir 'ops)))
+    (dolist (op '(:min :max :abs :floor :sqrt :sin :cos :tan :exp :log :< :<= :> :>= := :/= :if
+                  :sample-rate))
+      (is = 1 (length (ir-ops ir op)) "~S" op))
+    (is equal '(0 1) (cddr (first (ir-ops ir :min))))
+    (is equal '(0) (cddr (first (ir-ops ir :floor))))
+    (is equal '(0 1) (subseq (cddr (first (ir-ops ir :if))) 0 2))
+    (is equal '(:const 1d0) (rest (nth (fifth (first (ir-ops ir :if))) ir)))
+    (true (find (list :const pi) ir :key #'rest :test #'equal))
+    ;; Nothing is folded: constants stay operands.
+    (ac:defsynth ops-consts () (out 0 (list (sin 1d0) (min 1d0 2d0) (< 1d0 2d0) (if 1d0 2d0 3d0))))
+    (let ((ir (ac:synthdef-ir 'ops-consts)))
+      (is = 1 (length (ir-ops ir :sin)))
+      (is = 1 (length (ir-ops ir :min)))
+      (is = 1 (length (ir-ops ir :<)))
+      (is = 1 (length (ir-ops ir :if)))))
+  ;; Argument counts.
+  (fail (ac:defsynth bad () (out 0 (min 1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad () (out 0 (max 1 2 3))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad () (out 0 (sin))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad () (out 0 (floor 1 2))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad () (out 0 (< 1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad () (out 0 (if 1 2))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad () (out 0 (sample-rate 1))) 'ac:synth-compile-error)
+  ;; The new operators are reserved names.
+  (dolist (name '(let let* min max abs floor sqrt sin cos tan exp log < <= > >= = /= if pi
+                  sample-rate))
+    (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))
+        'error)))

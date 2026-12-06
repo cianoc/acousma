@@ -604,6 +604,8 @@ A ugen's external contract is its domain signature; inside, it may use any domai
 
 **Arithmetic broadcasts** across scalar, block, stream and multichannel values: `+` just works. Multichannel expansion follows SuperCollider's rules for every operation, arithmetic included: a list argument expands the call into one per element, lists of different lengths wrap the shorter ones, and nested lists expand recursively. (mix ...) and (splay ...) collapse channels. A ugen can mark an argument as an array input that does not expand (like Klank's specs) with :expand nil. There are no control-rate ugens; rate inference (constant, init, block, sample) is the compiler's job.
 
+**`if`** is a function, as in SuperCollider: `(if c a b)` evaluates both branches on every sample and selects between them per sample (a where c is not 0, NaN included, otherwise b). Stateful ugens in either branch keep advancing whether or not their branch is selected, and `if` vectorises like any other operator.
+
 **Feedback**
 
 | Form | Delay | Compiles to | Depends on block size |

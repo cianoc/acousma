@@ -12,7 +12,7 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.6.0"
+(defparameter *compiler-version* "0.7.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 ;;; Odin text helpers
@@ -45,6 +45,24 @@ digits becomes _, and a leading digit gets a s_ prefix."
         (concatenate 'string "s_" id)
         id)))
 
+
+;;; The operators of the expression language: (symbol-name arity IR-op). Each
+;;; becomes one node (id op . operand-ids), emitted by EXPRESSION-CODE
+;;; (emit.lisp). IF takes both branches as ordinary operands, so both are
+;;; evaluated on every sample (SuperCollider's semantics).
+
+(defparameter *expression-operators*
+  '(("MIN" 2 :min) ("MAX" 2 :max) ("ABS" 1 :abs)
+    ("FLOOR" 1 :floor) ("SQRT" 1 :sqrt) ("SIN" 1 :sin) ("COS" 1 :cos)
+    ("TAN" 1 :tan) ("EXP" 1 :exp) ("LOG" 1 :log)
+    ("<" 2 :<) ("<=" 2 :<=) (">" 2 :>) (">=" 2 :>=) ("=" 2 :=) ("/=" 2 :/=)
+    ("IF" 3 :if)
+    ("SAMPLE-RATE" 0 :sample-rate)))
+
+(defparameter *reserved-operator-names*
+  (append '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT" "LET" "LET*" "PI")
+          (mapcar #'first *expression-operators*))
+  "Names a ugen cannot take (see REGISTER-UGEN).")
 
 ;;; The registry
 
@@ -113,8 +131,7 @@ they work from any package.")
                                        description (version 1) libm)
   "Checks and registers ugen NAME; the function behind DEFINE-UGEN. Returns NAME."
   (check-type name (and symbol (not null) (not keyword)))
-  (when (member (symbol-name name) '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT")
-                :test #'string=)
+  (when (member (symbol-name name) *reserved-operator-names* :test #'string=)
     (error "define-ugen: ~S names a built-in operator or IR op." name))
   (let ((inputs (mapcar (lambda (spec) (normalize-ugen-input name spec)) inputs)))
     (let ((names (mapcar (lambda (i) (symbol-name (input-name i))) inputs)))
@@ -271,6 +288,9 @@ version, state, libm functions and code for placeholder operands."
 
 (defun libm-functions-used (ir)
   "The names of the libm functions the nodes of IR use, sorted."
-  (sort (remove-duplicates (loop for u in (ugens-used ir) append (copy-list (ugen-libm u)))
+  (sort (remove-duplicates (append (loop for u in (ugens-used ir) append (copy-list (ugen-libm u)))
+                                   (loop for node in ir
+                                         for f = (libm-function-of-op (second node))
+                                         when f collect (string-downcase (symbol-name f))))
                            :test #'string=)
         #'string<))

@@ -1037,11 +1037,11 @@ LIB holds no descriptor HASH."
 
 ;;; Unary minus and reciprocal: sign flip and 1 / x, bit for bit.
 
-(defun run-unary-synthdef (name params body &key inputs args (frames 64))
+(defun run-unary-synthdef (name params body &key inputs args events (frames 64))
   "Defines the internal synthdef NAME, builds it and runs it in the harness."
   (ac::define-synthdef name params body :internal t)
   (let ((lib (am:open-synthdef-library (ac:build-synthdef name :block-size 64) :block-size 64)))
-    (unwind-protect (am:run-synthdef lib :frames frames :inputs inputs :args args)
+    (unwind-protect (am:run-synthdef lib :frames frames :inputs inputs :args args :events events)
       (am:close-synthdef-library lib))))
 
 (define-test unary-minus-and-reciprocal
@@ -1093,3 +1093,178 @@ LIB holds no descriptor HASH."
                                       '((out 0 (/ 1d0 (- (%input 0)))))
                                       :inputs (list zeros))))
         (is = ninf (ac::double-bits (aref (first outs) 0)))))))
+
+;;; The expression language through the harness: every operator's Odin is
+;;; bit-equal to the same expression evaluated in Lisp (SBCL's FFLOOR, SIN,
+;;; ... on doubles call the libm the emitted code links).
+
+(defun sweep-signal (frames)
+  "A sine sweep through -3 to 3 (amplitude 3), about 50 Hz rising to 1 kHz."
+  (let ((x (make-array frames :element-type 'double-float)))
+    (dotimes (i frames x)
+      (let ((time (/ i 48000d0)))
+        (setf (aref x i) (* 3d0 (sin (* 2 pi (+ (* 50d0 time) (* 0.5d0 (/ 950d0 0.085d0) time time))))))))))
+
+(defun ramp-signal (frames)
+  "From 0 to 10 in FRAMES samples, starting at exactly 0."
+  (let ((x (make-array frames :element-type 'double-float)))
+    (dotimes (i frames x)
+      (setf (aref x i) (/ (* 10d0 i) (1- frames))))))
+
+(defun bool-double (x) (if x 1d0 0d0))
+
+(defparameter *expression-operators*
+  ;; (name arity lisp-function signals), signals :sweep or :ramp
+  `((min 2 ,(lambda (a b) (min a b)))
+    (max 2 ,(lambda (a b) (max a b)))
+    (abs 1 ,#'abs)
+    (floor 1 ,#'ffloor)
+    (sqrt 1 ,#'sqrt :ramp)
+    (sin 1 ,#'sin)
+    (cos 1 ,#'cos)
+    (tan 1 ,#'tan)
+    (exp 1 ,#'exp)
+    (log 1 ,(lambda (x) (sb-int:with-float-traps-masked (:divide-by-zero :invalid) (log x))) :ramp)
+    (< 2 ,(lambda (a b) (bool-double (< a b))))
+    (<= 2 ,(lambda (a b) (bool-double (<= a b))))
+    (> 2 ,(lambda (a b) (bool-double (> a b))))
+    (>= 2 ,(lambda (a b) (bool-double (>= a b))))
+    (= 2 ,(lambda (a b) (bool-double (= a b))))
+    (/= 2 ,(lambda (a b) (bool-double (/= a b))))))
+
+(defun check-expression-operator (name arity fn signals)
+  (let* ((frames 4096)
+         (sweep (sweep-signal frames))
+         (noise (coerce (am:white-noise frames :seed 11) '(simple-array double-float (*))))
+         (inputs (cond ((eq signals :ramp) (list (ramp-signal frames)))
+                       ((= arity 1) (list sweep))
+                       (t (list sweep noise))))
+         (body `((out 0 (,name ,@(loop for i below arity collect `(%input ,i))))))
+         (synth (intern (format nil "EXPR-~A" name) :acousma/tests))
+         (outs (run-unary-synthdef synth '() body :inputs inputs :frames frames))
+         (mismatches '()))
+    (dotimes (i frames)
+      (let ((want (+ 0d0 (sb-int:with-float-traps-masked (:divide-by-zero :invalid :overflow :inexact)
+                           (apply fn (mapcar (lambda (x) (aref x i)) inputs)))))
+            (got (aref (first outs) i)))
+        (unless (= (ac::double-bits want) (ac::double-bits got))
+          (push (list i want got) mismatches))))
+    (true (null mismatches) "~A: ~D samples differ, first ~S" name (length mismatches)
+          (car (last mismatches)))
+    ;; Binary operators also on a signal against itself (equal operands).
+    (when (and (= arity 2) (not (eq signals :ramp)))
+      (let* ((outs (run-unary-synthdef synth '() `((out 0 (,name (%input 0) (%input 1))))
+                                       :inputs (list sweep sweep) :frames frames)))
+        (dotimes (i frames)
+          (is = (ac::double-bits (+ 0d0 (funcall fn (aref sweep i) (aref sweep i))))
+              (ac::double-bits (aref (first outs) i))
+              "~A of equal operands differs at sample ~D" name i))))))
+
+(define-test expression-operators-match-lisp
+  (at::with-scratch-synthdef-cache (cache)
+    (loop for (name arity fn signals) in *expression-operators*
+          do (check-expression-operator name arity fn signals))))
+
+(define-test expression-operators-on-control-and-const
+  ;; The same operators on a parameter (computed once per segment) and on
+  ;; constants (computed by the emitted code, not folded in Lisp).
+  (at::with-scratch-synthdef-cache (cache)
+    (let ((outs (run-unary-synthdef 'expr-control '((a 0.3d0) (b -1.25d0))
+                                    '((out 0 (list (sin a) (min a b) (< b a) (floor b)
+                                                   (log a) (if (> a b) a b) (sample-rate))))
+                                    :args '(:a 0.3d0 :b -1.25d0))))
+      (flet ((is-bits (want out)
+               (is = (ac::double-bits want) (ac::double-bits (aref out 10)))))
+        (is-bits (sin 0.3d0) (first outs))
+        (is-bits (min 0.3d0 -1.25d0) (second outs))
+        (is-bits 1d0 (third outs))
+        (is-bits -2d0 (fourth outs))
+        (is-bits (log 0.3d0) (fifth outs))
+        (is-bits 0.3d0 (sixth outs))
+        (is-bits 48000d0 (seventh outs))))
+    (let ((outs (run-unary-synthdef 'expr-consts '()
+                                    '((out 0 (list (exp 1d0) (sqrt 2d0) (max -1d0 pi) (>= 2d0 2d0)
+                                                   (if 0d0 1d0 7d0) (if -0d0 1d0 7d0)
+                                                   (+ pi 1d0)))))))
+      (flet ((is-bits (want out)
+               (is = (ac::double-bits want) (ac::double-bits (aref out 3)))))
+        (is-bits (exp 1d0) (first outs))
+        (is-bits (sqrt 2d0) (second outs))
+        (is-bits pi (third outs))
+        (is-bits 1d0 (fourth outs))
+        (is-bits 7d0 (fifth outs))
+        (is-bits 7d0 (sixth outs))
+        (is-bits (+ pi 1d0) (seventh outs))))))
+
+(define-test let-through-the-harness
+  (at::with-scratch-synthdef-cache (cache)
+    ;; A let variable shadows the parameter x; let* sees earlier bindings; let
+    ;; does not (it sees the parameter).
+    (let ((outs (run-unary-synthdef 'let-shadow '((x 2d0))
+                                    '((out 0 (list (let ((x 5d0)) (* x 3d0))
+                                                   (* x 3d0)
+                                                   (let* ((x 5d0) (y (+ x 1d0))) y)
+                                                   (let ((x 5d0) (y (+ x 1d0))) y))))
+                                    :args '(:x 2d0))))
+      (is = 15d0 (aref (first outs) 0))
+      (is = 6d0 (aref (second outs) 0))
+      (is = 6d0 (aref (third outs) 0))
+      (is = 3d0 (aref (fourth outs) 0)))))
+
+(define-test if-selects-per-sample
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((nan (sb-kernel:make-double-float -524288 0))
+           (cond-in (make-array 64 :element-type 'double-float :initial-element 0d0))
+           (a (make-array 64 :element-type 'double-float :initial-element 1d0))
+           (b (make-array 64 :element-type 'double-float :initial-element 2d0)))
+      (setf (aref cond-in 1) 1d0 (aref cond-in 2) -3d0 (aref cond-in 3) nan
+            (aref cond-in 4) -0d0)
+      (let ((out (first (run-unary-synthdef 'if-per-sample '()
+                                            '((out 0 (if (%input 0) (%input 1) (%input 2))))
+                                            :inputs (list cond-in a b)))))
+        ;; 0 -> b; 1, -3 -> a; NaN != 0 -> a; -0 -> b.
+        (is = 2d0 (aref out 0))
+        (is = 1d0 (aref out 1))
+        (is = 1d0 (aref out 2))
+        (is = 1d0 (aref out 3))
+        (is = 2d0 (aref out 4))))
+    ;; Ordered comparisons on NaN are false; /= is true.
+    (let* ((nan (sb-kernel:make-double-float -524288 0))
+           (n (make-array 64 :element-type 'double-float :initial-element nan))
+           (one (make-array 64 :element-type 'double-float :initial-element 1d0))
+           (outs (run-unary-synthdef 'nan-compare '()
+                                     '((out 0 (list (< (%input 0) (%input 1)) (<= (%input 0) (%input 1))
+                                                    (> (%input 0) (%input 1)) (>= (%input 0) (%input 1))
+                                                    (= (%input 0) (%input 1)) (/= (%input 0) (%input 1)))))
+                                     :inputs (list n one))))
+      (is equal '(0d0 0d0 0d0 0d0 0d0 1d0) (mapcar (lambda (o) (aref o 0)) outs)))))
+
+(defun check-untaken-branch (name gate-at)
+  "Renders (if gate (saw 100) 0) with gate 0 until sample GATE-AT, then 1.
+Checks it against a saw run from sample 0 and returns the output."
+  (let* ((frames 9600)
+         (out (first (run-unary-synthdef name '((gate 0d0))
+                                         '((out 0 (if gate (saw 100d0) 0d0)))
+                                         :frames frames
+                                         :events (list (list gate-at :gate 1d0)))))
+         (ref (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
+         (mismatches '()))
+    (dotimes (i frames)
+      (let* ((saw (funcall ref (list 100d0)))
+             (want (if (< i gate-at) 0d0 saw)))
+        (unless (= (ac::double-bits want) (ac::double-bits (aref out i)))
+          (push i mismatches))))
+    (true (null mismatches) "~D samples differ, first ~D" (length mismatches)
+          (car (last mismatches)))
+    out))
+
+(define-test if-untaken-branch-advances
+  ;; Both branches run every sample (SuperCollider semantics): with the gate
+  ;; at 0 the saw's phase still advances, so from the gate sample on the
+  ;; output is a saw that has run since sample 0, not one starting at phase 0.
+  (at::with-scratch-synthdef-cache (cache)
+    (check-untaken-branch 'if-saw-4800 4800)
+    ;; At sample 4850 the saw has run 4850 * 100 / 48000 periods: its phase is
+    ;; about 0.104, so its output is about -0.79, not the -1 of a fresh saw.
+    (let ((out (check-untaken-branch 'if-saw-4850 4850)))
+      (true (> (aref out 4850) -0.9d0) "the saw restarted at phase 0: ~S" (aref out 4850)))))

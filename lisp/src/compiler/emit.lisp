@@ -25,7 +25,10 @@
                 (:const :const)
                 (:param :control)
                 (:input :audio)
-                ((:+ :- :* :/ :neg) (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
+                (:sample-rate :control)
+                ((:+ :- :* :/ :neg :min :max :abs :floor :sqrt :sin :cos :tan :exp :log
+                  :< :<= :> :>= := :/= :if)
+                 (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
                                  (cond ((member :audio rs) :audio)
                                        ((member :control rs) :control)
                                        (t :const))))
@@ -46,6 +49,28 @@
                 (t (reduce #'union (mapcar (lambda (i) (aref deps i)) operands)
                            :initial-value '()))))))))
 
+;;; The expression-language operators (graph.lisp), as Odin expressions of
+;;; their operand expressions. Parenthesised, so they nest anywhere.
+
+(defun libm-function-of-op (op)
+  "The libm function name an expression IR op calls, or NIL."
+  (find op '(:floor :sqrt :sin :cos :tan :exp :log) :test #'eq))
+
+(defun expression-code (op args)
+  "The Odin expression of the expression-language IR op OP over the operand
+expressions ARGS. (The libm functions are declared by EMIT-HEADER as m_<name>.)"
+  (flet ((compare (odin-op)
+           (format nil "(f64(1) if ~A ~A ~A else f64(0))" (first args) odin-op (second args))))
+    (ecase op
+      (:sample-rate "sr")
+      ((:min :max) (format nil "~(~A~)(~A, ~A)" op (first args) (second args)))
+      (:abs (format nil "abs(~A)" (first args)))
+      ((:floor :sqrt :sin :cos :tan :exp :log) (format nil "m_~(~A~)(~A)" op (first args)))
+      (:< (compare "<")) (:<= (compare "<=")) (:> (compare ">")) (:>= (compare ">="))
+      (:= (compare "==")) (:/= (compare "!="))
+      ;; Where c is not 0 (NaN is not 0); both a and b are already computed.
+      (:if (format nil "(~A if ~A != 0 else ~A)" (second args) (first args) (third args))))))
+
 (defun control-expression (ir id &optional (prefix ""))
   "An Odin expression for the :const or :control node ID in terms of s.p
 and the constants (package-level, named with PREFIX), nested in IR order (one
@@ -58,7 +83,9 @@ operation per node)."
       ((:+ :- :* :/) (format nil "(~A ~A ~A)"
                              (control-expression ir (first operands) prefix)
                              (symbol-name op)
-                             (control-expression ir (second operands) prefix))))))
+                             (control-expression ir (second operands) prefix)))
+      ((:min :max :abs :floor :sqrt :sin :cos :tan :exp :log :< :<= :> :>= := :/= :if :sample-rate)
+       (expression-code op (mapcar (lambda (i) (control-expression ir i prefix)) operands))))))
 
 (defun node-ugen-code (node ref &optional (coef-ref ref))
   "For the ugen NODE (id op . operands): (values coefficient-lines
@@ -289,6 +316,8 @@ EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
              (case op
                (:input (list (format nil "n~D := i~D[i]" id (first operands))))
                (:neg (list (format nil "n~D := -~A" id (funcall ref (first operands)))))
+               ((:min :max :abs :floor :sqrt :sin :cos :tan :exp :log :< :<= :> :>= := :/= :if)
+                (list (format nil "n~D := ~A" id (expression-code op (mapcar ref operands)))))
                ((:+ :- :* :/) (list (format nil "n~D := ~A ~A ~A" id (funcall ref (first operands))
                                             (symbol-name op) (funcall ref (second operands)))))
                (t (multiple-value-bind (coefficient-lines sample-lines) (node-ugen-code node ref)

@@ -14,7 +14,18 @@
 ;;;;   (id :neg a)                      unary -, a sign flip (not 0 - a: (- 0d0) is -0d0)
 ;;;;   (id :/ a b)                      binary /; a divisor that is the constant 0 is an error
 ;;;;   (id :/ c a)                      unary / is the reciprocal: c is the constant 1d0
+;;;;   (id :min a b)  (id :max a b)     binary min and max
+;;;;   (id :abs a)                      absolute value
+;;;;   (id :floor a)  (id :sqrt a) ...  libm functions of one operand: :floor :sqrt :sin :cos
+;;;;                                    :tan :exp :log (emitted as calls of m_floor, ...)
+;;;;   (id :< a b) ...                  comparisons :< :<= :> :>= := :/=, giving 1d0 or 0d0
+;;;;   (id :if c a b)                   a where c /= 0 (NaN included) else b, per sample; both
+;;;;                                    branches are evaluated (see *EXPRESSION-OPERATORS*)
+;;;;   (id :sample-rate)                the sample rate
 ;;;;   (id :out bus channel ...)        BUS is a literal integer; channels are node ids
+;;;;
+;;;; let and let* create no nodes: a variable is another name for the node of
+;;;; its value (and pi is the constant pi, like any literal).
 ;;;;
 ;;;; Identical subexpressions are shared: every node but :out is interned on
 ;;;; (op . operands). Operand order is kept as written (no reassociation), so
@@ -103,9 +114,10 @@ exists (when INTERN)."
      (add-node graph :const (list (literal-double form form))))
     ((and (symbolp form) form (not (eq form t)) (not (keywordp form)))
      (let ((p (assoc form (graph-params graph))))
-       (unless p
-         (compile-error form "~S is not a parameter of this synthdef." form))
-       (cdr p)))
+       (cond (p (cdr p))
+             ((string= (symbol-name form) "PI") (add-node graph :const (list pi)))
+             (t (compile-error form "~S is not bound: it is neither a parameter nor a let variable."
+                               form)))))
     ((not (consp form))
      (compile-error form "~S is not a valid synth expression." form))
     ((not (proper-list-p form))
@@ -141,6 +153,14 @@ exists (when INTERN)."
               (when (and (eq (second divisor) :const) (zerop (third divisor)))
                 (compile-error form "Division by zero in ~S." form)))
             (add-node graph :/ ids)))
+         ((or (string= name "LET") (string= name "LET*"))
+          (compile-let graph form (string= name "LET*")))
+         ((find name *expression-operators* :key #'first :test #'string=)
+          (destructuring-bind (op-name arity kop)
+              (find name *expression-operators* :key #'first :test #'string=)
+            (unless (= (length args) arity)
+              (compile-error form "~A takes ~D argument~:P, got ~D." op-name arity (length args)))
+            (add-node graph kop (mapcar (lambda (a) (compile-expression graph a)) args))))
          ((find-ugen op)
           (let* ((ugen (find-ugen op))
                  (arity (length (ugen-inputs ugen))))
@@ -158,6 +178,38 @@ exists (when INTERN)."
           (compile-error form "OUT is only valid as a top-level form of the body."))
          (t
           (compile-error form "Unknown operator ~S." op)))))))
+
+(defun compile-let (graph form sequential)
+  "Compiles (let ((name value) ...) body...), or let* when SEQUENTIAL; returns
+the id of the last body form. A variable names the node of its value, so
+no node is created for the binding itself. let values see the names bound
+outside; let* values see the earlier bindings too."
+  (let ((operator (symbol-name (car form))))
+    (unless (and (cdr form) (proper-list-p (second form)))
+      (compile-error form "~A needs a list of (name value) bindings." operator))
+    (unless (cddr form)
+      (compile-error form "~A needs at least one body form." operator))
+    (let ((outer (graph-params graph))
+          (bound '()))
+      (dolist (binding (second form))
+        (unless (and (consp binding) (proper-list-p binding) (= (length binding) 2)
+                     (symbolp (first binding)) (first binding)
+                     (not (eq (first binding) t)) (not (keywordp (first binding))))
+          (compile-error form "A ~A binding must be (name value), not ~S." operator binding))
+        (when (and (not sequential) (member (first binding) bound))
+          (compile-error form "~S is bound twice in one ~A." (first binding) operator)))
+      (let ((new '()))
+        (dolist (binding (second form))
+          (let ((id (compile-expression graph (second binding))))
+            (push (first binding) bound)
+            (if sequential
+                (push (cons (first binding) id) (graph-params graph))
+                (push (cons (first binding) id) new))))
+        (dolist (b (reverse new)) (push b (graph-params graph))))
+      (let ((last nil))
+        (dolist (f (cddr form)) (setf last (compile-expression graph f)))
+        (setf (graph-params graph) outer)
+        last))))
 
 (defun compile-out (graph form)
   "Adds the top-level FORM, which must be (out bus signal-or-list); returns
