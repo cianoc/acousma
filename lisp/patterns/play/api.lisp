@@ -22,10 +22,12 @@ Signals PLAY-ERROR when no engine is running."
               (pushnew i out))))))))
 
 (defun build-instruments (scheduler instruments)
-  "Builds each of INSTRUMENTS not yet built, in the caller's thread. A failed
-build is logged: its notes will be logged as they fail."
+  "Builds each of INSTRUMENTS not yet built, in the caller's thread, and builds
+again each one whose build failed before (a success clears the failure). A
+failed build is logged, and the scheduler does not try it again: its notes are
+logged and not sent until a later PLAY-PATTERN builds it."
   (dolist (i instruments)
-    (handler-case (ensure-built scheduler i)
+    (handler-case (ensure-built scheduler i :retry-failed t)
       (contained-error (c)
         (log-error (scheduler-log scheduler)
                    (list nil (type-of c) (princ-to-string c)) c)))))
@@ -75,7 +77,10 @@ sent past it meanwhile. A new name starts at the swap beat; a replaced
 player plays the old pattern up to it. The trial runs outside the scheduler's
 lock, so a pattern function may call this API. A failed trial does not start
 the scheduler. An instrument whose build fails is only logged: the status is
-still :SCHEDULED, and the notes that use it are logged as they fail.
+still :SCHEDULED, and the notes that use it are not sent but logged, without
+the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
+the instrument builds it again, so after fixing a synthdef, play the pattern
+again.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and

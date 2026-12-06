@@ -561,3 +561,68 @@ does; returns the note's id."
         ;; reports it after the reset.
         (call-hook s id)
         (is equal '(1 0 1 nil) (multiple-value-list (late-count)))))))
+
+;;; A failed build is not retried by the scheduler.
+
+(defclass failing-build-backend (recording-backend)
+  ((failing :initarg :failing :accessor failing-instruments)
+   (builds :initform '() :accessor build-attempts)
+   (notes :initform '() :accessor note-instruments))
+  (:documentation "A recording backend whose build signals for the instruments
+in FAILING. It records every build attempt and the instrument of every note
+that reaches it."))
+
+(defmethod backend-build ((b failing-build-backend) instrument)
+  (push instrument (build-attempts b))
+  (when (member instrument (failing-instruments b))
+    (error "cannot build ~S" instrument))
+  nil)
+
+(defmethod backend-note ((b failing-build-backend) instrument args onset end)
+  (push instrument (note-instruments b))
+  (call-next-method))
+
+(nami-play::define-test-synth inst-a (freq))
+(nami-play::define-test-synth inst-b (freq))
+
+(defun dense-on (instrument)
+  "Four onsets a beat of INSTRUMENT."
+  (nami-patterns:fast 16 (nami-patterns:fields :instrument instrument :freq 1)))
+
+(define-test failed-build-not-retried
+  :parent nami-play/tests
+  (let ((backend (make-instance 'failing-build-backend :failing '(inst-a))))
+    (with-scheduler (s backend :lookahead 1/5)
+      ;; Installed directly, so each instrument is first built in the step.
+      (install (nami-play::scheduler-players s) 'a (dense-on 'inst-a))
+      (install (nami-play::scheduler-players s) 'b (dense-on 'inst-b))
+      ;; Steps a tenth of a second apart, so no note of B is late.
+      (loop for now from 0 to 1 by 1/10 do (step-at s backend now))
+      ;; A's build was tried once; none of A's notes reached the backend,
+      ;; while B's did.
+      (is = 1 (count 'inst-a (build-attempts backend)))
+      (is = 0 (count 'inst-a (note-instruments backend)))
+      (true (plusp (count 'inst-b (note-instruments backend))))
+      (is eq :failed (gethash 'inst-a (nami-play::scheduler-built s)))
+      ;; The log has the build's error and the notes refused after it; nothing
+      ;; was counted late or dropped.
+      (let ((keys (mapcar #'car (log-counts (nami-play::scheduler-log s)))))
+        (true (find-if (lambda (k) (and (eq 'a (first k)) (search "cannot build" (third k))))
+                       keys))
+        (true (find-if (lambda (k) (and (eq 'a (first k)) (eq 'play-error (second k))
+                                        (search "INST-A" (third k))))
+                       keys)))
+      (is equal '(0 0 0) (subseq (multiple-value-list (late-count)) 0 3))
+      ;; A second step does not try the build again.
+      (loop for now from 11/10 to 2 by 1/10 do (step-at s backend now))
+      (is = 1 (count 'inst-a (build-attempts backend)))
+      (is = 0 (count 'inst-a (note-instruments backend)))
+      ;; Once the build works, PLAY-PATTERN builds it again, in the caller's
+      ;; thread, and A's notes arrive.
+      (setf (failing-instruments backend) '())
+      (is eq :scheduled (play-pattern 'a (dense-on 'inst-a)))
+      (is = 2 (count 'inst-a (build-attempts backend)))
+      (is eq t (gethash 'inst-a (nami-play::scheduler-built s)))
+      (loop for now from 21/10 to 5 by 1/10 do (step-at s backend now))
+      (true (plusp (count 'inst-a (note-instruments backend))))
+      (is = 2 (count 'inst-a (build-attempts backend))))))

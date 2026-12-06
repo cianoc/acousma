@@ -71,7 +71,7 @@ so beat times never hold a float or an enormous denominator."
   backend transport lookahead tick log
   (horizon 0)
   (players (make-player-table))
-  (built (make-hash-table :test 'eq))    ; instrument -> t, once built (or tried)
+  (built (make-hash-table :test 'eq))    ; instrument -> t, or :failed if its build failed
   (late 0) (dropped 0)
   (engine-late 0 :type sb-ext:word)      ; incremented atomically by the hook
   (min-margin nil)                       ; smallest send margin since the reset
@@ -113,17 +113,35 @@ the thread is alive; else NIL."
   (handler-case (log-error log key condition :player player)
     (error () nil)))
 
-(defun ensure-built (scheduler instrument)
-  "Builds INSTRUMENT on the scheduler's backend unless it was built (or tried)
-before. A build that fails is not retried: its error goes to the caller."
-  (unless (with-scheduler-lock (scheduler)
-            (gethash instrument (scheduler-built scheduler)))
-    (unwind-protect (backend-build (scheduler-backend scheduler) instrument)
-      (with-scheduler-lock (scheduler)
-        (setf (gethash instrument (scheduler-built scheduler)) t)))))
+(defun ensure-built (scheduler instrument &key retry-failed)
+  "Builds INSTRUMENT on the scheduler's backend unless it was built before,
+and records the outcome in the scheduler's built set: T, or :FAILED when the
+build signalled (or was left by any non-local exit). The build's error goes to
+the caller. An instrument whose build failed is not built again: this
+signals a PLAY-ERROR naming it instead, so a note that uses it is logged and
+not sent, and the scheduler thread never repeats a failing build. With
+RETRY-FAILED (PLAY-PATTERN's builds, in the caller's thread), a failed
+instrument is built again, and a success clears the :FAILED mark."
+  (let ((state (with-scheduler-lock (scheduler)
+                 (gethash instrument (scheduler-built scheduler)))))
+    (cond ((eq state t) nil)
+          ((and (eq state :failed) (not retry-failed))
+           (error 'play-error
+                  :value instrument
+                  :detail (format nil "instrument ~S is not played: its build failed ~
+(PLAY-PATTERN a pattern that uses it to build it again)"
+                                  instrument)))
+          (t (let ((ok nil))
+               (unwind-protect (progn (backend-build (scheduler-backend scheduler) instrument)
+                                      (setf ok t))
+                 (with-scheduler-lock (scheduler)
+                   (setf (gethash instrument (scheduler-built scheduler))
+                         (if ok t :failed)))))
+             nil))))
 
-;;; The backend a step renders through: it builds an instrument on first use,
-;;; then judges each note late or dropped against the clock read for that
+;;; The backend a step renders through: it builds an instrument on first use
+;;; (an instrument whose build failed is not tried again: its notes signal a
+;;; PLAY-ERROR, logged, without reaching the backend), then judges each note late or dropped against the clock read for that
 ;;; note, so a build (or any delay) partway through a window counts. A note
 ;;; is late when it is sent less than the backend's lead before its onset:
 ;;; its margin, onset - lead - now, is negative. A note sent on time is
