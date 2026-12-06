@@ -98,8 +98,25 @@ Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
 that note is skipped.
 
+The engine example boots a :NULL engine (no audio device) and plays a tone;
+a new scheduler's first swap beat is 0. The plain one first stops any
+scheduler, then shows the error with no engine.
+
+Examples (engine):
+  (progn
+    (engine:defsynth play-doc-tone ((freq 440))
+      (out 0 (* 1/4 (sin-osc freq))))
+    (let ((server (engine:boot :driver :null)))
+      (unwind-protect
+           (multiple-value-list
+            (play-pattern 'doc-tone (pure (fields :instrument 'play-doc-tone :freq 440))))
+        (shutdown-scheduler)
+        (engine:quit server))))
+  => (:SCHEDULED 0)
+
 Examples:
-  (let ((engine:*server* nil) (nami-play::*scheduler* nil))
+  (let ((engine:*server* nil))
+    (shutdown-scheduler)
     (handler-case (play-pattern 'lead (fields :instrument 'sine :freq 440))
       (play-error () :no-engine)))
   => :NO-ENGINE"

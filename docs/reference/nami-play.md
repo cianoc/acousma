@@ -248,16 +248,39 @@ sent past it meanwhile. A new name starts at the swap beat; a replaced
 player plays the old pattern up to it. The trial runs outside the scheduler's
 lock, so a pattern function may call this API. A failed trial does not start
 the scheduler. An instrument whose build fails is only logged: the status is
-still :SCHEDULED, and the notes that use it are logged as they fail.
+still :SCHEDULED, and the notes that use it are not sent but logged, without
+the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
+the instrument builds it again, so after fixing a synthdef, play the pattern
+again.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
 that note is skipped.
 
+The engine example boots a :NULL engine (no audio device) and plays a tone;
+a new scheduler's first swap beat is 0. The plain one first stops any
+scheduler, then shows the error with no engine.
+
+Examples (engine):
+
+```lisp
+(progn
+  (engine:defsynth play-doc-tone ((freq 440))
+    (out 0 (* 1/4 (sin-osc freq))))
+  (let ((server (engine:boot :driver :null)))
+    (unwind-protect
+         (multiple-value-list
+          (play-pattern 'doc-tone (pure (fields :instrument 'play-doc-tone :freq 440))))
+      (shutdown-scheduler)
+      (engine:quit server))))
+=> (:SCHEDULED 0)
+```
+
 Examples:
 
 ```lisp
-(let ((engine:*server* nil) (nami-play::*scheduler* nil))
+(let ((engine:*server* nil))
+  (shutdown-scheduler)
   (handler-case (play-pattern 'lead (fields :instrument 'sine :freq 440))
     (play-error () :no-engine)))
 => :NO-ENGINE

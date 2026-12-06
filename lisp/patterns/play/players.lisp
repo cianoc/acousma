@@ -122,10 +122,11 @@ the window it starts in. When LIVE, an error in a player's query is logged on
 LOG and that player is skipped for the window, and an error in a note is
 logged and that note skipped. When not LIVE, a note error is signalled with
 the restarts SKIP-EVENT and ABORT (abandon the window, returning the count so
-far; not offered when ABORT-RESTART is NIL, so ABORT is the caller's) and a query error is signalled. ENGINE-GONE is never contained, live or
-not. A BAD-EVENT then names the player. An
-empty window (FROM-BEAT = TO-BEAT) sends nothing and queries nothing; one that
-ends before it starts signals BAD-SPAN, live or not."
+far; not offered when ABORT-RESTART is NIL, so ABORT is the caller's) and a
+query error is signalled. ENGINE-GONE is never contained, live or not. A
+BAD-EVENT then names the player. An empty window (FROM-BEAT = TO-BEAT) sends
+nothing and queries nothing; one that ends before it starts signals BAD-SPAN,
+live or not."
   (when (> from-beat to-beat)
     (error 'bad-span :start from-beat :end to-beat
                      :detail "the window must not end before it starts"))

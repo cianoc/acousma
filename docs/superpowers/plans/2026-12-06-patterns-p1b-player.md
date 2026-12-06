@@ -70,7 +70,7 @@
    - `play-pattern` builds (`build-synthdef`) every instrument found in its trial window, in the caller's thread, so the scheduler rarely compiles.
    - An instrument that first appears later is built in the scheduler thread on first use, and its first events may be late. Late events are counted.
 6. **Offline renders offer two restarts:** `skip-event` and `abort`. `use-value` comes in P3.
-7. **One tutorial block isn't run.** The tutorial's `boot` line needs an audio device, so the guide runner doesn't run it; it boots the `:null` driver instead. Every other block in the guides runs.
+7. **Three blocks aren't run.** They are tagged `lisp no-run`, and the guide runner skips them: in the tutorial (`docs/guides/getting-started.md`), the block that loads the systems and the `(engine:boot)` block, which needs an audio device (the runner boots the `:null` driver instead); in `lisp/patterns/README.md`, the block that loads the systems (the test session has loaded them already). Every other `lisp` block in the tutorial and the README runs.
 8. **`nami-scales` has no documentation yet.** It doesn't exist yet; P2 creates it and documents it under this plan's rules.
 9. **The engine backend's lead is the output latency L.** A note must reach the engine D + one callback period before its onset, but the engine reports neither figure yet, only L (25.35 ms against 28.04 ms on a MacBook Pro at 256 × 3). Notes sent in the gap are still counted through the engine's :LATE replies. The engine session is asked to report D and the callback period.
 
