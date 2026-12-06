@@ -241,11 +241,22 @@ a function giving the number of step calls so far."
 (define-test onset-less-matching-real-event
   :parent nami-patterns/tests
   ;; Both stacked events have whole [0, 2) and value :x at part start 1, but
-  ;; only the first has an onset in cycle 0: the second yields nothing.
-  (flet ((mk () (counter (stack (slow 2 :x)
-                                (every-n 2 (lambda (p) (fast 2 p)) (slow 2 :x))))))
-    (is evs= '((0 2 1 2 0)) (evs (mk) 1 2))
-    (let ((c (mk)))
-      (true (split-consistent-p c 0 4 1 :cycle 1))
-      (true (split-consistent-p c 0 4 3/2 :cycle 1))
-      (true (split-consistent-p c 1 4 5/2 :cycle 1)))))
+  ;; only the plain (slow 2 :x) one has an onset in cycle 0. The onset-less
+  ;; fragment can't be told apart from it, so it carries the same output
+  ;; (ruled behaviour); renderers trigger only on onsets.
+  (flet ((slow-first () (counter (stack (slow 2 :x)
+                                        (every-n 2 (lambda (p) (fast 2 p)) (slow 2 :x)))))
+         (slow-last () (counter (stack (every-n 2 (lambda (p) (fast 2 p)) (slow 2 :x))
+                                       (slow 2 :x)))))
+    (is evs= '((0 2 1 2 0) (0 2 1 2 0)) (evs (slow-first) 1 2))
+    (is evs= '((0 2 0 2 0) (0 1 0 1 1) (0 2 1 2 0)) (evs (slow-first) 0 2))
+    (is evs= '((0 2 1 2 1) (0 2 1 2 1)) (evs (slow-last) 1 2))
+    ;; the real onset at beat 0 is kept in either order
+    (is evs= '((0 1 0 1 0) (0 2 0 2 1) (0 2 1 2 1)) (evs (slow-last) 0 2))
+    (dolist (mk (list #'slow-first #'slow-last))
+      (let ((c (funcall mk)))
+        (dolist (mid '(1 3/2))
+          (true (split-consistent-p c 0 2 mid :cycle 1)))
+        (dolist (mid '(1 3/2 5/2))
+          (true (split-consistent-p c 0 4 mid :cycle 1)))
+        (true (split-consistent-p c 1 4 5/2 :cycle 1))))))
