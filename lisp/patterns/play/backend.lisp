@@ -148,7 +148,13 @@ Examples:
 (defmethod backend-note ((b engine-backend) instrument args onset end)
   (let ((node (engine:play instrument :at onset :args args
                                       :server (backend-server b))))
-    (engine:free node :at end :server (backend-server b))
+    ;; A free that fails would leave the node playing for good: free it now
+    ;; instead (a second failure is ignored), then signal the first error, so
+    ;; it is logged.
+    (handler-case (engine:free node :at end :server (backend-server b))
+      (error (c)
+        (ignore-errors (engine:free node :server (backend-server b)))
+        (error c)))
     node))
 
 (defmethod backend-lead ((b engine-backend))

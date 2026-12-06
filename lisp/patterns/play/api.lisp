@@ -39,7 +39,11 @@ the public API. The trial's instruments are built before the player is
 published, so the scheduler thread does not build them at the same time.
 The swap beat is the boundary the trial assumed, or a later one if the
 horizon has passed it meanwhile. When LAUNCH, the scheduler's thread is
-started, but only if the trial succeeded. Returns PLAY-PATTERN's values."
+started, but only if the trial succeeded and no scheduler became active
+during the trial (a pattern function may itself call PLAY-PATTERN, which
+starts one): then the player goes to that scheduler instead, and SCHEDULER,
+never launched, is dropped with no hook installed and no thread. Returns
+PLAY-PATTERN's values."
   (let* ((context (make-context :seed seed))
          (log (scheduler-log scheduler))
          (start (with-scheduler-lock (scheduler)
@@ -49,6 +53,14 @@ started, but only if the trial succeeded. Returns PLAY-PATTERN's values."
                      (log-error log (list name (type-of c) (princ-to-string c)) c
                                 :player name)
                      (return-from play-on (values :kept nil c))))))
+    (when launch
+      ;; Checked under the API lock, which PLAY-PATTERN holds until the launch,
+      ;; so no other scheduler can start in between.
+      (let ((running (sb-thread:with-recursive-lock (*api-lock*)
+                       (active-scheduler))))
+        (when running
+          (setf scheduler running
+                launch nil))))
     (build-instruments scheduler (trial-instruments events))
     (let ((swap (with-scheduler-lock (scheduler)
                   (publish-player (scheduler-players scheduler) name pattern

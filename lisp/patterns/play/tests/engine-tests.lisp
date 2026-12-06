@@ -235,6 +235,69 @@ note's end (half a beat after its onset) to the next onset."
                               (nami-play:backend-note backend 'nami-play::nami-test-sine
                                                       '(:freq 440) (+ now 1) (+ now 2))))))))))))
 
+;;; A nested PLAY-PATTERN during the first trial: the player that starts the
+;;; scheduler and the one its pattern function plays end up in one scheduler.
+(define-test nested-play-pattern-one-scheduler
+  :parent nami-play/engine-tests
+  (nami-play::build-test-sine)
+  (let ((nami-play::*scheduler* nil)
+        (nami-play::*tempo* 120)
+        (nami-play:*log* (nami-play:make-rate-limited-log :stream (make-broadcast-stream))))
+    (nami-play::call-with-null-engine
+     (lambda (server)
+       (declare (ignore server))
+       (unwind-protect
+            (let ((inner-played nil))
+              (is eq :scheduled
+                  (nami-play:play-pattern
+                   'outer
+                   (nami-patterns:pmap (lambda (x)
+                                         (unless inner-played
+                                           (setf inner-played t)
+                                           (nami-play:play-pattern 'inner (note)))
+                                         x)
+                                       (note))))
+              (true inner-played)
+              (is = 1 (length (scheduler-threads)))
+              (is equal '(inner outer)
+                  (sort (nami-play:pattern-players) #'string< :key #'symbol-name))
+              (is eq nami-play::*scheduler* (nami-play::active-scheduler)))
+         (nami-play:shutdown-scheduler))
+       (false (scheduler-threads))))))
+
+;;; A free that fails after the play succeeded frees the node at once, so it
+;;; does not drone, and the free's error still reaches the caller.
+(define-test failed-free-frees-now
+  :parent nami-play/engine-tests
+  (nami-play::build-test-sine)
+  (with-temp-wav (path)
+    (multiple-value-bind (outcome notifications)
+        (nami-play::call-capturing-notifications
+         (lambda ()
+           (nami-play::call-with-null-engine
+            (lambda (server)
+              (let* ((backend (nami-play::make-engine-backend server))
+                     (now (nami-play:backend-now backend))
+                     (outcome
+                       ;; An end that is not a time: the free signals before
+                       ;; sending anything, after the play was sent.
+                       (handler-case
+                           (nami-play::call-without-global-server
+                            (lambda ()
+                              (nami-play:backend-note backend 'nami-play::nami-test-sine
+                                                      '(:freq 440) now :not-a-time)))
+                         (error () :signalled))))
+                (nami-play::render-server server path 1/2)
+                (sleep 0.2)
+                outcome))))
+         :chain nil)
+      (is eq :signalled outcome)
+      (false (find :error notifications :key #'first))
+      ;; Freed at once: nothing is heard after the first few blocks.
+      (let ((samples (first (wav-data (read-wav path)))))
+        (true (plusp (length samples)))
+        (true (silent-p samples 256 (length samples)))))))
+
 ;;; Every `Examples (engine):` block in nami-play's docstrings. The plain
 ;;; examples run too (they also run in nami-play/tests). The global scheduler
 ;;; is bound to NIL, as in doc-tests.lisp, so no example touches a live one.
