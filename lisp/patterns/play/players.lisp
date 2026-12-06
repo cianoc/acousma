@@ -112,7 +112,7 @@ CURRENT before the swap beat and PENDING from it on."
               nil))))
     sent))
 
-(defun render-window (players from-beat to-beat transport backend log &key live)
+(defun render-window (players from-beat to-beat transport backend log &key live (abort-restart t))
   "Queries every player over [FROM-BEAT, TO-BEAT) and sends the onsets to
 BACKEND as notes, returning the number of notes sent. PLAYERS is the player
 table. A player's current pattern is used before its swap beat and its
@@ -122,7 +122,7 @@ the window it starts in. When LIVE, an error in a player's query is logged on
 LOG and that player is skipped for the window, and an error in a note is
 logged and that note skipped. When not LIVE, a note error is signalled with
 the restarts SKIP-EVENT and ABORT (abandon the window, returning the count so
-far) and a query error is signalled. ENGINE-GONE is never contained, live or
+far; not offered when ABORT-RESTART is NIL, so ABORT is the caller's) and a query error is signalled. ENGINE-GONE is never contained, live or
 not. A BAD-EVENT then names the player. An
 empty window (FROM-BEAT = TO-BEAT) sends nothing and queries nothing; one that
 ends before it starts signals BAD-SPAN, live or not."
@@ -148,7 +148,7 @@ ends before it starts signals BAD-SPAN, live or not."
                          (incf count (send-event player event transport backend log live)))))))
                (when (and (player-pending player) (< (player-swap-beat player) to-beat))
                  (promote-player player)))))
-      (if live
+      (if (or live (not abort-restart))
           (render)
           (restart-case (render)
             (abort ()

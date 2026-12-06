@@ -48,12 +48,13 @@ shorter than the gap."
   (loop for i from (max 0 from) below (min to (length samples))
         always (< (abs (aref samples i)) 1d-6)))
 
-(defun check-four-notes (wav rate)
-  "The onsets of WAV are within 64 frames of 0, 1/2, 1 and 3/2 s, and the
-signal is silent from a margin after each note's end (an onset plus 1/4 s)
-to the next onset."
+(defun check-four-notes (wav rate &optional (bpm 120))
+  "The onsets of WAV are within 64 frames of beats 0 to 3 at BPM (exact
+seconds, beat * 60/BPM), and the signal is silent from a margin after each
+note's end (half a beat after its onset) to the next onset."
   (let* ((samples (first (wav-data wav)))
-         (starts '(0 1/2 1 3/2))
+         (beat (/ 60 bpm))
+         (starts (loop for k below 4 collect (* k beat)))
          (found (onset-frames samples)))
     (is = rate (wav-sample-rate wav))
     (is = (length starts) (length found))
@@ -62,7 +63,7 @@ to the next onset."
           for next in (append (rest starts) '(nil))
           do (true (<= (abs (- frame (frame-of start rate))) 64))
              (true (silent-p samples
-                             (+ (frame-of (+ start 1/4) rate) 64)
+                             (+ (frame-of (+ start (/ beat 2)) rate) 64)
                              (if next
                                  (- (frame-of next rate) 64)
                                  (length samples)))))))
@@ -70,14 +71,16 @@ to the next onset."
 (define-test render-onsets
   :parent nami-play/engine-tests
   (nami-play::build-test-sine)
-  (dolist (rate '(48000 44100))
-    (with-temp-wav (path)
-      (is equal path (nami-play::render-pattern (four-notes) path :beats 4 :bpm 120
-                                                                  :tail 1/2 :sample-rate rate))
-      (let ((wav (read-wav path)))
-        ;; 4 beats at 120 bpm are 2 s, plus the half second tail.
-        (is = (frame-of 5/2 rate) (wav-frames wav))
-        (check-four-notes wav rate)))))
+  ;; At 120 bpm a beat is 22050 frames at 44100 Hz; at 130 bpm it is
+  ;; 20353.84... frames, so the onsets fall between frames.
+  (dolist (case '((48000 120) (44100 120) (44100 130)))
+    (destructuring-bind (rate bpm) case
+      (with-temp-wav (path)
+        (is equal path (nami-play::render-pattern (four-notes) path :beats 4 :bpm bpm
+                                                                    :tail 1/2 :sample-rate rate))
+        (let ((wav (read-wav path)))
+          (is = (frame-of (+ (* 4 (/ 60 bpm)) 1/2) rate) (wav-frames wav))
+          (check-four-notes wav rate bpm))))))
 
 (defun bad-then-good ()
   "A good note, an event without an instrument, then two good notes."
@@ -97,14 +100,13 @@ to the next onset."
         (nami-play::render-pattern (bad-then-good) path :beats 4 :tail 1/2))
       (is = 1 errors)
       (is = 3 (length (onset-frames (first (wav-data (read-wav path))))))))
-  ;; ABORT abandons the window at the bad note: the file is a whole, valid WAV
-  ;; with the notes sent before it (one).
+  ;; ABORT abandons the render: no file, and NIL.
   (with-temp-wav (path)
-    (handler-bind ((nami-play:bad-event (lambda (c)
-                                          (declare (ignore c))
-                                          (abort))))
-      (nami-play::render-pattern (bad-then-good) path :beats 4 :tail 1/2))
-    (is = 1 (length (onset-frames (first (wav-data (read-wav path)))))))
+    (is eq nil (handler-bind ((nami-play:bad-event (lambda (c)
+                                                     (declare (ignore c))
+                                                     (abort))))
+                 (nami-play::render-pattern (bad-then-good) path :beats 4 :tail 1/2)))
+    (false (probe-file path)))
   ;; Leaving the render by a non-local exit writes nothing.
   (with-temp-wav (path)
     (is eq :left (handler-case (nami-play::render-pattern (bad-then-good) path
@@ -122,6 +124,22 @@ to the next onset."
       (is eq :time-not-rational (outcome :beats 4 :bpm 120.0))
       (is eq :time-not-rational (outcome :beats 4.0))
       (is eq :time-not-rational (outcome :beats 4 :tail 0.5)))
+    (false (probe-file path))))
+
+(define-test render-pattern-validation
+  :parent nami-play/engine-tests
+  ;; Each is refused before any engine boots, and no file appears.
+  (with-temp-wav (path)
+    (flet ((refused (&rest args)
+             (handler-case (progn (apply #'nami-play::render-pattern (four-notes) path args)
+                                  :rendered)
+               (nami-patterns:pattern-error () :refused))))
+      (is eq :refused (refused))
+      (is eq :refused (refused :beats 0))
+      (is eq :refused (refused :beats -1))
+      (is eq :refused (refused :beats 4 :tail -1))
+      (is eq :refused (refused :beats 4 :bpm 0))
+      (is eq :refused (refused :beats 4 :bpm -120)))
     (false (probe-file path))))
 
 (define-test live-on-null-driver
@@ -156,12 +174,17 @@ to the next onset."
                       do (setf (nami-play::backend-offset backend) (/ tenth 10))
                          (incf sent (nami-play::scheduler-step scheduler)))
                 (nami-play:stop-all-patterns)
+                ;; A positive control for the capture: a note whose onset is
+                ;; already past when the engine reads it must be reported late.
+                (nami-play::backend-note backend 'nami-play::nami-test-sine '(:freq 440) -1/10 0)
                 ;; Let the engine process what it has been sent.
                 (nami-play::render-server server path 5/2)
                 (sleep 0.2)
-                sent)))))
+                sent))))
+         :chain nil)
       (is = 4 sent)
       (false (find :error notifications :key #'first))
+      (true (find :late notifications :key #'first))
       ;; The engine has the notes: four, at 1/5 s plus a beat each.
       (let* ((rate 48000)
              (samples (first (wav-data (read-wav path))))
@@ -182,6 +205,9 @@ to the next onset."
            (nth-value 1 (nami-play::call-without-global-server
                          (lambda ()
                            (nami-play::backend-build backend 'nami-play::nami-test-sine)))))
+       ;; Not the 64 build: without the server's block size, this would be it.
        (isnt equal (nami-play::synthdef-hash-for 'nami-play::nami-test-sine 64)
-             (nth-value 1 (nami-play::backend-build backend 'nami-play::nami-test-sine)))))
+             (nth-value 1 (nami-play::call-without-global-server
+                           (lambda ()
+                             (nami-play::backend-build backend 'nami-play::nami-test-sine)))))))
    :block-size 128))

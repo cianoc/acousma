@@ -14,8 +14,9 @@ the rest) and returns its library path."
   (or *test-sine-built*
       (setf *test-sine-built* (engine:build-synthdef 'nami-test-sine :block-size 64))))
 
-(defun call-capturing-notifications (function)
-  "Calls FUNCTION with the engine's notification hook chained to a recorder,
+(defun call-capturing-notifications (function &key (chain t))
+  "Calls FUNCTION with the engine's notification hook chained to a recorder
+(unless CHAIN is nil: then the previous hook, which prints, is not called),
 and returns FUNCTION's value and the notifications received, oldest first. The
 hook is set globally, since the engine calls it on its own thread."
   (let* ((cell (list nil))
@@ -23,7 +24,7 @@ hook is set globally, since the engine calls it on its own thread."
     (setf engine:*notification-hook*
           (lambda (n)
             (sb-ext:atomic-push n (car cell))
-            (funcall previous n)))
+            (when chain (funcall previous n))))
     (unwind-protect (let ((value (funcall function)))
                       (values value (reverse (car cell))))
       (setf engine:*notification-hook* previous))))

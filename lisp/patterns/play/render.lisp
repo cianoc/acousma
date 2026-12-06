@@ -9,7 +9,7 @@
                                          (sample-rate 48000) (format :f32))
   "Renders PATTERN from beat 0 to beat BEATS to the WAV file PATH through the
 engine's offline path (a :null engine that renders faster than real time), and
-returns PATH. The file lasts BEATS at BPM beats a minute, plus TAIL seconds for
+returns PATH (NIL if aborted, see below). The file lasts BEATS at BPM beats a minute, plus TAIL seconds for
 the notes' ends and any ringing. BEATS, BPM and TAIL are exact rationals (a
 float signals TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are
 positive and TAIL not negative. SEED is the integer seed of the pattern's random
@@ -20,10 +20,9 @@ as the engine rounds it.
 The pattern is played as PLAY-PATTERN plays it (see EVENT-NOTES): each event's
 value is a fields map with an :INSTRUMENT, the synthdef's symbol, which must be
 defined (DEFSYNTH); it is built as needed. An error in an event is signalled,
-with two restarts: SKIP-EVENT drops that note and goes on, and ABORT abandons
-the rest of the pattern, so the file holds the notes sent before the error.
-Either way the file is written whole. Leaving by a non-local exit writes no
-file at all.
+with two restarts: SKIP-EVENT drops that note and goes on (the file is
+written without it), and ABORT abandons the render: no file is written and
+NIL is returned. Leaving by any other non-local exit writes no file either.
 
 Rendering needs the engine (run `make engine client`), so the examples below
 show what is checked before it starts.
@@ -51,8 +50,16 @@ Examples:
         (context (make-context :seed seed))
         (players (make-player-table)))
     (publish-player players 'render pattern 0 context)
-    (engine:render-offline
-     (lambda ()
-       (render-window players 0 beats transport (make-engine-backend engine:*server*) *log*))
-     path :duration duration :sample-rate sample-rate :format format)
-    path))
+    ;; ABORT unwinds through RENDER-OFFLINE before it sends the render command,
+    ;; so nothing is written.
+    (restart-case
+        (progn
+          (engine:render-offline
+           (lambda ()
+             (render-window players 0 beats transport (make-engine-backend engine:*server*)
+                            *log* :abort-restart nil))
+           path :duration duration :sample-rate sample-rate :format format)
+          path)
+      (abort ()
+        :report "Abandon the render; no file is written."
+        nil))))
