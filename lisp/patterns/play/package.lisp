@@ -4,4 +4,9 @@
   (:export #:make-rate-limited-log #:log-error #:log-counts #:*log*
            #:backend-now #:backend-build #:backend-note
            #:recording-backend #:make-recording-backend #:recording-notes
-           #:engine-backend #:make-engine-backend #:backend-server))
+           #:engine-backend #:make-engine-backend #:backend-server
+           #:make-transport #:beat->seconds
+           #:event-notes #:play-error #:bad-event #:bad-event-event
+           #:bad-event-player #:bad-event-reason #:bad-event-field
+           #:unknown-parameter #:unknown-parameter-field
+           #:unknown-parameter-instrument #:unknown-parameter-cause))

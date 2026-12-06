@@ -9,7 +9,9 @@
   :serial t
   :components ((:file "package")
                (:file "log")
-               (:file "backend"))
+               (:file "transport")
+               (:file "backend")
+               (:file "notes"))
   :in-order-to ((test-op (test-op "nami-play/tests"))))
 
 (defsystem "nami-play/tests"
@@ -21,6 +23,7 @@
   :components ((:file "package")
                (:file "log-tests")
                (:file "backend-tests")
+               (:file "notes-tests")
                (:file "alias-tests"))
   :perform (test-op (o c)
              (let ((report (uiop:symbol-call :parachute :test :nami-play/tests)))
