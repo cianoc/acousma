@@ -100,7 +100,19 @@ in Tidal. MODE says whose wholes the result has:
            start of each outer whole;
   :squeeze each inner pattern's cycle is compressed into its outer event's
            whole (squeezeJoin);
-  :mix     the intersection of the outer and inner wholes (unwrap)."
+  :mix     the intersection of the outer and inner wholes (unwrap).
+Return a pattern. FN is called with each value of P; it returns a pattern or a
+plain value. An unknown MODE signals an error.
+
+Examples:
+(mapcar #'event-value (query (bind (seq 1 2) (lambda (v) (seq v 10))) 0 4))
+=> (1 10)
+(mapcar #'event-value
+        (query (bind (seq 1 2) (lambda (v) (seq v 10)) :mode :squeeze) 0 4))
+=> (1 10 2 10)
+(mapcar #'event-part-end
+        (query (bind (seq 1 2) (lambda (v) (seq v 10)) :mode :squeeze) 0 4))
+=> (1 2 3 4)"
   (let ((p (to-pattern p))
         (fn (coerce fn 'function)))
     (ecase mode
@@ -110,30 +122,54 @@ in Tidal. MODE says whose wholes the result has:
       (:mix (bind-mix p fn)))))
 
 (defun join (pp &key (mode :inner))
-  "A pattern of patterns PP flattened: bind with the identity."
+  "Return the pattern of patterns PP flattened: BIND with the identity
+function, so MODE is as for BIND (:inner, :outer, :squeeze or :mix).
+
+Examples:
+(query (join (pure (seq :a :b))) 0 4)
+=> (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)"
   (bind pp #'identity :mode mode))
 
 ;;; Patterned arguments
 
 (defun fast (factor p)
-  "P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
-silence) or a pattern of them, applied with an inner bind."
+  "Return P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
+silence) or a pattern of them, applied with an inner BIND. A negative FACTOR
+signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+
+Examples:
+(mapcar #'event-part-start (query (fast 2 (seq :a :b)) 0 4))
+=> (0 1 2 3)
+(mapcar #'event-value (query (fast 2 (seq :a :b)) 0 4))
+=> (:A :B :A :B)"
   (if (pattern-p factor)
       (let ((p (to-pattern p)))
         (bind factor (lambda (f) (%fast f p)) :mode :inner))
       (%fast factor p)))
 
 (defun slow (factor p)
-  "P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
-silence) or a pattern of them, applied with an inner bind."
+  "Return P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0
+gives silence) or a pattern of them, applied with an inner BIND. A negative
+FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+
+Examples:
+(query (slow 2 (seq :a :b)) 0 8)
+=> (#<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :B whole [4, 8) part [4, 8)>)"
   (if (pattern-p factor)
       (let ((p (to-pattern p)))
         (bind factor (lambda (f) (%slow f p)) :mode :inner))
       (%slow factor p)))
 
 (defun shift (amount p)
-  "P moved later by AMOUNT beats (earlier when negative). AMOUNT is a
-rational or a pattern of them, applied with an inner bind."
+  "Return P moved later by AMOUNT beats (earlier when negative). AMOUNT is a
+rational or a pattern of them, applied with an inner BIND. A float AMOUNT
+signals TIME-NOT-RATIONAL.
+
+Examples:
+(query (shift 1 (pure :a)) 0 4)
+=> (#<EVENT :A whole [-3, 1) part [0, 1)> #<EVENT :A whole [1, 5) part [1, 4)>)
+(mapcar #'event-part-start (query (shift -1 (seq :a :b)) 0 4))
+=> (0 1 3)"
   (if (pattern-p amount)
       (let ((p (to-pattern p)))
         (bind amount (lambda (a) (%shift a p)) :mode :inner))

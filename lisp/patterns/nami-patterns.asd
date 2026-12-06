@@ -32,7 +32,8 @@
 (defsystem "nami-patterns/tests"
   :description "Parachute tests for nami-patterns."
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-patterns" "nami-patterns/bench" "parachute")
+  :depends-on ("nami-patterns" "nami-patterns/bench" "nami-patterns/doc-tools"
+               "parachute")
   :pathname "tests/"
   :serial t
   :components ((:file "package")
@@ -48,7 +49,8 @@
                (:file "transform-tests")
                (:file "rhythm-tests")
                (:file "generator-tests")
-               (:file "bench-tests"))
+               (:file "bench-tests")
+               (:file "doc-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
   ;; test.sh, which exits nonzero on an error) sees the failure.
   :perform (test-op (o c)

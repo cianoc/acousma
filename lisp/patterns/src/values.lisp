@@ -10,9 +10,21 @@
 
 (setf (documentation 'fields 'type)
       "A fields map: an immutable ordered map from keyword keys to values. Make
-one with the function FIELDS."
+one with the function FIELDS. Keys keep their insertion order.
+
+Examples:
+(typep (fields :note 60) 'fields)
+=> T
+(typep (list :note 60) 'fields)
+=> NIL"
       (documentation 'fields-p 'function)
-      "True when the argument is a fields map.")
+      "Return true when the argument is a fields map.
+
+Examples:
+(fields-p (fields :a 1))
+=> T
+(fields-p 3)
+=> NIL")
 
 (defmethod print-object ((f fields) stream)
   (print-unreadable-object (f stream)
@@ -21,7 +33,15 @@ one with the function FIELDS."
          (%fields-keys f) (%fields-vals f))))
 
 (defun fields (&rest key-value-pairs)
-  "A fields map from alternating keyword keys and values."
+  "Return a fields map from alternating keyword keys and values. An odd
+number of arguments, a key that is not a keyword or a repeated key signals
+FIELDS-ERROR.
+
+Examples:
+(fields :note 60 :amp 1/2)
+=> #<FIELDS :NOTE 60 :AMP 1/2>
+(handler-case (fields :a 1 :a 2) (fields-error () :signalled))
+=> :SIGNALLED"
   (when (oddp (length key-value-pairs))
     (error 'fields-error :value key-value-pairs
                          :detail "fields needs key-value pairs, got an odd number of arguments"))
@@ -39,16 +59,33 @@ one with the function FIELDS."
                   (coerce (nreverse vals) 'simple-vector))))
 
 (defun field (f key &optional default)
-  "The value of KEY in F, or DEFAULT."
+  "Return the value of KEY in the fields map F, or DEFAULT (nil when not
+given) when F has no such key.
+
+Examples:
+(field (fields :note 60) :note)
+=> 60
+(field (fields :note 60) :amp :none)
+=> :NONE"
   (let ((i (position key (%fields-keys f))))
     (if i (svref (%fields-vals f) i) default)))
 
 (defun fields-keys (f)
-  "The keys of F as a list, in insertion order."
+  "Return the keys of the fields map F as a fresh list, in insertion order.
+
+Examples:
+(fields-keys (fields :note 60 :amp 1/2))
+=> (:NOTE :AMP)"
   (coerce (%fields-keys f) 'list))
 
 (defun merge-fields (a b)
-  "Keys of A in order, then new keys of B; on a collision B wins."
+  "Return a fields map of the keys of the fields map A in order, then the new
+keys of the fields map B; on a collision B's value wins and keeps A's position.
+Neither argument is changed.
+
+Examples:
+(merge-fields (fields :a 1 :b 2) (fields :b 3 :c 4))
+=> #<FIELDS :A 1 :B 3 :C 4>"
   (let ((keys (fields-keys a))
         (vals (coerce (%fields-vals a) 'list)))
     (loop for k across (%fields-keys b)
@@ -61,7 +98,12 @@ one with the function FIELDS."
     (%make-fields (coerce keys 'simple-vector) (coerce vals 'simple-vector))))
 
 (defun map-fields (fn f)
-  "A fields map with the same keys and the values (FN key value)."
+  "Return a fields map with the keys of the fields map F and, for each, the
+value (FN key value).
+
+Examples:
+(map-fields (lambda (key value) (* value 2)) (fields :a 1 :b 2))
+=> #<FIELDS :A 2 :B 4>"
   (%make-fields (copy-seq (%fields-keys f))
                 (map 'simple-vector fn (%fields-keys f) (%fields-vals f))))
 
@@ -72,9 +114,21 @@ one with the function FIELDS."
 
 (setf (documentation 'tuple 'type)
       "A tuple: an immutable sequence of values, read as a chord by notation.
-Make one with the function TUPLE."
+Make one with the function TUPLE.
+
+Examples:
+(typep (tuple 60 64 67) 'tuple)
+=> T
+(typep (list 60 64 67) 'tuple)
+=> NIL"
       (documentation 'tuple-p 'function)
-      "True when the argument is a tuple.")
+      "Return true when the argument is a tuple.
+
+Examples:
+(tuple-p (tuple 1))
+=> T
+(tuple-p (list 1))
+=> NIL")
 
 (defmethod print-object ((tp tuple) stream)
   (print-unreadable-object (tp stream)
@@ -82,27 +136,55 @@ Make one with the function TUPLE."
     (map nil (lambda (v) (format stream " ~S" v)) (%tuple-vals tp))))
 
 (defun tuple (&rest values)
-  "A tuple of VALUES."
+  "Return a tuple of VALUES, in order.
+
+Examples:
+(tuple 60 64 67)
+=> #<TUPLE 60 64 67>"
   (%make-tuple (coerce values 'simple-vector)))
 
 (defun tuple-length (tuple)
-  "The number of values in TUPLE."
+  "Return the number of values in TUPLE.
+
+Examples:
+(tuple-length (tuple 60 64 67))
+=> 3"
   (length (%tuple-vals tuple)))
 
 (defun tuple-ref (tuple i)
-  "Element I of TUPLE, wrapping modulo the length."
+  "Return element I of TUPLE, an integer index that wraps modulo the length.
+Signal PATTERN-ERROR for an empty tuple.
+
+Examples:
+(tuple-ref (tuple 60 64 67) 1)
+=> 64
+(tuple-ref (tuple 60 64 67) 4)
+=> 64"
   (let ((n (tuple-length tuple)))
     (when (zerop n)
       (error 'pattern-error :value tuple :detail "tuple-ref on an empty tuple"))
     (svref (%tuple-vals tuple) (mod i n))))
 
 (defun tuple-values (tuple)
-  "The values of TUPLE as a fresh list."
+  "Return the values of TUPLE as a fresh list.
+
+Examples:
+(tuple-values (tuple 60 64 67))
+=> (60 64 67)"
   (coerce (%tuple-vals tuple) 'list))
 
 (defun value= (a b)
-  "Value equality: numbers by eql, strings by string=, fields by key set and
-value=, tuples elementwise, otherwise eql."
+  "Return true when A and B are equal as event values: numbers by eql (so 1
+and 1.0 differ), strings by string=, fields maps by key set and value=
+(insertion order is ignored), tuples elementwise, otherwise eql.
+
+Examples:
+(value= (fields :a 1 :b 2) (fields :b 2 :a 1))
+=> T
+(value= (tuple 1 2) (tuple 1 3))
+=> NIL
+(value= 1 1.0)
+=> NIL"
   (cond ((and (stringp a) (stringp b)) (string= a b))
         ((and (fields-p a) (fields-p b))
          (and (= (length (%fields-keys a)) (length (%fields-keys b)))

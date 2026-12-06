@@ -43,20 +43,56 @@ in Tidal. MODE says whose wholes the result has:
   :squeeze each inner pattern's cycle is compressed into its outer event's
            whole (squeezeJoin);
   :mix     the intersection of the outer and inner wholes (unwrap).
+Return a pattern. FN is called with each value of P; it returns a pattern or a
+plain value. An unknown MODE signals an error.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (bind (seq 1 2) (lambda (v) (seq v 10))) 0 4))
+=> (1 10)
+(mapcar #'event-value
+        (query (bind (seq 1 2) (lambda (v) (seq v 10)) :mode :squeeze) 0 4))
+=> (1 10 2 10)
+(mapcar #'event-part-end
+        (query (bind (seq 1 2) (lambda (v) (seq v 10)) :mode :squeeze) 0 4))
+=> (1 2 3 4)
+```
 
 ### cat
 
 `(&rest ps)`
 
-The patterns PS one per cycle, in turn (Tidal's slowcat). In cycle n, child
-i = n mod k plays its cycle m = floor((n - i) / k), shifted so that its cycle
-m lands on cycle n.
+Return the patterns PS one per cycle, in turn (Tidal's slowcat). In cycle
+n, child i = n mod k plays its cycle m = floor((n - i) / k), shifted so that
+its cycle m lands on cycle n. With no arguments the result is silence; with
+one, that pattern.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (cat :a :b) 0 16))
+=> (:A :B :A :B)
+(mapcar #'event-part-start (query (cat :a :b) 0 16))
+=> (0 4 8 12)
+```
 
 ### check-time
 
 `(x)`
 
-Return X when it is an exact rational, else signal time-not-rational.
+Return X when it is an exact rational, else signal TIME-NOT-RATIONAL.
+A float, infinity, NaN or non-number is not a time; for a finite float the
+detail names the rational to write instead.
+
+Examples:
+
+```lisp
+(check-time 3/2)
+=> 3/2
+(handler-case (check-time 0.5) (time-not-rational () :signalled))
+=> :SIGNALLED
+```
 
 ### choose
 
@@ -85,11 +121,29 @@ with B), :right (B's), or :both (the intersection of the two).
 
 The context's cycle length in beats (a positive rational), or :free.
 
+Examples:
+
+```lisp
+(context-cycle (make-context))
+=> 4
+(context-cycle (make-context :cycle :free))
+=> :FREE
+```
+
 ### context-loop
 
 `(instance)`
 
 The context's loop region, nil or a cons (start . end) of beats.
+
+Examples:
+
+```lisp
+(context-loop (make-context :loop '(0 . 8)))
+=> (0 . 8)
+(context-loop (make-context))
+=> NIL
+```
 
 ### context-pass
 
@@ -97,17 +151,41 @@ The context's loop region, nil or a cons (start . end) of beats.
 
 The context's pass number, an integer >= 0.
 
+Examples:
+
+```lisp
+(context-pass (make-context :pass 2))
+=> 2
+```
+
 ### context-seed
 
 `(instance)`
 
 The context's random seed, an integer.
 
+Examples:
+
+```lisp
+(context-seed (make-context :seed 7))
+=> 7
+```
+
 ### context-with
 
 `(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)))`
 
-A copy of CTX with the given slots changed.
+Return a copy of CTX with the given slots changed. Slots not given keep
+their value in CTX; the new values are checked as by MAKE-CONTEXT.
+
+Examples:
+
+```lisp
+(context-cycle (context-with (make-context) :cycle 2))
+=> 2
+(context-seed (context-with (make-context :seed 5) :cycle 2))
+=> 5
+```
 
 ### counter
 
@@ -119,25 +197,59 @@ Counts the onsets of STRUCTURE: FROM, FROM + BY, ...
 
 `(ctx n)`
 
-The end, in beats, of cycle N, an integer.
+Return the end, in beats, of cycle N, an integer, in CTX.
+
+Examples:
+
+```lisp
+(cycle-end (make-context) 2)
+=> 12
+```
 
 ### cycle-number
 
 `nil`
 
-One event per cycle whose value is the cycle's integer number.
+Return a pattern with one event per cycle whose value is the cycle's
+integer number, and whose whole is the cycle.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (cycle-number) 0 12))
+=> (0 1 2)
+```
 
 ### cycle-of
 
 `(ctx time)`
 
-The integer index of the cycle containing TIME.
+Return the integer index of the cycle of CTX containing TIME, a rational.
+Signal NO-CYCLE when the cycle of CTX is :free.
+
+Examples:
+
+```lisp
+(cycle-of (make-context) 9)
+=> 2
+(cycle-of (make-context :cycle 1) -1/2)
+=> -1
+```
 
 ### cycle-start
 
 `(ctx n)`
 
-The start, in beats, of cycle N, an integer.
+Return the start, in beats, of cycle N, an integer, in CTX.
+
+Examples:
+
+```lisp
+(cycle-start (make-context) 2)
+=> 8
+(cycle-start (make-context :cycle 3/2) 2)
+=> 3
+```
 
 ### degrade-by
 
@@ -158,37 +270,86 @@ A negative K gives the complement of (euclid |K| N). K = 0 is silence.
 
 `(e)`
 
-True when E has a whole and the whole starts where the part does.
+Return true when the event E has a whole and the whole starts where the
+part does. A fragment cut from the middle of a whole, and a continuous event,
+are not onsets.
+
+Examples:
+
+```lisp
+(mapcar #'event-onset-p (query (pure :a) 0 2))
+=> (T)
+(mapcar #'event-onset-p (query (pure :a) 2 6))
+=> (NIL T)
+```
 
 ### event-part-end
 
 `(instance)`
 
-The end of the event's part, a rational.
+Return the end of the event's part, a rational. The part lies inside the
+span that was queried.
+
+Examples:
+
+```lisp
+(event-part-end (first (query (seq :a :b) 0 1)))
+=> 1
+```
 
 ### event-part-start
 
 `(instance)`
 
-The start of the event's part, a rational.
+Return the start of the event's part, a rational.
+
+Examples:
+
+```lisp
+(event-part-start (second (query (seq :a :b) 0 4)))
+=> 2
+```
 
 ### event-value
 
 `(instance)`
 
-The value of the event.
+Return the value of the event.
+
+Examples:
+
+```lisp
+(event-value (first (query (seq :a :b) 0 4)))
+=> :A
+```
 
 ### event-whole-end
 
 `(instance)`
 
-The end of the event's whole, or nil when it is continuous.
+Return the end of the event's whole, or nil when it is continuous.
+
+Examples:
+
+```lisp
+(event-whole-end (first (query (seq :a :b) 0 4)))
+=> 2
+```
 
 ### event-whole-start
 
 `(instance)`
 
-The start of the event's whole, or nil when it is continuous.
+Return the start of the event's whole, or nil when it is continuous.
+
+Examples:
+
+```lisp
+(event-whole-start (first (query (seq :a :b) 0 4)))
+=> 0
+(event-whole-start (make-event :part-start 0 :part-end 1 :value 1))
+=> NIL
+```
 
 ### every-n
 
@@ -209,44 +370,108 @@ longest tuple, event i taking element i (wrapping) of each tuple field.
 
 `(factor p)`
 
-P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
-silence) or a pattern of them, applied with an inner bind.
+Return P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
+silence) or a pattern of them, applied with an inner BIND. A negative FACTOR
+signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+
+Examples:
+
+```lisp
+(mapcar #'event-part-start (query (fast 2 (seq :a :b)) 0 4))
+=> (0 1 2 3)
+(mapcar #'event-value (query (fast 2 (seq :a :b)) 0 4))
+=> (:A :B :A :B)
+```
 
 ### fastcat
 
 `(&rest ps)`
 
-An alias of seq.
+Return the patterns PS in equal slots of each cycle: an alias of SEQ.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (fastcat :a :b :c) 0 4))
+=> (:A :B :C)
+```
 
 ### field
 
 `(f key &optional default)`
 
-The value of KEY in F, or DEFAULT.
+Return the value of KEY in the fields map F, or DEFAULT (nil when not
+given) when F has no such key.
+
+Examples:
+
+```lisp
+(field (fields :note 60) :note)
+=> 60
+(field (fields :note 60) :amp :none)
+=> :NONE
+```
 
 ### fields
 
 `(&rest key-value-pairs)`
 
-A fields map from alternating keyword keys and values.
+Return a fields map from alternating keyword keys and values. An odd
+number of arguments, a key that is not a keyword or a repeated key signals
+FIELDS-ERROR.
+
+Examples:
+
+```lisp
+(fields :note 60 :amp 1/2)
+=> #<FIELDS :NOTE 60 :AMP 1/2>
+(handler-case (fields :a 1 :a 2) (fields-error () :signalled))
+=> :SIGNALLED
+```
 
 ### fields-keys
 
 `(f)`
 
-The keys of F as a list, in insertion order.
+Return the keys of the fields map F as a fresh list, in insertion order.
+
+Examples:
+
+```lisp
+(fields-keys (fields :note 60 :amp 1/2))
+=> (:NOTE :AMP)
+```
 
 ### fields-p
 
 `(object)`
 
-True when the argument is a fields map.
+Return true when the argument is a fields map.
+
+Examples:
+
+```lisp
+(fields-p (fields :a 1))
+=> T
+(fields-p 3)
+=> NIL
+```
 
 ### fit
 
 `(length passage)`
 
-PASSAGE with time scaled so that it lasts LENGTH beats.
+Return PASSAGE with time scaled so that it lasts LENGTH beats, a positive
+rational, as a passage of that length.
+
+Examples:
+
+```lisp
+(let ((p (fit 2 (passage (seq :a :b) 4))))
+  (list (passage-length p)
+        (mapcar #'event-part-start (query p 0 4))))
+=> (2 (0 1))
+```
 
 ### irand
 
@@ -275,7 +500,15 @@ Like iter, but cycle c starts (mod c N)/N of a cycle earlier.
 
 `(pp &key (mode :inner))`
 
-A pattern of patterns PP flattened: bind with the identity.
+Return the pattern of patterns PP flattened: BIND with the identity
+function, so MODE is as for BIND (:inner, :outer, :squeeze or :mix).
+
+Examples:
+
+```lisp
+(query (join (pure (seq :a :b))) 0 4)
+=> (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
+```
 
 ### linger
 
@@ -290,45 +523,105 @@ its extent.
 
 `(passage)`
 
-An infinite pattern repeating PASSAGE every length beats from beat 0, and
-before it.
+Return an infinite pattern repeating PASSAGE every PASSAGE-LENGTH beats
+from beat 0, and before it.
+
+Examples:
+
+```lisp
+(let ((p (loop-passage (passage (seq :a :b) 4))))
+  (list (mapcar #'event-value (query p 0 8))
+        (mapcar #'event-value (query p -4 0))))
+=> ((:A :B :A :B) (:A :B))
+```
 
 ### make-context
 
 `(&key (cycle 4) (seed 0) (pass 0) loop)`
 
-A query context. CYCLE is a positive rational number of beats or :free,
-SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
-(start . end) with start < end.
+Return a query context. CYCLE is a positive rational number of beats or
+:free, SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
+(start . end) with start < end. The defaults are a 4-beat cycle, seed 0,
+pass 0 and no loop. A bad argument signals BAD-SPAN or PATTERN-ERROR; a float
+cycle signals TIME-NOT-RATIONAL.
+
+Examples:
+
+```lisp
+(context-cycle (make-context :cycle 2))
+=> 2
+(handler-case (make-context :cycle 0) (bad-span () :signalled))
+=> :SIGNALLED
+```
 
 ### make-event
 
 `(&key whole-start whole-end part-start part-end value)`
 
-Make an event from :whole-start, :whole-end, :part-start, :part-end and
-:value. The whole bounds are nil for a continuous event.
+Return an event made from the keywords :WHOLE-START, :WHOLE-END,
+:PART-START, :PART-END and :VALUE. The whole bounds are nil for a continuous
+event. The arguments are not checked. QUERY returns events of this type.
+
+Examples:
+
+```lisp
+(make-event :whole-start 0 :whole-end 1 :part-start 0 :part-end 1/2 :value :a)
+=> #<EVENT :A whole [0, 1) part [0, 1/2)>
+(make-event :part-start 0 :part-end 1 :value 0.5)
+=> #<EVENT 0.5 continuous part [0, 1)>
+```
 
 ### make-pattern
 
 `(fn &optional meta)`
 
-A pattern from the query function FN, (lambda (start end ctx emit)). FN
-calls EMIT, (lambda (ws we ps pe value)), once per event, with every part
-inside [start, end). A function as a value signals fields-error. META is a
-plist for later use. The pattern is unordered, so do-events buffers and sorts
-its events.
+Return a pattern from the query function FN, (lambda (start end ctx emit)).
+FN calls EMIT, (lambda (ws we ps pe value)), once per event, with the whole
+(WS, WE; nil and nil for a continuous event), the part (PS, PE), which lies
+inside [START, END), and the value. A function as a value signals
+FIELDS-ERROR. META is a plist, readable with PATTERN-META. The pattern is
+unordered, so DO-EVENTS buffers and sorts its events.
+
+Examples:
+
+```lisp
+(query (make-pattern
+        (lambda (start end ctx emit)
+          (funcall emit 0 1 start (min end 1) :hit)))
+       0 1/2)
+=> (#<EVENT :HIT whole [0, 1) part [0, 1/2)>)
+```
 
 ### map-cycles
 
 `(fn ctx start end)`
 
-Call (FN n s e) for each cycle piece of [START, END), in order.
+Call (FN n s e) for each cycle piece of [START, END) in CTX, in order. N is
+the cycle's index; S and E are the piece's bounds, the part of the cycle
+inside the span. START and END must be rationals. Return nil.
+
+Examples:
+
+```lisp
+(let ((pieces '()))
+  (map-cycles (lambda (n s e) (push (list n s e) pieces)) (make-context) 2 9)
+  (nreverse pieces))
+=> ((0 2 4) (1 4 8) (2 8 9))
+```
 
 ### map-fields
 
 `(fn f)`
 
-A fields map with the same keys and the values (FN key value).
+Return a fields map with the keys of the fields map F and, for each, the
+value (FN key value).
+
+Examples:
+
+```lisp
+(map-fields (lambda (key value) (* value 2)) (fields :a 1 :b 2))
+=> #<FIELDS :A 2 :B 4>
+```
 
 ### markov
 
@@ -343,7 +636,16 @@ signals pattern-error.
 
 `(a b)`
 
-Keys of A in order, then new keys of B; on a collision B wins.
+Return a fields map of the keys of the fields map A in order, then the new
+keys of the fields map B; on a collision B's value wins and keeps A's position.
+Neither argument is changed.
+
+Examples:
+
+```lisp
+(merge-fields (fields :a 1 :b 2) (fields :b 3 :c 4))
+=> #<FIELDS :A 1 :B 3 :C 4>
+```
 
 ### merge-patterns
 
@@ -411,39 +713,98 @@ palindrome.
 
 `(&rest passages)`
 
-The passages in parallel. The length is the longest.
+Return the passages in parallel, as a passage whose length is the longest.
+At least one passage is required, else PATTERN-ERROR is signalled; an argument
+that is not a passage signals it too.
+
+Examples:
+
+```lisp
+(let ((p (par (passage (pure :a) 4) (passage (pure :b) 2))))
+  (list (passage-length p)
+        (mapcar #'event-value (query p 0 8))
+        (mapcar #'event-part-end (query p 0 8))))
+=> (4 (:A :B) (4 2))
+```
 
 ### pass-number
 
 `nil`
 
-One event per cycle whose value is the context's pass.
+Return a pattern with one event per cycle whose value is the pass of the
+query context, and whose whole is the cycle.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (pass-number) 0 8 (make-context :pass 3)))
+=> (3 3)
+```
 
 ### passage
 
 `(p length)`
 
-P as a finished piece of LENGTH beats (a rational > 0): every event's whole
-and part are clipped to [0, LENGTH), and events outside are dropped.
+Return P as a finished piece of LENGTH beats (a rational > 0): every
+event's whole and part are clipped to [0, LENGTH), and events outside are
+dropped. The result is a pattern whose meta holds :LENGTH. P is made a pattern
+by TO-PATTERN. A LENGTH that is not positive signals BAD-SPAN.
+
+Examples:
+
+```lisp
+(query (passage (seq :a :b) 3) 0 8)
+=> (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 3) part [2, 3)>)
+(pattern-meta (passage (seq :a :b) 3))
+=> (:LENGTH 3)
+```
 
 ### passage-length
 
 `(x)`
 
-The length in beats of the passage X. Signals pattern-error when X is not a
-passage.
+Return the length in beats of the passage X. Signal PATTERN-ERROR when X is
+not a passage.
+
+Examples:
+
+```lisp
+(passage-length (passage (seq :a :b) 3))
+=> 3
+(handler-case (passage-length (pure 1)) (pattern-error () :not-a-passage))
+=> :NOT-A-PASSAGE
+```
 
 ### pattern-meta
 
 `(instance)`
 
-The META plist given when the pattern was made.
+Return the META plist the pattern was made with. A passage keeps its
+length there, under :LENGTH.
+
+Examples:
+
+```lisp
+(pattern-meta (make-pattern (lambda (start end ctx emit) nil) '(:name "x")))
+=> (:NAME "x")
+(pattern-meta (passage (pure 1) 4))
+=> (:LENGTH 4)
+```
 
 ### pattern-p
 
 `(object)`
 
-True when the argument is a pattern.
+Return true when the argument is a pattern.
+
+Examples:
+
+```lisp
+(pattern-p (pure 1))
+=> T
+(pattern-p 1)
+=> NIL
+```
 
 ### perlin
 
@@ -456,14 +817,32 @@ smoothstep 6x^5 - 15x^4 + 10x^3.
 
 `(pred p)`
 
-The events of P whose value satisfies PRED.
+Return the events of P whose value satisfies the predicate PRED. P is made
+a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (pfilter #'evenp (seq 1 2 3 4)) 0 4))
+=> (2 4)
+```
 
 ### pfilter-onsets
 
 `(p)`
 
-The events of P that are onsets: they have a whole that starts where the
-part does.
+Return the events of P that are onsets: they have a whole that starts where
+the part does. P is made a pattern by TO-PATTERN. Fragments cut off by the
+query span, and continuous events, are dropped.
+
+Examples:
+
+```lisp
+(length (query (shift 1/4 (seq :a :b)) 0 4))
+=> 3
+(length (query (pfilter-onsets (shift 1/4 (seq :a :b))) 0 4))
+=> 2
+```
 
 ### ply
 
@@ -477,7 +856,15 @@ continuous event is left as it is.
 
 `(fn p)`
 
-P with each value replaced by (FN value).
+Return P with each value replaced by (FN value). P is made a pattern by
+TO-PATTERN. A function result signals FIELDS-ERROR.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (pmap #'1+ (seq 1 2)) 0 4))
+=> (2 3)
+```
 
 ### pmax
 
@@ -495,14 +882,35 @@ The smaller of A and B, with value-op.
 
 `(value)`
 
-One event per cycle with VALUE, whole = the cycle.
+Return a pattern with one event per cycle, with VALUE as its value and the
+cycle as its whole. A function as VALUE signals FIELDS-ERROR.
+
+Examples:
+
+```lisp
+(query (pure :x) 0 8)
+=> (#<EVENT :X whole [0, 4) part [0, 4)> #<EVENT :X whole [4, 8) part [4, 8)>)
+```
 
 ### query
 
 `(pattern start end &optional (ctx (make-context)))`
 
-The events of PATTERN over [START, END) as a list of event structs, sorted
-stably by part start, then whole start (continuous events first).
+Return the events of PATTERN over [START, END) as a list of events, sorted
+stably by part start, then whole start (continuous events first). PATTERN is
+made a pattern by TO-PATTERN. START and END are rationals with START < END,
+else BAD-SPAN or TIME-NOT-RATIONAL is signalled. CTX defaults to
+(make-context). An error that a pattern's function signals is wrapped as a
+PATTERN-FUNCTION-ERROR; a PATTERN-ERROR passes through.
+
+Examples:
+
+```lisp
+(query (seq :a :b) 0 4)
+=> (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
+(query (pure :a) 1 2)
+=> (#<EVENT :A whole [0, 4) part [1, 2)>)
+```
 
 ### rand
 
@@ -538,7 +946,18 @@ FN applied to each event with probability 1/4.
 
 `(p)`
 
-P queried with pass 0, so every pass repeats the first.
+Return P queried with pass 0, so every pass repeats the first. P is made a
+pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (pass-number) 0 8 (make-context :pass 3)))
+=> (3 3)
+(mapcar #'event-value
+        (query (repeat-each-pass (pass-number)) 0 8 (make-context :pass 3)))
+=> (0 0)
+```
 
 ### rev
 
@@ -573,23 +992,52 @@ P sampled N times per cycle, each sample at the midpoint of its slot.
 
 `(&rest ps)`
 
-The patterns PS in equal slots of each cycle. Child i of k plays its own
-cycle n, mapped onto the i-th k-th of cycle n. Wholes that extend past the slot
-keep their mapped extent; parts are clipped to the slot and the query.
+Return the patterns PS in equal slots of each cycle. Child i of k plays its
+own cycle n, mapped onto the i-th k-th of cycle n. Wholes that extend past the
+slot keep their mapped extent; parts are clipped to the slot and the query.
+Arguments that are not patterns are made so by TO-PATTERN. With no arguments
+the result is silence; with one, that pattern.
+
+Examples:
+
+```lisp
+(query (seq :a :b) 0 4)
+=> (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
+(mapcar #'event-part-start (query (seq :a :b :c) 0 4))
+=> (0 4/3 8/3)
+```
 
 ### shift
 
 `(amount p)`
 
-P moved later by AMOUNT beats (earlier when negative). AMOUNT is a
-rational or a pattern of them, applied with an inner bind.
+Return P moved later by AMOUNT beats (earlier when negative). AMOUNT is a
+rational or a pattern of them, applied with an inner BIND. A float AMOUNT
+signals TIME-NOT-RATIONAL.
+
+Examples:
+
+```lisp
+(query (shift 1 (pure :a)) 0 4)
+=> (#<EVENT :A whole [-3, 1) part [0, 1)> #<EVENT :A whole [1, 5) part [1, 4)>)
+(mapcar #'event-part-start (query (shift -1 (seq :a :b)) 0 4))
+=> (0 1 3)
+```
 
 ### slow
 
 `(factor p)`
 
-P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
-silence) or a pattern of them, applied with an inner bind.
+Return P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0
+gives silence) or a pattern of them, applied with an inner BIND. A negative
+FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+
+Examples:
+
+```lisp
+(query (slow 2 (seq :a :b)) 0 8)
+=> (#<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :B whole [4, 8) part [4, 8)>)
+```
 
 ### some-cycles-by
 
@@ -615,8 +1063,18 @@ REPEAT-EACH-PASS the whole result, FN's output included, repeats pass 0.
 
 `(&rest ps)`
 
-All of the patterns PS at once. Events whose parts start together stay in
-argument order.
+Return all of the patterns PS at once. Events whose parts start together
+stay in argument order. With no arguments the result is silence; with one,
+that pattern.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (stack :a :b) 0 4))
+=> (:A :B)
+(length (query (stack (seq :a :b) (seq :c :d)) 0 4))
+=> 4
+```
 
 ### steps
 
@@ -654,51 +1112,124 @@ AMOUNT cycles)). A slice is a Nth of the context's cycle, whatever its length.
 
 `(&rest passages)`
 
-The passages in sequence, each shifted by the sum of the lengths before it.
-The length is the sum.
+Return the passages in sequence, each shifted by the sum of the lengths
+before it, as a passage whose length is the sum. At least one passage is
+required, else PATTERN-ERROR is signalled; an argument that is not a passage
+signals it too.
+
+Examples:
+
+```lisp
+(let ((p (then (passage (pure :a) 4) (passage (pure :b) 2))))
+  (list (passage-length p)
+        (mapcar #'event-value (query p 0 8))
+        (mapcar #'event-part-start (query p 0 8))))
+=> (6 (:A :B) (0 4))
+```
 
 ### timecat
 
 `(&rest weight-pattern-pairs)`
 
-Like seq, with slot widths proportional to the positive rational weights:
-(timecat w1 p1 w2 p2 ...).
+Return a pattern like SEQ, with slot widths proportional to the positive
+rational weights: (timecat w1 p1 w2 p2 ...). A missing pattern, or a weight
+that is not positive, signals PATTERN-ERROR or BAD-SPAN. With no arguments the
+result is silence.
+
+Examples:
+
+```lisp
+(mapcar #'event-part-end (query (timecat 3 :a 1 :b) 0 4))
+=> (3 4)
+(mapcar #'event-value (query (timecat 3 :a 1 :b) 0 4))
+=> (:A :B)
+```
 
 ### to-pattern
 
 `(x)`
 
-X when it is a pattern, else (pure X). A function signals fields-error.
+Return X when it is a pattern, else (pure X). A function signals
+FIELDS-ERROR.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (to-pattern 5) 0 8))
+=> (5 5)
+(let ((p (pure 1))) (eq p (to-pattern p)))
+=> T
+```
 
 ### tuple
 
 `(&rest values)`
 
-A tuple of VALUES.
+Return a tuple of VALUES, in order.
+
+Examples:
+
+```lisp
+(tuple 60 64 67)
+=> #<TUPLE 60 64 67>
+```
 
 ### tuple-length
 
 `(tuple)`
 
-The number of values in TUPLE.
+Return the number of values in TUPLE.
+
+Examples:
+
+```lisp
+(tuple-length (tuple 60 64 67))
+=> 3
+```
 
 ### tuple-p
 
 `(object)`
 
-True when the argument is a tuple.
+Return true when the argument is a tuple.
+
+Examples:
+
+```lisp
+(tuple-p (tuple 1))
+=> T
+(tuple-p (list 1))
+=> NIL
+```
 
 ### tuple-ref
 
 `(tuple i)`
 
-Element I of TUPLE, wrapping modulo the length.
+Return element I of TUPLE, an integer index that wraps modulo the length.
+Signal PATTERN-ERROR for an empty tuple.
+
+Examples:
+
+```lisp
+(tuple-ref (tuple 60 64 67) 1)
+=> 64
+(tuple-ref (tuple 60 64 67) 4)
+=> 64
+```
 
 ### tuple-values
 
 `(tuple)`
 
-The values of TUPLE as a fresh list.
+Return the values of TUPLE as a fresh list.
+
+Examples:
+
+```lisp
+(tuple-values (tuple 60 64 67))
+=> (60 64 67)
+```
 
 ### undegrade-by
 
@@ -739,8 +1270,20 @@ number: FN on every numeric field. Anything else signals fields-error.
 
 `(a b)`
 
-Value equality: numbers by eql, strings by string=, fields by key set and
-value=, tuples elementwise, otherwise eql.
+Return true when A and B are equal as event values: numbers by eql (so 1
+and 1.0 differ), strings by string=, fields maps by key set and value=
+(insertion order is ignored), tuples elementwise, otherwise eql.
+
+Examples:
+
+```lisp
+(value= (fields :a 1 :b 2) (fields :b 2 :a 1))
+=> T
+(value= (tuple 1 2) (tuple 1 3))
+=> NIL
+(value= 1 1.0)
+=> NIL
+```
 
 ### walk
 
@@ -767,8 +1310,18 @@ integer, B an integer.
 
 `(p cycle)`
 
-P queried with the context's cycle replaced by CYCLE, a positive rational
-or :free.
+Return P queried with the context's cycle replaced by CYCLE, a positive
+rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
+CYCLE signals BAD-SPAN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (cycle-number) 0 8))
+=> (0 1)
+(mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
+=> (0 1 2 3)
+```
 
 ### within
 
@@ -784,7 +1337,21 @@ within [START, END), as fractions of a cycle; the other events are unchanged.
 `(((var) pattern start end &optional ctx) &body body)`
 
 Run BODY with VAR bound to each event of PATTERN over [START, END), in
-query order. The event struct is reused: it is valid only during BODY.
+query order, and return nil. The syntax is
+(do-events ((var) pattern start end [ctx]) body...); CTX defaults to
+(make-context). The event is reused: it is valid only during BODY, so copy
+what is needed out of it. Errors the pattern's functions signal are wrapped as
+in QUERY; errors BODY signals are not.
+
+Examples:
+
+```lisp
+(let ((seen '()))
+  (do-events ((e) (seq :a :b) 0 4)
+    (push (list (event-value e) (event-part-start e)) seen))
+  (nreverse seen))
+=> ((:A 0) (:B 2))
+```
 
 ## Generic functions
 
@@ -796,11 +1363,27 @@ Where the problem is, or nil. For a step-string-error, the 0-based
 character index; for a rhythm-tree-error, the path of the bad element, as a
 list of indices.
 
+Examples:
+
+```lisp
+(handler-case (steps "(a b") (step-string-error (c) (error-position c)))
+=> 0
+(handler-case (rhythm-tree '(1 2 0)) (rhythm-tree-error (c) (error-position c)))
+=> (2)
+```
+
 ### offending-value
 
 `(condition)`
 
 The value that caused a pattern-error, or nil.
+
+Examples:
+
+```lisp
+(handler-case (check-time 0.5) (pattern-error (c) (offending-value c)))
+=> 0.5
+```
 
 ### pattern-error-cause
 
@@ -808,11 +1391,27 @@ The value that caused a pattern-error, or nil.
 
 The original condition wrapped by a pattern-function-error.
 
+Examples:
+
+```lisp
+(handler-case (query (pmap (lambda (x) (/ x 0)) (pure 1)) 0 1)
+  (pattern-function-error (c) (type-of (pattern-error-cause c))))
+=> DIVISION-BY-ZERO
+```
+
 ### pattern-error-context
 
 `(condition)`
 
 The query context of a pattern-error, or nil.
+
+Examples:
+
+```lisp
+(handler-case (cycle-of (make-context :cycle :free) 1)
+  (pattern-error (c) (context-cycle (pattern-error-context c))))
+=> :FREE
+```
 
 ### pattern-error-end
 
@@ -820,17 +1419,43 @@ The query context of a pattern-error, or nil.
 
 The end of the query span of a pattern-error, or nil.
 
+Examples:
+
+```lisp
+(handler-case (query (pure 1) 2 1) (pattern-error (c) (pattern-error-end c)))
+=> 1
+```
+
 ### pattern-error-pattern
 
 `(condition)`
 
 The pattern a pattern-error was signalled for, or nil.
 
+Examples:
+
+```lisp
+(handler-case (query (pmap (lambda (x) (/ x 0)) (pure 1)) 0 1)
+  (pattern-error (c) (pattern-p (pattern-error-pattern c))))
+=> T
+(handler-case (check-time 0.5) (pattern-error (c) (pattern-error-pattern c)))
+=> NIL
+```
+
 ### pattern-error-start
 
 `(condition)`
 
 The start of the query span of a pattern-error, or nil.
+
+Examples:
+
+```lisp
+(handler-case (query (pure 1) 2 1) (pattern-error (c) (pattern-error-start c)))
+=> 2
+(handler-case (check-time 0.5) (pattern-error (c) (pattern-error-start c)))
+=> NIL
+```
 
 ## Variables and symbol macros
 
@@ -849,7 +1474,16 @@ A continuous pattern rising from 0 to 1 over each cycle.
 
 ### silence
 
-The pattern with no events.
+The pattern with no events. Querying it gives nil.
+
+Examples:
+
+```lisp
+(query silence 0 4)
+=> NIL
+(mapcar #'event-value (query (seq :a silence :b) 0 4))
+=> (:A :B)
+```
 
 ### sine
 
@@ -871,54 +1505,141 @@ A continuous triangle wave: 0 rising to 1 at mid-cycle and back to 0.
 
 A span or time parameter was out of range: an empty or
 reversed query span, a negative fast/slow factor, a bad cycle length or loop.
+PATTERN-ERROR-START and PATTERN-ERROR-END hold the span when there is one.
+
+Examples:
+
+```lisp
+(handler-case (query (pure 1) 2 1) (bad-span (c) (pattern-error-start c)))
+=> 2
+(handler-case (fast -1 (pure 1)) (bad-span (c) (offending-value c)))
+=> -1
+```
 
 ### fields-error
 
 A fields map or an event value was malformed, for example a
 function inside an event, an odd key-value list or a non-keyword key.
 
+Examples:
+
+```lisp
+(handler-case (fields :a) (fields-error (c) (offending-value c)))
+=> (:A)
+(handler-case (pure #'car) (fields-error () :signalled))
+=> :SIGNALLED
+```
+
 ### no-cycle
 
 A cycle was asked of a context whose cycle is :free.
+PATTERN-ERROR-CONTEXT holds that context.
+
+Examples:
+
+```lisp
+(handler-case (cycle-of (make-context :cycle :free) 1)
+  (no-cycle (c) (context-cycle (pattern-error-context c))))
+=> :FREE
+```
 
 ### pattern-error
 
 The root of every error this library signals. Its readers
 give the detail text, the pattern, the span, the context and the offending
-value, each nil when not known.
+value, each nil when not known. The report prints the detail, then the
+pattern, span and value when known.
+
+Examples:
+
+```lisp
+(handler-case (error 'pattern-error :detail "boom")
+  (pattern-error (c) (princ-to-string c)))
+=> "boom"
+(handler-case (query (pure 1) 2 1) (pattern-error () :signalled))
+=> :SIGNALLED
+```
 
 ### pattern-function-error
 
 An error that is not a pattern-error was signalled by a
-user function during a query. PATTERN-ERROR-CAUSE is the original condition.
+user function during a query. PATTERN-ERROR-CAUSE is the original condition;
+the pattern, span and context are those of the query.
+
+Examples:
+
+```lisp
+(handler-case (query (pmap (lambda (x) (/ x 0)) (pure 1)) 0 1)
+  (pattern-function-error (c) (type-of (pattern-error-cause c))))
+=> DIVISION-BY-ZERO
+```
 
 ### rhythm-tree-error
 
 A rhythm tree could not be parsed or was malformed.
-ERROR-POSITION is the path
-of the bad element, as a list of indices, or nil.
+ERROR-POSITION is the path of the bad element, as a list of indices, or nil.
+
+Examples:
+
+```lisp
+(handler-case (rhythm-tree '(1 2 0)) (rhythm-tree-error (c) (error-position c)))
+=> (2)
+```
 
 ### step-string-error
 
 A step string could not be parsed. ERROR-POSITION is the
 0-based character index of the problem, or nil.
 
+Examples:
+
+```lisp
+(handler-case (steps "(a b") (step-string-error (c) (error-position c)))
+=> 0
+```
+
 ### time-not-rational
 
 A time value was not an exact rational (a float, infinity,
-NaN or a non-number).
+NaN or a non-number). CHECK-TIME signals it; the detail suggests the rational
+to use in place of a float.
+
+Examples:
+
+```lisp
+(handler-case (check-time 0.5) (time-not-rational (c) (offending-value c)))
+=> 0.5
+```
 
 ## Classes and types
 
 ### fields
 
 A fields map: an immutable ordered map from keyword keys to values. Make
-one with the function FIELDS.
+one with the function FIELDS. Keys keep their insertion order.
+
+Examples:
+
+```lisp
+(typep (fields :note 60) 'fields)
+=> T
+(typep (list :note 60) 'fields)
+=> NIL
+```
 
 ### tuple
 
 A tuple: an immutable sequence of values, read as a chord by notation.
 Make one with the function TUPLE.
+
+Examples:
+
+```lisp
+(typep (tuple 60 64 67) 'tuple)
+=> T
+(typep (list 60 64 67) 'tuple)
+=> NIL
+```
 
 ---
 

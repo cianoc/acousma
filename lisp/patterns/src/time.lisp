@@ -3,7 +3,15 @@
 (in-package #:nami-patterns)
 
 (defun check-time (x)
-  "Return X when it is an exact rational, else signal time-not-rational."
+  "Return X when it is an exact rational, else signal TIME-NOT-RATIONAL.
+A float, infinity, NaN or non-number is not a time; for a finite float the
+detail names the rational to write instead.
+
+Examples:
+(check-time 3/2)
+=> 3/2
+(handler-case (check-time 0.5) (time-not-rational () :signalled))
+=> :SIGNALLED"
   (cond ((typep x 'rational) x)
         ((and (floatp x) (or (sb-ext:float-infinity-p x) (sb-ext:float-nan-p x)))
          (error 'time-not-rational
@@ -26,18 +34,46 @@
   (loop nil :read-only t))
 
 (setf (documentation 'context-cycle 'function)
-      "The context's cycle length in beats (a positive rational), or :free."
+      "The context's cycle length in beats (a positive rational), or :free.
+
+Examples:
+(context-cycle (make-context))
+=> 4
+(context-cycle (make-context :cycle :free))
+=> :FREE"
       (documentation 'context-seed 'function)
-      "The context's random seed, an integer."
+      "The context's random seed, an integer.
+
+Examples:
+(context-seed (make-context :seed 7))
+=> 7"
       (documentation 'context-pass 'function)
-      "The context's pass number, an integer >= 0."
+      "The context's pass number, an integer >= 0.
+
+Examples:
+(context-pass (make-context :pass 2))
+=> 2"
       (documentation 'context-loop 'function)
-      "The context's loop region, nil or a cons (start . end) of beats.")
+      "The context's loop region, nil or a cons (start . end) of beats.
+
+Examples:
+(context-loop (make-context :loop '(0 . 8)))
+=> (0 . 8)
+(context-loop (make-context))
+=> NIL")
 
 (defun make-context (&key (cycle 4) (seed 0) (pass 0) loop)
-  "A query context. CYCLE is a positive rational number of beats or :free,
-SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
-(start . end) with start < end."
+  "Return a query context. CYCLE is a positive rational number of beats or
+:free, SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
+(start . end) with start < end. The defaults are a 4-beat cycle, seed 0,
+pass 0 and no loop. A bad argument signals BAD-SPAN or PATTERN-ERROR; a float
+cycle signals TIME-NOT-RATIONAL.
+
+Examples:
+(context-cycle (make-context :cycle 2))
+=> 2
+(handler-case (make-context :cycle 0) (bad-span () :signalled))
+=> :SIGNALLED"
   (unless (eq cycle :free)
     (check-time cycle)
     (unless (plusp cycle)
@@ -60,7 +96,14 @@ SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
 
 (defun context-with (ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx))
                            (pass (context-pass ctx)) (loop (context-loop ctx)))
-  "A copy of CTX with the given slots changed."
+  "Return a copy of CTX with the given slots changed. Slots not given keep
+their value in CTX; the new values are checked as by MAKE-CONTEXT.
+
+Examples:
+(context-cycle (context-with (make-context) :cycle 2))
+=> 2
+(context-seed (context-with (make-context :seed 5) :cycle 2))
+=> 5"
   (make-context :cycle cycle :seed seed :pass pass :loop loop))
 
 (defun cycle-length (ctx)
@@ -71,7 +114,14 @@ SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
     c))
 
 (defun cycle-of (ctx time)
-  "The integer index of the cycle containing TIME."
+  "Return the integer index of the cycle of CTX containing TIME, a rational.
+Signal NO-CYCLE when the cycle of CTX is :free.
+
+Examples:
+(cycle-of (make-context) 9)
+=> 2
+(cycle-of (make-context :cycle 1) -1/2)
+=> -1"
   (values (floor (check-time time) (cycle-length ctx))))
 
 (defun check-cycle-index (n)
@@ -81,11 +131,21 @@ SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
   n)
 
 (defun cycle-start (ctx n)
-  "The start, in beats, of cycle N, an integer."
+  "Return the start, in beats, of cycle N, an integer, in CTX.
+
+Examples:
+(cycle-start (make-context) 2)
+=> 8
+(cycle-start (make-context :cycle 3/2) 2)
+=> 3"
   (* (check-cycle-index n) (cycle-length ctx)))
 
 (defun cycle-end (ctx n)
-  "The end, in beats, of cycle N, an integer."
+  "Return the end, in beats, of cycle N, an integer, in CTX.
+
+Examples:
+(cycle-end (make-context) 2)
+=> 12"
   (* (1+ (check-cycle-index n)) (cycle-length ctx)))
 
 (defun cycle-length-of (ctx n)
@@ -93,7 +153,15 @@ SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
   (- (cycle-end ctx n) (cycle-start ctx n)))
 
 (defun map-cycles (fn ctx start end)
-  "Call (FN n s e) for each cycle piece of [START, END), in order."
+  "Call (FN n s e) for each cycle piece of [START, END) in CTX, in order. N is
+the cycle's index; S and E are the piece's bounds, the part of the cycle
+inside the span. START and END must be rationals. Return nil.
+
+Examples:
+(let ((pieces '()))
+  (map-cycles (lambda (n s e) (push (list n s e) pieces)) (make-context) 2 9)
+  (nreverse pieces))
+=> ((0 2 4) (1 4 8) (2 8 9))"
   (check-time start)
   (check-time end)
   (let ((len (cycle-length ctx)))
