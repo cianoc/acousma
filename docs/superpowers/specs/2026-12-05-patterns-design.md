@@ -1,6 +1,6 @@
 # Nami Patterns, Timelines and Scores — Design
 
-Status: draft for review (2026-12-05). Approach C was chosen: a separate track of plans that starts now, beside the engine work.
+Status: approved by the user (2026-12-05). Approach C was chosen: a separate track of plans that starts now, beside the engine work.
 
 ## Intent
 
@@ -51,7 +51,7 @@ Why: SuperCollider's pattern system becomes inconsistent and hard to reason abou
 - **The engine spec (`docs/spec.md`) is authoritative** for clocks, tempo maps, meter maps, transport, tuning objects and scheduling. This design adds to it only where stated in "Engine changes".
 - **Exact time.** All positions and durations are Lisp rationals (beats). Seconds and samples appear only in renderers.
 - **SBCL, Parachute for tests,** and the project's standing rules (spec changes approved first; never weaken a test; Linux check per plan).
-- **Licensing:** GPL-compatible, like the engine.
+- **Licence:** GPL-3.0-or-later, as for the whole project.
 
 ## Approaches considered
 

@@ -9,7 +9,7 @@
 - A pattern is a struct holding one query function `(lambda (start end ctx emit))`. It calls `emit` once per event with five values `(whole-start whole-end part-start part-end value)`, so combinators pass events along without building event structs or intermediate lists. `query` collects the emitted events into a sorted list of `event` structs; `do-events` streams them with no collection.
 - Time is in beats, always exact rationals. Everything that needs a cycle asks the context through one API (`cycle-of`, `cycle-start`, `cycle-end`). In P1 the context holds a fixed cycle length; in P2 the timeline answers the same calls with its bars.
 
-**Tech Stack:** SBCL 2.6.11 (pinned in `tools/sbcl-version`), ASDF, Parachute, `sb-thread` (for the generator cache lock). No other libraries.
+**Tech Stack:** SBCL 2.6.11 (pinned in `lisp/patterns/sbcl-version`), ASDF, Parachute, `sb-thread` (for the generator cache lock). No other libraries.
 
 **Spec:** `docs/superpowers/specs/2026-12-05-patterns-design.md` (the design; authoritative for this track). Relevant sections: "Time and events", "Beats, bars and cycles" (cycle part only), "Combining patterns", "Rhythm" (not mini-notation), "Generators", "Garbage", "Packaging", "Errors" (conditions only). Where this plan and the design disagree, the design wins, except where this plan says "Spec note".
 
@@ -29,13 +29,14 @@ Not in P1: timelines, meters, tempo, swing levels, pitch, scales, harmony, mini-
 6. **Tuples stay values until `expand-tuples`.** Arithmetic broadcasts over tuples. Renderers call `expand-tuples` (P3); notation reads tuples as chords (P4).
 7. **Generators under a loop** need every queried position inside the loop region; a position outside it signals `pattern-error`. P2 defines generators across loop entry and `locate`.
 8. **Garbage target.** P1 measures bytes consed per event and proposes a target to the user; the agreed number goes into the design's "Garbage" section in the same commit (Task 11).
-9. **Licence.** The `.asd` declares the same `:license` string as `lisp/acousma.asd` ("Proprietary") until the user decides the project licence (the design says GPL-compatible).
+9. **P1 pins SBCL itself.** `tools/sbcl-version` and `tools/ci-setup.sh` exist only on the engine's unmerged plan-3a branch, and P1 merges independently of it. So P1 has its own pin, `lisp/patterns/sbcl-version` (`2.6.11`, the same version), and its own CI setup, `lisp/patterns/ci-setup.sh`. Once both tracks are on `main`, a later plan can point these at the engine's files.
 
 ## Global Constraints
 
-- **SBCL:** exactly the version in `tools/sbcl-version` (`2.6.11`). `lisp/patterns/test.sh` refuses any other. In the Linux VM, pass `SBCL=$HOME/sbcl/bin/sbcl` (non-interactive shells don't have it on `PATH`).
+- **SBCL:** exactly the version in `lisp/patterns/sbcl-version` (`2.6.11`). `lisp/patterns/test.sh` refuses any other. In the Linux VM, pass `SBCL=$HOME/sbcl/bin/sbcl` (non-interactive shells don't have it on `PATH`).
 - **Tests:** Parachute. Run everything with `lisp/patterns/test.sh` from the repository root; it exits nonzero on any failure.
-- **Files:** this track writes only under `lisp/patterns/`, `docs/superpowers/plans/2026-12-05-patterns-p1-core.md`, `docs/roadmap-patterns.md`, `docs/superpowers/specs/2026-12-05-patterns-design.md` (approved changes only) and `.github/workflows/patterns.yml`. Never edit `engine/`, `harness/`, `lisp/src/`, `lisp/measure/`, `lisp/tests/`, `lisp/acousma.asd`, `Makefile`, `.github/workflows/ci.yml`, `docs/spec.md` or `docs/roadmap.md`. Stage files by explicit path.
+- **Licence:** GPL-3.0-or-later. The `.asd` says `:license "GPL-3.0-or-later"`; the repository root gets `LICENSE` with the GPLv3 text (Task 1).
+- **Files:** this track writes only under `lisp/patterns/`, `docs/superpowers/plans/2026-12-05-patterns-p1-core.md`, `docs/roadmap-patterns.md`, `docs/superpowers/specs/2026-12-05-patterns-design.md` (approved changes only), `LICENSE` and `.github/workflows/patterns.yml`. Never edit `engine/`, `harness/`, `lisp/src/`, `lisp/measure/`, `lisp/tests/`, `lisp/acousma.asd`, `Makefile`, `.github/workflows/ci.yml`, `docs/spec.md` or `docs/roadmap.md`. Stage files by explicit path.
 - **No engine dependency:** `nami-patterns` depends on nothing but SBCL contribs; tests add Parachute only.
 - **Exact time:** every time value (span bounds, `fast`/`slow`/`shift` factors, lengths, cycle length) is a Lisp `rational`. A float, or any non-rational, where a time is expected signals `time-not-rational`. Values (field contents, signal outputs) may be floats.
 - **Purity:** a query is a pure function of `(pattern, span, context)`. The generator checkpoint cache is the only mutable state, and it never changes a result.
@@ -58,7 +59,9 @@ Not in P1: timelines, meters, tempo, swing levels, pitch, scales, harmony, mini-
 ```
 lisp/patterns/
   nami-patterns.asd        ; nami-patterns, nami-patterns/tests, nami-patterns/bench
+  sbcl-version             ; the pinned SBCL version, 2.6.11
   test.sh                  ; pinned-SBCL test runner; `test.sh bench` runs the benchmark
+  ci-setup.sh              ; installs pinned SBCL, Quicklisp and Parachute for CI
   src/package.lisp         ; package and exports
   src/conditions.lisp      ; pattern-error and its subclasses
   src/time.lisp            ; time checks, context, cycle API
@@ -74,6 +77,7 @@ lisp/patterns/
   src/generators.lisp      ; unfold, counter, walk, markov
   bench/bench.lisp         ; garbage benchmark
   tests/package.lisp, tests/helpers.lisp, tests/<area>-tests.lisp
+LICENSE                    ; GPLv3 text
 docs/roadmap-patterns.md
 .github/workflows/patterns.yml
 ```
@@ -86,21 +90,22 @@ docs/roadmap-patterns.md
 
 ---
 
-### Task 1: System, runner and roadmap
+### Task 1: System, runner, licence and roadmap
 
 **Files:**
-- Create: `lisp/patterns/nami-patterns.asd`, `lisp/patterns/test.sh`, `lisp/patterns/src/package.lisp`, `lisp/patterns/tests/package.lisp`, `lisp/patterns/tests/helpers.lisp`, `lisp/patterns/tests/smoke-tests.lisp`, `docs/roadmap-patterns.md`
+- Create: `LICENSE`, `lisp/patterns/sbcl-version`, `lisp/patterns/nami-patterns.asd`, `lisp/patterns/test.sh`, `lisp/patterns/src/package.lisp`, `lisp/patterns/tests/package.lisp`, `lisp/patterns/tests/helpers.lisp`, `lisp/patterns/tests/smoke-tests.lisp`, `docs/roadmap-patterns.md`
 
 **Interfaces:**
-- Produces: the systems `nami-patterns` (`:pathname "src/"`, `:serial t`), `nami-patterns/tests` (depends on `nami-patterns` and `parachute`; `test-op` runs `(parachute:test :nami-patterns/tests)` and signals an error unless the status is `:passed`, as `lisp/acousma.asd` does), `nami-patterns/bench`. Test package `nami-patterns/tests`, with all tests defined under the parent test `nami-patterns/tests`. Every later task appends its files to the `:components` lists.
-- `lisp/patterns/test.sh [bench]`: `SBCL` defaults to `sbcl`. It compares `$SBCL --version` against `tools/sbcl-version` and exits 1 with the message `SBCL version mismatch: <path> is '<have>', but this repository requires exactly <pinned> (tools/sbcl-version).` It then runs `$SBCL --noinform --non-interactive`, loads the `.asd` with `asdf:load-asd` (path relative to the repository root), and runs `(asdf:test-system :nami-patterns)`, exiting 1 on any error. With `bench`, it loads `nami-patterns/bench` and calls `(nami-patterns/bench:run)` instead.
+- Produces: the systems (each with `:license "GPL-3.0-or-later"`) `nami-patterns` (`:pathname "src/"`, `:serial t`), `nami-patterns/tests` (depends on `nami-patterns` and `parachute`; `test-op` runs `(parachute:test :nami-patterns/tests)` and signals an error unless the status is `:passed`, as `lisp/acousma.asd` does), `nami-patterns/bench`. Test package `nami-patterns/tests`, with all tests defined under the parent test `nami-patterns/tests`. Every later task appends its files to the `:components` lists.
+- `lisp/patterns/test.sh [bench]`: `SBCL` defaults to `sbcl`. It compares `$SBCL --version` against `lisp/patterns/sbcl-version` and exits 1 with the message `SBCL version mismatch: <path> is '<have>', but nami-patterns requires exactly <pinned> (lisp/patterns/sbcl-version).` It then runs `$SBCL --noinform --non-interactive`, loads the `.asd` with `asdf:load-asd` (path relative to the repository root), and runs `(asdf:test-system :nami-patterns)`, exiting 1 on any error. With `bench`, it loads `nami-patterns/bench` and calls `(nami-patterns/bench:run)` instead.
 
 - [ ] **Step 1:** Write `smoke-tests.lisp` with test `package-loads`: `(find-package :nami-patterns)` is non-nil.
 - [ ] **Step 2:** Run `lisp/patterns/test.sh`. Expected: it fails, because the system doesn't exist yet.
 - [ ] **Step 3:** Create the `.asd`, both packages, `helpers.lisp` (the `evs` helpers above, written against the names in Tasks 2–3; until they exist, leave them out of the components list) and `test.sh` (executable).
 - [ ] **Step 4:** Run `lisp/patterns/test.sh`. Expected: passes. Run `SBCL=/bin/echo lisp/patterns/test.sh`. Expected: exit 1 with the mismatch message.
 - [ ] **Step 5:** Write `docs/roadmap-patterns.md`: one paragraph on the track (design path, branch names `patterns-p1-…` to `patterns-p5-…`, one PR per plan, plans written after the previous one merges), then the P1–P5 table copied from the design's "Plan sequence", with this plan's path in the P1 row and a note that P1 also takes Tidal's transformations and signals.
-- [ ] **Step 6:** Commit: `git add lisp/patterns docs/roadmap-patterns.md && git commit -m "patterns: nami-patterns system, test runner, roadmap"`
+- [ ] **Step 6:** Add `LICENSE`: copy the GPLv3 text from a local GNU package (for example `/opt/homebrew/Cellar/coreutils/*/COPYING`), and check that `shasum -a 256 LICENSE` is `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986` (the text at gnu.org/licenses/gpl-3.0.txt). If no local copy matches, stop and ask the user before downloading it.
+- [ ] **Step 7:** Commit: `git add LICENSE lisp/patterns docs/roadmap-patterns.md && git commit -m "patterns: nami-patterns system, test runner, licence, roadmap"`
 
 ### Task 2: Time, context, values and events
 
@@ -109,7 +114,7 @@ docs/roadmap-patterns.md
 
 **Interfaces:**
 - Conditions: `pattern-error` (base, `error`), readers `pattern-error-pattern`, `pattern-error-start`, `pattern-error-end`, `pattern-error-context` (each may be nil). Subclasses: `time-not-rational` (reader `offending-value`), `bad-span`, `no-cycle`, `fields-error`, `pattern-function-error` (reader `pattern-error-cause`), `step-string-error` and `rhythm-tree-error` (reader `error-position`). Every report names the pattern (if known), the span and the offending value.
-- `(check-time x) → x`, or signals `time-not-rational`.
+- `(check-time x) → x`, or signals `time-not-rational`. For a float, the report suggests the exact form from `rationalize`: `time must be an exact rational: use 1/2, not 0.5`. For any other non-rational: `time must be an exact rational, got :A`.
 - `(make-context &key (cycle 4) (seed 0) (pass 0) loop) → context`. Readers: `context-cycle`, `context-seed`, `context-pass`, `context-loop`. `(context-with ctx &key cycle seed pass loop) → context`, a copy with the given slots changed.
 - Cycle API: `(cycle-of ctx time) → integer` (floor); `(cycle-start ctx n) → rational`; `(cycle-end ctx n) → rational`. All signal `no-cycle` when the cycle is `:free`. `(map-cycles fn ctx start end)` calls `(fn n s e)` for each cycle piece of `[start, end)`, in order.
 - `(fields &rest key-value-pairs) → fields` (keys are keywords; a duplicate key signals `fields-error`); `(field f key &optional default)`; `(fields-keys f) → list` in insertion order; `(merge-fields a b) → fields` (keys of `a` in order, then new keys of `b`; on a collision `b` wins); `(fields-p x)`; `(map-fields fn f) → fields`, which calls `(fn key value)`. There are no setters.
@@ -119,6 +124,7 @@ docs/roadmap-patterns.md
 
 - [ ] **Step 1:** Write the tests.
   - `check-time-accepts-rationals`: `(check-time 3/4)` is `3/4`; `(check-time 0.5)` and `(check-time 1d0)` signal `time-not-rational`.
+  - `float-time-suggests-exact`: the report of `(check-time 0.5)` contains `use 1/2, not 0.5`; of `(check-time 0.1)`, `use 1/10, not 0.1`; of `(check-time :a)`, `got :A`.
   - `cycle-api`: with `(make-context :cycle 4)`: `(cycle-of ctx 7/2)` is 0, `(cycle-of ctx 8)` is 2, `(cycle-of ctx -1/2)` is -1, `(cycle-start ctx 2)` is 8, `(cycle-end ctx 2)` is 12. With `:cycle 7/2`: `(cycle-of ctx 7)` is 2.
   - `map-cycles-splits`: `[0, 9)` at cycle 4 gives `((0 0 4) (1 4 8) (2 8 9))`; `[-1, 1)` at cycle 1 gives `((-1 -1 0) (0 0 1))`.
   - `free-cycle`: `(cycle-of (make-context :cycle :free) 0)` signals `no-cycle`; `(make-context :cycle 0.5)` signals `time-not-rational`; `(make-context :cycle 0)` signals `bad-span`.
@@ -471,16 +477,20 @@ result = concat(xs) ++ concat(ys)
 
 ### Task 12: Linux check, CI and PR
 
+P1 merges on its own: it does not wait for engine plan 3a.
+
 **Files:**
-- Create: `.github/workflows/patterns.yml`
-- Modify: `docs/superpowers/specs/2026-12-05-patterns-design.md` (status line, with the user's approval).
+- Create: `lisp/patterns/ci-setup.sh`, `.github/workflows/patterns.yml`
 
 **Interfaces:**
-- The workflow `patterns`: on push and pull_request, on `ubuntu-latest`. It reads `tools/sbcl-version`, caches `~/acousma-tools` as `ci.yml` does, runs `tools/ci-setup.sh "$HOME/acousma-tools"` and appends its `path` file to `$GITHUB_PATH`, then runs `lisp/patterns/test.sh` and `lisp/patterns/test.sh bench`.
+- `lisp/patterns/ci-setup.sh <install-dir>` (Linux amd64) installs, into `<install-dir>`:
+  - the SBCL release named in `lisp/patterns/sbcl-version`, from sbcl.org's binary at `https://downloads.sourceforge.net/project/sbcl/sbcl/<v>/sbcl-<v>-x86-64-linux-binary.tar.bz2`, installed with `INSTALL_ROOT=<dir>/sbcl-<v> sh install.sh`;
+  - Quicklisp, with `parachute` loaded once.
 
-- [ ] **Step 1:** Check that engine plan 3a (which adds `.github/workflows/ci.yml` and `tools/ci-setup.sh`) is merged into `upstream/main`. If it isn't, stop and tell the user. Otherwise: `git fetch upstream && git rebase upstream/main`, then run `lisp/patterns/test.sh`. Expected: pass.
-- [ ] **Step 2:** Write `.github/workflows/patterns.yml`, then commit: `git add .github/workflows/patterns.yml && git commit -m "ci: patterns track tests"`
-- [ ] **Step 3:** Linux check: `orb -m acousma-linux bash -c 'rm -rf ~/nami-patterns-check && git clone -b patterns-p1-core /Users/cianoconnor/Projects/acousma ~/nami-patterns-check && cd ~/nami-patterns-check && SBCL=$HOME/sbcl/bin/sbcl lisp/patterns/test.sh && SBCL=$HOME/sbcl/bin/sbcl lisp/patterns/test.sh bench'`. Expected: all tests pass, and the bench lines print. Record the Linux bench numbers next to the macOS ones in the PR.
-- [ ] **Step 4:** Push the branch to `upstream` and wait for the `patterns` and `CI` workflows. Expected: both green.
-- [ ] **Step 5:** Propose to the user changing the design's status line to "Approved (2026-12-05)". On approval, commit it.
-- [ ] **Step 6:** Open the PR with superpowers:finishing-a-development-branch. The PR body lists: the Spec notes, the bench numbers (macOS and Linux), the agreed garbage target, and the roadmap-patterns P1 row marked done.
+  It writes `~/.sbclrc` to load Quicklisp, skips anything already installed (CI caches the directory), and writes `<install-dir>/path` with SBCL's `bin` directory.
+- The workflow `patterns`: on push and pull_request, on `ubuntu-latest`. It reads `lisp/patterns/sbcl-version`, caches `~/nami-patterns-tools` keyed on that version and the hash of `ci-setup.sh`, runs `lisp/patterns/ci-setup.sh "$HOME/nami-patterns-tools"`, appends its `path` file to `$GITHUB_PATH`, then runs `lisp/patterns/test.sh` and `lisp/patterns/test.sh bench`.
+
+- [ ] **Step 1:** Write both files, then commit: `git add lisp/patterns/ci-setup.sh .github/workflows/patterns.yml && git commit -m "ci: patterns track tests"`
+- [ ] **Step 2:** Linux check: `orb -m acousma-linux bash -c 'rm -rf ~/nami-patterns-check && git clone -b patterns-p1-core /Users/cianoconnor/Projects/acousma ~/nami-patterns-check && cd ~/nami-patterns-check && SBCL=$HOME/sbcl/bin/sbcl lisp/patterns/test.sh && SBCL=$HOME/sbcl/bin/sbcl lisp/patterns/test.sh bench'`. Expected: all tests pass, and the bench lines print. Record the Linux bench numbers.
+- [ ] **Step 3:** Push the branch to `upstream` and wait for the `patterns` workflow. Expected: green. A failure is fixed on the branch (never by weakening a test), then pushed again.
+- [ ] **Step 4:** Open the PR with superpowers:finishing-a-development-branch. The PR body lists: the Spec notes, the bench numbers (macOS and Linux), the agreed garbage target, and the roadmap-patterns P1 row marked done.
