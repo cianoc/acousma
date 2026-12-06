@@ -2,7 +2,10 @@ name: patterns
 
 on:
   push:
+    branches: [main, 'patterns-*']
+    paths: ['lisp/patterns/**', '.github/workflows/patterns.yml']
   pull_request:
+    paths: ['lisp/patterns/**', '.github/workflows/patterns.yml']
 
 jobs:
   test:
