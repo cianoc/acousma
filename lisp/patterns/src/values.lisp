@@ -102,7 +102,8 @@ Examples:
 value (FN key value).
 
 Examples:
-(map-fields (lambda (key value) (* value 2)) (fields :a 1 :b 2))
+(map-fields (lambda (key value) (declare (ignore key)) (* value 2))
+            (fields :a 1 :b 2))
 => #<FIELDS :A 2 :B 4>"
   (%make-fields (copy-seq (%fields-keys f))
                 (map 'simple-vector fn (%fields-keys f) (%fields-vals f))))

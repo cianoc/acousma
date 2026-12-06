@@ -149,11 +149,14 @@ Examples:
 
 `(instance)`
 
-The context's pass number, an integer >= 0.
+The context's pass number, an integer >= 0; 0 for a context made without
+one.
 
 Examples:
 
 ```lisp
+(context-pass (make-context))
+=> 0
 (context-pass (make-context :pass 2))
 => 2
 ```
@@ -162,11 +165,13 @@ Examples:
 
 `(instance)`
 
-The context's random seed, an integer.
+The context's random seed, an integer; 0 for a context made without one.
 
 Examples:
 
 ```lisp
+(context-seed (make-context))
+=> 0
 (context-seed (make-context :seed 7))
 => 7
 ```
@@ -587,6 +592,7 @@ Examples:
 ```lisp
 (query (make-pattern
         (lambda (start end ctx emit)
+          (declare (ignore ctx))
           (funcall emit 0 1 start (min end 1) :hit)))
        0 1/2)
 => (#<EVENT :HIT whole [0, 1) part [0, 1/2)>)
@@ -619,7 +625,8 @@ value (FN key value).
 Examples:
 
 ```lisp
-(map-fields (lambda (key value) (* value 2)) (fields :a 1 :b 2))
+(map-fields (lambda (key value) (declare (ignore key)) (* value 2))
+            (fields :a 1 :b 2))
 => #<FIELDS :A 2 :B 4>
 ```
 
@@ -785,7 +792,9 @@ length there, under :LENGTH.
 Examples:
 
 ```lisp
-(pattern-meta (make-pattern (lambda (start end ctx emit) nil) '(:name "x")))
+(pattern-meta (make-pattern (lambda (start end ctx emit)
+                              (declare (ignore start end ctx emit)))
+                            '(:name "x")))
 => (:NAME "x")
 (pattern-meta (passage (pure 1) 4))
 => (:LENGTH 4)

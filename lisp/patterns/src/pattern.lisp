@@ -46,7 +46,9 @@ Examples:
 length there, under :LENGTH.
 
 Examples:
-(pattern-meta (make-pattern (lambda (start end ctx emit) nil) '(:name \"x\")))
+(pattern-meta (make-pattern (lambda (start end ctx emit)
+                              (declare (ignore start end ctx emit)))
+                            '(:name \"x\")))
 => (:NAME \"x\")
 (pattern-meta (passage (pure 1) 4))
 => (:LENGTH 4)")
@@ -68,6 +70,7 @@ unordered, so DO-EVENTS buffers and sorts its events.
 Examples:
 (query (make-pattern
         (lambda (start end ctx emit)
+          (declare (ignore ctx))
           (funcall emit 0 1 start (min end 1) :hit)))
        0 1/2)
 => (#<EVENT :HIT whole [0, 1) part [0, 1/2)>)"

@@ -8,7 +8,7 @@
   (:export #:twice #:wrong #:boom #:no-doc #:no-examples #:parsed #:engine-only
            #:with-thing #:describe-it #:*level* #:the-level #:fixture-error
            #:thing #:bare-class #:bare-condition #:*bare-var* #:bare-sm #:plain-var
-           #:plain-class #:plain-condition #:dual #:reader-bomb))
+           #:plain-class #:plain-condition #:dual #:reader-bomb #:unused-var))
 
 (in-package #:nami-doc-tools-fixture)
 
@@ -31,6 +31,13 @@ Examples:
 (twice 4)
 => 8"
   (* 2 x))
+
+(defun unused-var ()
+  "Example whose lambda has an unused variable.
+Examples:
+(funcall (lambda (x) 1) 2)
+=> 1"
+  nil)
 
 (defun wrong (x)
   "Wrong example.
@@ -176,6 +183,9 @@ Examples:
     (let ((failures (run-doc-examples *fixture* :symbols '("boom"))))
       (is = 1 (length failures))
       (true (typep (fourth (first failures)) 'error)))
+    (let ((failures (run-doc-examples *fixture* :symbols '("unused-var"))))
+      (is = 1 (length failures))
+      (true (typep (fourth (first failures)) 'style-warning)))
     (is equal nil (run-doc-examples *fixture* :symbols '("engine-only")))
     (is = 1 (length (run-doc-examples *fixture* :symbols '("engine-only") :engine t)))
     (setf (symbol-value (funcall sym "*LEVEL*")) 0)

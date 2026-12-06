@@ -42,15 +42,20 @@ Examples:
 (context-cycle (make-context :cycle :free))
 => :FREE"
       (documentation 'context-seed 'function)
-      "The context's random seed, an integer.
+      "The context's random seed, an integer; 0 for a context made without one.
 
 Examples:
+(context-seed (make-context))
+=> 0
 (context-seed (make-context :seed 7))
 => 7"
       (documentation 'context-pass 'function)
-      "The context's pass number, an integer >= 0.
+      "The context's pass number, an integer >= 0; 0 for a context made without
+one.
 
 Examples:
+(context-pass (make-context))
+=> 0
 (context-pass (make-context :pass 2))
 => 2"
       (documentation 'context-loop 'function)

@@ -137,12 +137,22 @@ SYMBOL may be a name, looked up in that package."
 (defun run-example (form-string expected package)
   "Run one example. Return NIL when it passes, else (list actual-or-condition)."
   (handler-case
-      (let* ((form (let ((*package* package) (*read-eval* nil))
+      (let* ((warned nil)
+             (form (let ((*package* package) (*read-eval* nil))
                      (read-from-string form-string)))
              (value (let ((*package* package)
                           (*standard-output* (make-broadcast-stream))
                           (*error-output* (make-broadcast-stream)))
-                      (eval form))))
+                      ;; Any warning, style-warnings included, fails the
+                      ;; example. Record the first and muffle it, so the
+                      ;; compiler finishes and the caller's compilation
+                      ;; unit does not count it.
+                      (handler-bind ((warning (lambda (w)
+                                                (unless warned (setf warned w))
+                                                (muffle-warning w))))
+                        (eval form)))))
+        (when warned
+          (return-from run-example (list warned)))
         (when expected
           (let ((actual (printed value package)))
             (unless (string= actual expected)
