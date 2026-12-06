@@ -96,7 +96,7 @@ docs/roadmap-patterns.md
 - Create: `LICENSE`, `lisp/patterns/sbcl-version`, `lisp/patterns/nami-patterns.asd`, `lisp/patterns/test.sh`, `lisp/patterns/src/package.lisp`, `lisp/patterns/tests/package.lisp`, `lisp/patterns/tests/helpers.lisp`, `lisp/patterns/tests/smoke-tests.lisp`, `docs/roadmap-patterns.md`
 
 **Interfaces:**
-- Produces: the systems (each with `:license "GPL-3.0-or-later"`) `nami-patterns` (`:pathname "src/"`, `:serial t`), `nami-patterns/tests` (depends on `nami-patterns` and `parachute`; `test-op` runs `(parachute:test :nami-patterns/tests)` and signals an error unless the status is `:passed`, as `lisp/acousma.asd` does), `nami-patterns/bench`. Test package `nami-patterns/tests`, with all tests defined under the parent test `nami-patterns/tests`. Every later task appends its files to the `:components` lists.
+- Produces: the systems (each with `:license "GPL-3.0-or-later"`) `nami-patterns` (`:pathname "src/"`, `:serial t`), `nami-patterns/tests` (depends on `nami-patterns` and `parachute`; `test-op` runs `(parachute:test :nami-patterns/tests)` and signals an error unless the status is `:passed`, as `lisp/acousma.asd` does). (`nami-patterns/bench` is added in Task 11.) Test package `nami-patterns/tests`, with all tests defined under the parent test `nami-patterns/tests`. Every later task appends its files to the `:components` lists.
 - `lisp/patterns/test.sh [bench]`: `SBCL` defaults to `sbcl`. It compares `$SBCL --version` against `lisp/patterns/sbcl-version` and exits 1 with the message `SBCL version mismatch: <path> is '<have>', but nami-patterns requires exactly <pinned> (lisp/patterns/sbcl-version).` It then runs `$SBCL --noinform --non-interactive`, loads the `.asd` with `asdf:load-asd` (path relative to the repository root), and runs `(asdf:test-system :nami-patterns)`, exiting 1 on any error. With `bench`, it loads `nami-patterns/bench` and calls `(nami-patterns/bench:run)` instead.
 
 - [ ] **Step 1:** Write `smoke-tests.lisp` with test `package-loads`: `(find-package :nami-patterns)` is non-nil.
@@ -427,20 +427,21 @@ result = concat(xs) ++ concat(ys)
 - Create: `src/generators.lisp`, `tests/generator-tests.lisp`
 
 **Interfaces:**
-- `(unfold structure init step &key (start 0) (salt 0) repeat-each-pass) → pattern`. `step` is `(lambda (state value r) → (values output new-state))`, where `value` is the structure event's value and `r` = `(rand-at seed pass onset salt)`.
-  - **Order:** structure events are taken in onset order, from the region start: `start` with no loop, or the loop start under a loop.
+- `(unfold structure init step &key (region-start 0) (salt 0) repeat-each-pass) → pattern`. `step` is `(lambda (state value r) → (values output new-state))`, where `value` is the structure event's value and `r` = `(rand-at seed pass onset salt)`.
+  - **Order:** structure events are taken in onset order, from the region start: `region-start` with no loop, or the loop start under a loop.
   - **Output:** each event gets the output computed at its onset; a fragment gets its whole's value.
   - **Before the region start:** nothing.
   - **Under a loop:** the order is pass-major. Pass *p* continues from the state at the end of pass *p − 1*, querying the structure with that pass's context. With `repeat-each-pass`, every pass starts from `init` with pass 0.
   - **Continuous structure** signals `pattern-error`. So does a position outside the loop (Spec note 7).
 - **Checkpoints:** the state at the start of each cycle (with `:free`, every 16 beats), keyed by `(pass, cycle)`. The cache lives in the pattern, guarded by an `sb-thread` mutex. A query starts from the nearest checkpoint at or before its start.
+- `counter`, `walk` and `markov` also accept `unfold`'s `:region-start`, `:salt` and `:repeat-each-pass`.
 - `(counter structure &key (from 0) (by 1))`: outputs `from`, `from + by`, …
 - `(walk structure &key (start 0) (max-step 1) low high)`: each step adds `(- (floor (* r (1+ (* 2 max-step)))) max-step)`, then clamps to `[low, high]` where given. The first output is `start`.
 - `(markov structure table &key start)`: `table` is an alist `(state . choices)`; the next state is `(nth (floor (* r (length choices))) choices)`; the first output is `start`. A state missing from the table signals `pattern-error`.
 
 - [ ] **Step 1:** Write the tests (cycle 1).
   - `counter-counts`: `(counter (seq :x :x :x))` over `[0, 2)` → `0 1 2 3 4 5`; querying `[1, 2)` first gives `3 4 5`.
-  - `counter-before-start`: `(counter (seq :x :x) :start 1)` over `[0, 2)` → events only in `[1, 2)`, values `0 1`.
+  - `counter-before-start`: `(counter (seq :x :x) :region-start 1)` over `[0, 2)` → events only in `[1, 2)`, values `0 1`.
   - `counter-passes`: `(counter (seq :x :x))` with `:loop (0 . 2) :pass 1` over `[0, 2)` → `4 5 6 7`; with `:repeat-each-pass t` → `0 1 2 3`.
   - `outside-loop`: the same with `:loop (0 . 2)` over `[2, 3)` signals `pattern-error`.
   - `walk-bounded`: `(walk (fast 16 :x) :start 0 :max-step 2 :low -5 :high 5)` over `[0, 4)` starts at 0, has every value in [−5, 5] and every step |Δ| ≤ 2, and gives the same events whether queried as `[0, 4)` or as `[2, 4)` then `[0, 2)`.
@@ -460,6 +461,7 @@ result = concat(xs) ++ concat(ys)
 - Create: `bench/bench.lisp`, `tests/bench-tests.lisp`; modify `docs/superpowers/specs/2026-12-05-patterns-design.md` ("Garbage", only after the user approves a target).
 
 **Interfaces:**
+- The system `nami-patterns/bench` (`:pathname "bench/"`, depends on `nami-patterns`), package `nami-patterns/bench`.
 - `(nami-patterns/bench:reference-loop) → pattern`: a `stack` of four parts:
   - `(<> (as-field :s (steps "x-x_ |x--x")) (fields :amp 1/2))`;
   - `(degrade-by 1/4 (as-field :s (euclid 5 16)))`;
