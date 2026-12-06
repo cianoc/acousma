@@ -65,9 +65,21 @@ side's whole when one is continuous), the part the intersection of the parts."
    nil nil))
 
 (defun combine (fn a b &key (structure :both))
-  "A pattern of the events of A and B joined by (FN va vb). STRUCTURE says
-whose wholes the result has, as in Tidal: :left (A's, one event per overlap
-with B), :right (B's), or :both (the intersection of the two)."
+  "Return a pattern of the events of A and B joined by (FN va vb), the
+values of an A event and a B event that overlap. A and B are made patterns by
+TO-PATTERN. STRUCTURE says whose wholes the result has, as in Tidal: :left
+(A's, one event per overlap with B, so an A event is fragmented where B
+changes), :right (B's, likewise), or :both (the intersection of the two
+wholes, and of the parts). FN returning a function signals FIELDS-ERROR.
+
+Examples:
+(mapcar #'event-value
+        (query (combine #'+ (seq 1 2) (seq 10 20 30)) 0 4))
+=> (11 21 22 32)
+(query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
+=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
+(query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :right) 0 2)
+=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)"
   (let ((a (to-pattern a))
         (b (to-pattern b)))
     (ecase structure
@@ -87,26 +99,60 @@ with B), :right (B's), or :both (the intersection of the two)."
     (merge-fields (check a) (check b))))
 
 (defun merge-patterns (structure &rest ps)
-  "The patterns PS merged as fields, left to right, later fields winning, with
-the given STRUCTURE (:left, :right or :both) at each step."
+  "Return the patterns PS merged as fields, left to right, with the given
+STRUCTURE (:left, :right or :both, as in COMBINE) at each step. Later fields
+win. A value of nil counts as an empty fields map; any other value that is
+not a fields map signals FIELDS-ERROR when queried. No patterns give SILENCE.
+
+Examples:
+(query (merge-patterns :left (fields :a 1) (seq (fields :a 5) (fields :b 6)))
+       0 4)
+=> (#<EVENT #<FIELDS :A 5> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 1 :B 6> whole [0, 4) part [2, 4)>)
+(query (merge-patterns :right (fields :a 1) (seq (fields :a 5) (fields :a 6)))
+       0 4)
+=> (#<EVENT #<FIELDS :A 5> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 6> whole [2, 4) part [2, 4)>)
+(query (merge-patterns :left) 0 4)
+=> NIL"
   (if (null ps)
       silence
       (reduce (lambda (a b) (combine #'merge-values a b :structure structure))
               (mapcar #'to-pattern ps))))
 
 (defun <> (&rest ps)
-  "The patterns PS merged as fields with the structure of the first: events
-of the first pattern are fragmented where later ones change, and later fields
-win."
+  "Return the patterns PS merged as fields with the structure of the first:
+events of the first pattern are fragmented where later ones change, and later
+fields win. This is (merge-patterns :left ...).
+
+Examples:
+(query (<> (seq (fields :a 1) (fields :a 2)) (fields :b 3)) 0 4)
+=> (#<EVENT #<FIELDS :A 1 :B 3> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 2 :B 3> whole [2, 4) part [2, 4)>)
+(query (<> (fields :a 1) (seq (fields :a 5) (fields :b 6))) 0 4)
+=> (#<EVENT #<FIELDS :A 5> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 1 :B 6> whole [0, 4) part [2, 4)>)"
   (apply #'merge-patterns :left ps))
 
 ;;; Arithmetic
 
 (defun value-op (fn va vb)
-  "Apply the numeric function FN to two event values. Numbers: (FN va vb).
-Two tuples: elementwise, to the longer length, wrapping. A tuple and a number:
-broadcast. Two fields maps: the union, FN on the keys in both. Fields and a
-number: FN on every numeric field. Anything else signals fields-error."
+  "Apply the numeric function FN to the event values VA and VB and return
+the result. Numbers: (FN va vb). Two tuples: elementwise, to the longer
+length, the shorter wrapping. A tuple and a number: the number is broadcast.
+Two fields maps: the union, with FN applied to the keys in both. Fields and a
+number: FN applied to every numeric or tuple field, other fields kept.
+Anything else signals FIELDS-ERROR.
+
+Examples:
+(value-op #'+ 1 2)
+=> 3
+(value-op #'+ (tuple 1 2 3) 10)
+=> #<TUPLE 11 12 13>
+(value-op #'* (tuple 1 2 3) (tuple 10 20))
+=> #<TUPLE 10 40 30>
+(value-op #'+ (fields :a 1 :b 2) (fields :b 10 :c 5))
+=> #<FIELDS :A 1 :B 12 :C 5>
+(value-op #'* (fields :a 2 :s :x) 3)
+=> #<FIELDS :A 6 :S :X>
+(handler-case (value-op #'+ :a 1) (fields-error () :signalled))
+=> :SIGNALLED"
   (cond ((and (numberp va) (numberp vb)) (funcall fn va vb))
         ((and (tuple-p va) (tuple-p vb))
          (let ((n (max (tuple-length va) (tuple-length vb))))
@@ -149,12 +195,51 @@ number: FN on every numeric field. Anything else signals fields-error."
      ,doc
      (combine (lambda (va vb) (value-op ,fn va vb)) a b :structure structure)))
 
-(define-arithmetic p+ #'+ "A and B added with value-op. STRUCTURE is :left, :right or :both.")
-(define-arithmetic p- #'- "B subtracted from A with value-op.")
-(define-arithmetic p* #'* "A and B multiplied with value-op.")
-(define-arithmetic p/ #'/ "A divided by B with value-op.")
-(define-arithmetic pmin #'min "The smaller of A and B, with value-op.")
-(define-arithmetic pmax #'max "The larger of A and B, with value-op.")
+(define-arithmetic p+ #'+
+  "Return A and B added with VALUE-OP. A and B are made patterns by
+TO-PATTERN. STRUCTURE is :left, :right or :both, as in COMBINE. Values that
+VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+(mapcar #'event-value (query (p+ (seq 1 2) 10) 0 4))
+=> (11 12)
+(query (p+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
+=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)")
+(define-arithmetic p- #'-
+  "Return B subtracted from A with VALUE-OP. Arguments and STRUCTURE are as
+for P+.
+
+Examples:
+(mapcar #'event-value (query (p- (seq 10 20) 1) 0 4))
+=> (9 19)")
+(define-arithmetic p* #'*
+  "Return A multiplied by B with VALUE-OP. Arguments and STRUCTURE are as for
+P+.
+
+Examples:
+(mapcar #'event-value (query (p* (seq 1 2) 3) 0 4))
+=> (3 6)")
+(define-arithmetic p/ #'/
+  "Return A divided by B with VALUE-OP. Integers give exact rationals.
+Arguments and STRUCTURE are as for P+.
+
+Examples:
+(mapcar #'event-value (query (p/ (seq 1 2) 4) 0 4))
+=> (1/4 1/2)")
+(define-arithmetic pmin #'min
+  "Return the smaller of A and B with VALUE-OP. Arguments and STRUCTURE are
+as for P+.
+
+Examples:
+(mapcar #'event-value (query (pmin (seq 1 5) 3) 0 4))
+=> (1 3)")
+(define-arithmetic pmax #'max
+  "Return the larger of A and B with VALUE-OP. Arguments and STRUCTURE are as
+for P+.
+
+Examples:
+(mapcar #'event-value (query (pmax (seq 1 5) 3) 0 4))
+=> (3 5)")
 
 ;;; Tuples
 
@@ -177,9 +262,17 @@ number: FN on every numeric field. Anything else signals fields-error."
         (t (funcall fn v))))
 
 (defun expand-tuples (p)
-  "P with each tuple value turned into one event per element, with the same
-whole and part. A fields value with tuple fields gives as many events as its
-longest tuple, event i taking element i (wrapping) of each tuple field."
+  "Return P with each tuple value turned into one event per element, with
+the same whole and part. A fields value with tuple fields gives as many events
+as its longest tuple, event i taking element i (wrapping) of each tuple field.
+Other values pass through. P is made a pattern by TO-PATTERN.
+
+Examples:
+(mapcar #'event-value (query (expand-tuples (pure (tuple 60 64 67))) 0 4))
+=> (60 64 67)
+(mapcar #'event-value
+        (query (expand-tuples (pure (fields :note (tuple 60 64) :amp 1))) 0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1> #<FIELDS :NOTE 64 :AMP 1>)"
   (let ((p (to-pattern p)))
     (%make-pattern
      (lambda (start end ctx emit)
@@ -193,10 +286,20 @@ longest tuple, event i taking element i (wrapping) of each tuple field."
 ;;; Fields helpers
 
 (defun as-field (key p)
-  "P with each value v replaced by (fields KEY v)."
+  "Return P with each value v replaced by (fields KEY v). A KEY that is not
+a keyword signals FIELDS-ERROR when the pattern is queried.
+
+Examples:
+(mapcar #'event-value (query (as-field :note (seq 60 62)) 0 4))
+=> (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)"
   (pmap (lambda (v) (fields key v)) p))
 
 (defun structure-only (p)
-  "P with every value replaced by an empty fields map."
+  "Return P with every value replaced by an empty fields map, keeping its
+structure.
+
+Examples:
+(mapcar #'event-value (query (structure-only (seq 60 62)) 0 4))
+=> (#<FIELDS> #<FIELDS>)"
   (let ((empty (fields)))
     (pmap (lambda (v) (declare (ignore v)) empty) p)))

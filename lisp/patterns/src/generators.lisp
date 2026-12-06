@@ -280,21 +280,57 @@ WS..WE and value V, or nil."
                         (funcall emit ws we ps pe (svref out (+ i 3))))))))))))
 
 (defun unfold (structure init step &key (region-start 0) (salt 0) repeat-each-pass)
-  "A pattern that steps a state through the onsets of STRUCTURE, in onset
-order from REGION-START (the loop start under a loop). STEP is (lambda
-(state value r)) returning (values output new-state): VALUE is the structure
-event's value and R is (rand-at seed pass onset SALT). STEP must not mutate
-STATE: cached checkpoints share it. Each event's value is the output at its
-onset; simultaneous events are stepped in the structure's emission order,
-and identical simultaneous events (same whole and value) are matched to
-their outputs in that order. An event with no onset in the region (it
-starts before it, or the structure never gives its onset fragment) yields
-nothing, except that an onset-less fragment identical in whole and value to
-a real event carries that event's output: the two can't be told apart.
-Renderers trigger only on onsets, so this changes no sound.
+  "Return a pattern that steps a state through the onsets of STRUCTURE, in
+onset order from REGION-START (the loop start under a loop), starting from
+INIT. STEP is (lambda (state value r)) returning (values output new-state):
+VALUE is the structure event's value and R is (rand-at seed pass onset SALT).
+STEP must not mutate STATE: cached checkpoints share it. Each event's value
+is the output at its onset, and every fragment of the event carries it;
+simultaneous events are stepped in the structure's emission order, and
+identical simultaneous events (same whole and value) are matched to their
+outputs in that order. An event with no onset in the region (it starts before
+it, or the structure never gives its onset fragment) yields nothing, except
+that an onset-less fragment identical in whole and value to a real event
+carries that event's output: the two can't be told apart. Renderers trigger
+only on onsets, so this changes no sound.
+
 Under a loop pass p continues from the end of pass p - 1; with
-REPEAT-EACH-PASS every pass starts from INIT as pass 0. Continuous structure,
-and under a loop a position outside it, signal pattern-error."
+REPEAT-EACH-PASS every pass starts from INIT as pass 0. SALT must be an
+integer. A continuous STRUCTURE, and under a loop a queried position outside
+it, signal PATTERN-ERROR. A function as an output signals FIELDS-ERROR.
+Results are cached, so querying again, or in another order, gives the same
+events.
+
+Examples:
+(mapcar #'event-value
+        (query (unfold (seq :x :x :x) 0
+                       (lambda (state v r)
+                         (declare (ignore v r))
+                         (values state (+ state 1))))
+               0 4))
+=> (0 1 2)
+(mapcar #'event-value
+        (query (unfold (seq :x :x) 1
+                       (lambda (state v r)
+                         (declare (ignore v r))
+                         (values (* state 10) (* state 10))))
+               0 8))
+=> (10 100 1000 10000)
+(mapcar #'event-value
+        (query (unfold (seq :x :x) 0
+                       (lambda (state v r)
+                         (declare (ignore v state))
+                         (values (floor (* r 100)) 0)))
+               0 4))
+=> (16 83)
+(mapcar #'event-value
+        (query (unfold (seq :x :x) 0
+                       (lambda (state v r)
+                         (declare (ignore v r))
+                         (values state (+ state 1)))
+                       :region-start 4)
+               0 12))
+=> (0 1 2 3)"
   (let ((structure (to-pattern structure)))
     (check-time region-start)
     (unless (integerp salt)
@@ -310,7 +346,16 @@ and under a loop a position outside it, signal pattern-error."
 
 (defun counter (structure &key (from 0) (by 1) (region-start 0) (salt 0)
                             repeat-each-pass)
-  "Counts the onsets of STRUCTURE: FROM, FROM + BY, ..."
+  "Return a pattern that counts the onsets of STRUCTURE: its events have the
+values FROM, FROM + BY, ... in onset order. FROM and BY must be numbers, else
+PATTERN-ERROR is signalled. REGION-START, SALT and REPEAT-EACH-PASS are as for
+UNFOLD.
+
+Examples:
+(mapcar #'event-value (query (counter (seq :a :b :c)) 0 4))
+=> (0 1 2)
+(mapcar #'event-value (query (counter (seq :a :b :c) :from 10 :by 5) 0 8))
+=> (10 15 20 25 30 35)"
   (unless (and (numberp from) (numberp by))
     (error 'pattern-error :value (list from by)
                           :detail "counter needs numbers for :from and :by"))
@@ -323,9 +368,19 @@ and under a loop a position outside it, signal pattern-error."
 
 (defun walk (structure &key (start 0) (max-step 1) low high (region-start 0)
                          (salt 0) repeat-each-pass)
-  "A random walk over the onsets of STRUCTURE, from START. Each step moves by
-a random integer in [-MAX-STEP, MAX-STEP], then clamps to [LOW, HIGH] where
-given."
+  "Return a random walk over the onsets of STRUCTURE: the first event has the
+value START, and each later one differs from the one before by a random
+integer in [-MAX-STEP, MAX-STEP], clamped to [LOW, HIGH] where given. START
+must be a number, MAX-STEP a non-negative integer and LOW and HIGH real
+numbers or nil, else PATTERN-ERROR is signalled. REGION-START, SALT and
+REPEAT-EACH-PASS are as for UNFOLD.
+
+Examples:
+(mapcar #'event-value (query (walk (seq 1 2 3 4)) 0 8))
+=> (0 -1 -2 -1 0 -1 -2 -3)
+(mapcar #'event-value
+        (query (walk (seq 1 2 3 4) :start 60 :max-step 2 :low 58 :high 62) 0 8))
+=> (60 58 58 60 62 60 59 58)"
   (unless (numberp start)
     (error 'pattern-error :value start :detail "walk needs a number for :start"))
   (unless (and (integerp max-step) (>= max-step 0))
@@ -346,10 +401,25 @@ given."
 
 (defun markov (structure table &key start (region-start 0) (salt 0)
                                  repeat-each-pass)
-  "A Markov chain over the onsets of STRUCTURE. TABLE is an alist (state .
-choices); the next state is chosen at random from the current state's
-choices. START defaults to the first key. A state missing from TABLE
-signals pattern-error."
+  "Return a Markov chain over the onsets of STRUCTURE: the first event has
+the state START as its value, and the state after each is chosen at random
+from the current state's choices. TABLE is an alist (state . choices) with
+non-empty choice lists; states are compared with VALUE=. START defaults to the
+first key of TABLE. A TABLE that is not such an alist signals PATTERN-ERROR,
+and so does a state missing from TABLE, when the pattern is queried.
+REGION-START, SALT and REPEAT-EACH-PASS are as for UNFOLD.
+
+Examples:
+(mapcar #'event-value
+        (query (markov (seq 1 2 3 4) '((:a :b) (:b :a :c) (:c :a))) 0 8))
+=> (:A :B :A :B :C :A :B :A)
+(mapcar #'event-value
+        (query (markov (seq 1 2 3 4) '((:a :b) (:b :a :c) (:c :a)) :start :b)
+               0 8))
+=> (:B :A :B :C :A :B :A :B)
+(handler-case (query (markov (seq 1 2) '((:a :z))) 0 4)
+  (pattern-error () :signalled))
+=> :SIGNALLED"
   (unless (and table (listp table)
                (every (lambda (e) (and (consp e) (consp (cdr e)))) table))
     (error 'pattern-error :value table

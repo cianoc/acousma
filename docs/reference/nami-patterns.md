@@ -8,27 +8,62 @@ Nami patterns: TidalCycles-style functions of exact time.
 
 `(&rest ps)`
 
-The patterns PS merged as fields with the structure of the first: events
-of the first pattern are fragmented where later ones change, and later fields
-win.
+Return the patterns PS merged as fields with the structure of the first:
+events of the first pattern are fragmented where later ones change, and later
+fields win. This is (merge-patterns :left ...).
+
+Examples:
+
+```lisp
+(query (<> (seq (fields :a 1) (fields :a 2)) (fields :b 3)) 0 4)
+=> (#<EVENT #<FIELDS :A 1 :B 3> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 2 :B 3> whole [2, 4) part [2, 4)>)
+(query (<> (fields :a 1) (seq (fields :a 5) (fields :b 6))) 0 4)
+=> (#<EVENT #<FIELDS :A 5> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 1 :B 6> whole [0, 4) part [2, 4)>)
+```
 
 ### almost-always
 
 `(fn p &key (salt 0) repeat-each-pass)`
 
-FN applied to each event with probability 9/10.
+Return P with FN applied to each event with probability 9/10. This is
+SOMETIMES-BY with X = 9/10.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (almost-always (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+=> (101 102 103 104)
+```
 
 ### almost-never
 
 `(fn p &key (salt 0) repeat-each-pass)`
 
-FN applied to each event with probability 1/10.
+Return P with FN applied to each event with probability 1/10. This is
+SOMETIMES-BY with X = 1/10.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (almost-never (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+=> (1 2 3 4)
+```
 
 ### as-field
 
 `(key p)`
 
-P with each value v replaced by (fields KEY v).
+Return P with each value v replaced by (fields KEY v). A KEY that is not
+a keyword signals FIELDS-ERROR when the pattern is queried.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (as-field :note (seq 60 62)) 0 4))
+=> (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)
+```
 
 ### bind
 
@@ -98,22 +133,58 @@ Examples:
 
 `(list &key (salt 0) repeat-each-pass)`
 
-A continuous pattern choosing at random among the values of LIST.
+Return a continuous pattern choosing at random among the values of LIST,
+as RAND picks an index. An empty LIST signals PATTERN-ERROR, and a function in
+LIST signals FIELDS-ERROR. SALT and REPEAT-EACH-PASS are as for RAND.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 4 (choose '(:a :b :c))) 0 4))
+=> (:A :C :C :B)
+(handler-case (choose '()) (pattern-error () :signalled))
+=> :SIGNALLED
+```
 
 ### chunk
 
 `(n fn p)`
 
-In cycle c, FN applied to the (mod c N)-th of N equal parts of P, chosen by
-whole start. N is a positive integer.
+Return P with FN applied, in cycle c, to the (mod c N)-th of N equal parts
+of the cycle, from 0, chosen by whole start. N must be a positive integer,
+else PATTERN-ERROR is signalled. FN is called once, with P, and its result is
+made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (chunk 4 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 16))
+=> (11 2 3 4 1 12 3 4 1 2 13 4 1 2 3 14)
+```
 
 ### combine
 
 `(fn a b &key (structure :both))`
 
-A pattern of the events of A and B joined by (FN va vb). STRUCTURE says
-whose wholes the result has, as in Tidal: :left (A's, one event per overlap
-with B), :right (B's), or :both (the intersection of the two).
+Return a pattern of the events of A and B joined by (FN va vb), the
+values of an A event and a B event that overlap. A and B are made patterns by
+TO-PATTERN. STRUCTURE says whose wholes the result has, as in Tidal: :left
+(A's, one event per overlap with B, so an A event is fragmented where B
+changes), :right (B's, likewise), or :both (the intersection of the two
+wholes, and of the parts). FN returning a function signals FIELDS-ERROR.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (combine #'+ (seq 1 2) (seq 10 20 30)) 0 4))
+=> (11 21 22 32)
+(query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
+=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
+(query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :right) 0 2)
+=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)
+```
 
 ### context-cycle
 
@@ -196,7 +267,19 @@ Examples:
 
 `(structure &key (from 0) (by 1) (region-start 0) (salt 0) repeat-each-pass)`
 
-Counts the onsets of STRUCTURE: FROM, FROM + BY, ...
+Return a pattern that counts the onsets of STRUCTURE: its events have the
+values FROM, FROM + BY, ... in onset order. FROM and BY must be numbers, else
+PATTERN-ERROR is signalled. REGION-START, SALT and REPEAT-EACH-PASS are as for
+UNFOLD.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (counter (seq :a :b :c)) 0 4))
+=> (0 1 2)
+(mapcar #'event-value (query (counter (seq :a :b :c) :from 10 :by 5) 0 8))
+=> (10 15 20 25 30 35)
+```
 
 ### cycle-end
 
@@ -260,16 +343,50 @@ Examples:
 
 `(x p &key (salt 0) repeat-each-pass)`
 
-The events of P whose random value is at least X: each event is dropped
-with probability X.
+Return the events of P whose random value is at least X: each event is
+dropped with probability X. The random value is (rand-at seed pass t SALT) at
+the midpoint t of the event's whole (its part, if continuous). With
+REPEAT-EACH-PASS every pass keeps what pass 0 keeps. P is made a pattern by
+TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (degrade-by 1/2 (seq 1 2 3 4 5 6 7 8)) 0 4))
+=> (1 2 4 6 8)
+(mapcar #'event-value
+        (query (degrade-by 1/2 (seq 1 2 3 4 5 6 7 8)) 0 4 (make-context :pass 1)))
+=> (1 2 3 4 5 6)
+(mapcar #'event-value
+        (query (degrade-by 1/2 (seq 1 2 3 4 5 6 7 8) :repeat-each-pass t)
+               0 4 (make-context :pass 1)))
+=> (1 2 4 6 8)
+```
 
 ### euclid
 
 `(k n &key (rotate 0) (value :x))`
 
-K notes spread as evenly as possible over N equal steps per cycle (Tidal's
-Bjorklund), each note one step long. ROTATE r starts the sequence at step r.
-A negative K gives the complement of (euclid |K| N). K = 0 is silence.
+Return a pattern of K notes spread as evenly as possible over N equal
+steps per cycle (Tidal's Bjorklund), each note one step long with the value
+VALUE. ROTATE r starts the sequence at step r. A negative K gives the
+complement of (euclid |K| N). K = 0 is silence. K, N and ROTATE must be
+integers with N positive and |K| <= N, else PATTERN-ERROR is signalled.
+
+Examples:
+
+```lisp
+(mapcar #'event-whole-start (query (euclid 3 8) 0 4))
+=> (0 3/2 3)
+(mapcar #'event-whole-start (query (euclid 3 8 :rotate 2) 0 4))
+=> (1/2 2 3)
+(mapcar #'event-whole-start (query (euclid -3 8) 0 4))
+=> (1/2 1 2 5/2 7/2)
+(mapcar #'event-value (query (euclid 2 4 :value :hit) 0 4))
+=> (:HIT :HIT)
+(handler-case (euclid 5 4) (pattern-error () :signalled))
+=> :SIGNALLED
+```
 
 ### event-onset-p
 
@@ -360,16 +477,38 @@ Examples:
 
 `(n fn p &key (offset 0))`
 
-FN applied to P in the cycles c where (mod (- c OFFSET) N) is 0. N is a
-positive integer, OFFSET an integer.
+Return P with FN applied to it in the cycles c where (mod (- c OFFSET) N)
+is 0. FN is called once, with P, and its result is made a pattern by
+TO-PATTERN. N must be a positive integer and OFFSET an integer, else
+PATTERN-ERROR is signalled.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (every-n 2 #'rev (seq 1 2)) 0 12))
+=> (2 1 1 2 2 1)
+(mapcar #'event-value (query (every-n 2 #'rev (seq 1 2) :offset 1) 0 12))
+=> (1 2 2 1 1 2)
+```
 
 ### expand-tuples
 
 `(p)`
 
-P with each tuple value turned into one event per element, with the same
-whole and part. A fields value with tuple fields gives as many events as its
-longest tuple, event i taking element i (wrapping) of each tuple field.
+Return P with each tuple value turned into one event per element, with
+the same whole and part. A fields value with tuple fields gives as many events
+as its longest tuple, event i taking element i (wrapping) of each tuple field.
+Other values pass through. P is made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (expand-tuples (pure (tuple 60 64 67))) 0 4))
+=> (60 64 67)
+(mapcar #'event-value
+        (query (expand-tuples (pure (fields :note (tuple 60 64) :amp 1))) 0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1> #<FIELDS :NOTE 64 :AMP 1>)
+```
 
 ### fast
 
@@ -482,24 +621,50 @@ Examples:
 
 `(n &key (salt 0) repeat-each-pass)`
 
-A continuous pattern of random integers in [0, N).
+Return a continuous pattern of random integers in [0, N), the floor of N
+times RAND's values. N must be a positive integer, else PATTERN-ERROR is
+signalled. SALT and REPEAT-EACH-PASS are as for RAND.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 4 (irand 8)) 0 4))
+=> (0 7 6 4)
+(handler-case (irand 0) (pattern-error () :signalled))
+=> :SIGNALLED
+```
 
 ### iter
 
 `(n p)`
 
-P with cycle c starting (mod c N)/N of a cycle later in the pattern. N is a
-positive integer. Cycle c plays source cycle c, shifted: it shows the source
-from (mod c N)/N of a cycle into cycle c, and so on into cycle c+1. For a
-pattern that varies by cycle this differs from Tidal's slowcat-based code,
-which steps through source cycles N times more slowly; it matches Tidal's
-documentation of iter.
+Return P with cycle c starting (mod c N)/N of a cycle later in the
+pattern. N must be a positive integer, else PATTERN-ERROR is signalled. Cycle
+c plays source cycle c, shifted: it shows the source from (mod c N)/N of a
+cycle into cycle c, and so on into cycle c+1. For a pattern that varies by
+cycle this differs from Tidal's slowcat-based code, which steps through source
+cycles N times more slowly; it matches Tidal's documentation of iter.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (iter 4 (seq 1 2 3 4)) 0 16))
+=> (1 2 3 4 2 3 4 1 3 4 1 2 4 1 2 3)
+```
 
 ### iter-back
 
 `(n p)`
 
-Like iter, but cycle c starts (mod c N)/N of a cycle earlier.
+Return P like ITER, but with cycle c starting (mod c N)/N of a cycle
+earlier. N is as for ITER.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (iter-back 4 (seq 1 2 3 4)) 0 16))
+=> (1 2 3 4 4 1 2 3 3 4 1 2 2 3 4 1)
+```
 
 ### join
 
@@ -519,10 +684,21 @@ Examples:
 
 `(fraction p)`
 
-In each cycle, the first FRACTION of the cycle repeated to fill it; a
-negative FRACTION takes the last |FRACTION| instead. FRACTION is a nonzero
-rational, |FRACTION| <= 1. A whole that reaches past the repeated part keeps
-its extent.
+Return P with the first FRACTION of each cycle repeated to fill it; a
+negative FRACTION takes the last |FRACTION| of the cycle instead. FRACTION is
+a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. A whole
+that reaches past the repeated part keeps its extent.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (linger 1/4 (seq 1 2 3 4 5 6 7 8)) 0 4))
+=> (1 2 1 2 1 2 1 2)
+(mapcar #'event-value (query (linger -1/2 (seq 1 2 3 4)) 0 4))
+=> (3 4 3 4)
+(handler-case (linger 0 (seq 1)) (bad-span () :signalled))
+=> :SIGNALLED
+```
 
 ### loop-passage
 
@@ -634,10 +810,28 @@ Examples:
 
 `(structure table &key start (region-start 0) (salt 0) repeat-each-pass)`
 
-A Markov chain over the onsets of STRUCTURE. TABLE is an alist (state .
-choices); the next state is chosen at random from the current state's
-choices. START defaults to the first key. A state missing from TABLE
-signals pattern-error.
+Return a Markov chain over the onsets of STRUCTURE: the first event has
+the state START as its value, and the state after each is chosen at random
+from the current state's choices. TABLE is an alist (state . choices) with
+non-empty choice lists; states are compared with VALUE=. START defaults to the
+first key of TABLE. A TABLE that is not such an alist signals PATTERN-ERROR,
+and so does a state missing from TABLE, when the pattern is queried.
+REGION-START, SALT and REPEAT-EACH-PASS are as for UNFOLD.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (markov (seq 1 2 3 4) '((:a :b) (:b :a :c) (:c :a))) 0 8))
+=> (:A :B :A :B :C :A :B :A)
+(mapcar #'event-value
+        (query (markov (seq 1 2 3 4) '((:a :b) (:b :a :c) (:c :a)) :start :b)
+               0 8))
+=> (:B :A :B :C :A :B :A :B)
+(handler-case (query (markov (seq 1 2) '((:a :z))) 0 4)
+  (pattern-error () :signalled))
+=> :SIGNALLED
+```
 
 ### merge-fields
 
@@ -658,63 +852,152 @@ Examples:
 
 `(structure &rest ps)`
 
-The patterns PS merged as fields, left to right, later fields winning, with
-the given STRUCTURE (:left, :right or :both) at each step.
+Return the patterns PS merged as fields, left to right, with the given
+STRUCTURE (:left, :right or :both, as in COMBINE) at each step. Later fields
+win. A value of nil counts as an empty fields map; any other value that is
+not a fields map signals FIELDS-ERROR when queried. No patterns give SILENCE.
+
+Examples:
+
+```lisp
+(query (merge-patterns :left (fields :a 1) (seq (fields :a 5) (fields :b 6)))
+       0 4)
+=> (#<EVENT #<FIELDS :A 5> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 1 :B 6> whole [0, 4) part [2, 4)>)
+(query (merge-patterns :right (fields :a 1) (seq (fields :a 5) (fields :a 6)))
+       0 4)
+=> (#<EVENT #<FIELDS :A 5> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 6> whole [2, 4) part [2, 4)>)
+(query (merge-patterns :left) 0 4)
+=> NIL
+```
 
 ### nudge
 
 `(amount p)`
 
-P with the field :nudge set to AMOUNT (beats, rational) in every value,
-which must be a fields map. The structure of P does not move; the renderer
-applies the nudge.
+Return P with the field :nudge set to AMOUNT, a rational number of beats,
+in every value. Every value must be a fields map, else FIELDS-ERROR is
+signalled when the pattern is queried. A float AMOUNT signals
+TIME-NOT-RATIONAL. The events of P do not move; the renderer applies the
+nudge.
+
+Examples:
+
+```lisp
+(query (nudge 1/8 (seq (fields :note 60) (fields :note 62))) 0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :NUDGE 1/8> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 62 :NUDGE 1/8> whole [2, 4) part [2, 4)>)
+(handler-case (query (nudge 1/8 (seq 60)) 0 4) (fields-error () :signalled))
+=> :SIGNALLED
+```
 
 ### off
 
 `(amount fn p)`
 
-P stacked with (FN P) moved later by AMOUNT beats (a rational or a pattern
-of them).
+Return P stacked with (FN (shift AMOUNT P)): the copy moved later by
+AMOUNT beats, a rational or a pattern of them, before FN is applied. FN is
+called once, with the shifted pattern. Events of the shifted copy that began
+before the query span show with their parts clipped to it.
+
+Examples:
+
+```lisp
+(query (off 1/2 #'identity (pure :a)) 0 4)
+=> (#<EVENT :A whole [-7/2, 1/2) part [0, 1/2)> #<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :A whole [1/2, 9/2) part [1/2, 4)>)
+(mapcar #'event-value
+        (query (off 1 (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+=> (1 12 11 2 12)
+```
 
 ### often
 
 `(fn p &key (salt 0) repeat-each-pass)`
 
-FN applied to each event with probability 3/4.
+Return P with FN applied to each event with probability 3/4. This is
+SOMETIMES-BY with X = 3/4.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (often (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+=> (101 2 3 104)
+```
 
 ### p*
 
 `(a b &key (structure :both))`
 
-A and B multiplied with value-op.
+Return A multiplied by B with VALUE-OP. Arguments and STRUCTURE are as for
+P+.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (p* (seq 1 2) 3) 0 4))
+=> (3 6)
+```
 
 ### p+
 
 `(a b &key (structure :both))`
 
-A and B added with value-op. STRUCTURE is :left, :right or :both.
+Return A and B added with VALUE-OP. A and B are made patterns by
+TO-PATTERN. STRUCTURE is :left, :right or :both, as in COMBINE. Values that
+VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (p+ (seq 1 2) 10) 0 4))
+=> (11 12)
+(query (p+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
+=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
+```
 
 ### p-
 
 `(a b &key (structure :both))`
 
-B subtracted from A with value-op.
+Return B subtracted from A with VALUE-OP. Arguments and STRUCTURE are as
+for P+.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (p- (seq 10 20) 1) 0 4))
+=> (9 19)
+```
 
 ### p/
 
 `(a b &key (structure :both))`
 
-A divided by B with value-op.
+Return A divided by B with VALUE-OP. Integers give exact rationals.
+Arguments and STRUCTURE are as for P+.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (p/ (seq 1 2) 4) 0 4))
+=> (1/4 1/2)
+```
 
 ### palindrome
 
 `(p)`
 
-P in even cycles and (rev P) in odd ones. Cycle c plays source cycle c, so a
-pattern that varies by cycle plays its own cycles in order. For such patterns
-this differs from Tidal's slowcat-based code, which plays source cycle (floor c
-2) in both; it matches Tidal's documentation of palindrome and Strudel's
-palindrome.
+Return P in even cycles and (rev P) in odd ones. Cycle c plays source cycle
+c, so a pattern that varies by cycle plays its own cycles in order. For such
+patterns this differs from Tidal's slowcat-based code, which plays source
+cycle (floor c 2) in both; it matches Tidal's documentation of palindrome and
+Strudel's palindrome.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (palindrome (seq 1 2 3)) 0 12))
+=> (1 2 3 3 2 1 1 2 3)
+```
 
 ### par
 
@@ -819,8 +1102,16 @@ Examples:
 
 `(&key (salt 0) repeat-each-pass)`
 
-Smooth noise: random values at the cycle starts, joined with the
-smoothstep 6x^5 - 15x^4 + 10x^3.
+Return a continuous pattern of smooth noise in [0, 1): the random values
+of RAND-AT at the cycle starts, joined within each cycle by the smoothstep
+6x^5 - 15x^4 + 10x^3. SALT and REPEAT-EACH-PASS are as for RAND.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 2 (perlin)) 0 4))
+=> (0.15910161542911944d0 0.11185739841340488d0)
+```
 
 ### pfilter
 
@@ -857,9 +1148,21 @@ Examples:
 
 `(n p)`
 
-Each event of P repeated N times within its whole, as N equal events. N is
-a positive integer or a pattern of them, applied with an inner bind. A
-continuous event is left as it is.
+Return P with each event repeated N times within its whole, as N equal
+events. N is a positive integer or a pattern of them, applied with an inner
+BIND; any other N signals PATTERN-ERROR. A continuous event is left as it
+is. P is made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(query (ply 2 (seq 1 2)) 0 4)
+=> (#<EVENT 1 whole [0, 1) part [0, 1)> #<EVENT 1 whole [1, 2) part [1, 2)> #<EVENT 2 whole [2, 3) part [2, 3)> #<EVENT 2 whole [3, 4) part [3, 4)>)
+(mapcar #'event-value (query (ply (seq 1 2) (seq :a :b)) 0 4))
+=> (:A :B :B)
+(query (ply 2 saw) 0 4)
+=> (#<EVENT 0.5d0 continuous part [0, 4)>)
+```
 
 ### pmap
 
@@ -879,13 +1182,29 @@ Examples:
 
 `(a b &key (structure :both))`
 
-The larger of A and B, with value-op.
+Return the larger of A and B with VALUE-OP. Arguments and STRUCTURE are as
+for P+.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (pmax (seq 1 5) 3) 0 4))
+=> (3 5)
+```
 
 ### pmin
 
 `(a b &key (structure :both))`
 
-The smaller of A and B, with value-op.
+Return the smaller of A and B with VALUE-OP. Arguments and STRUCTURE are
+as for P+.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (pmin (seq 1 5) 3) 0 4))
+=> (1 3)
+```
 
 ### pure
 
@@ -925,31 +1244,86 @@ Examples:
 
 `(&key (salt 0) repeat-each-pass)`
 
-A continuous pattern of doubles in [0, 1): at the midpoint t of an event's
-part, (rand-at seed pass t salt) with seed and pass from the context. With
-REPEAT-EACH-PASS every pass gives the values of pass 0.
+Return a continuous pattern of doubles in [0, 1): at the midpoint t of an
+event's part, (rand-at seed pass t salt) with seed and pass from the query
+context. Different SALT integers give independent streams. With
+REPEAT-EACH-PASS every pass gives the values of pass 0. Continuous events have
+no whole, so sample with SEGMENT to get discrete events.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 4 (rand)) 0 4))
+=> (0.10317913945866874d0 0.8886167603239759d0 0.8287423169902016d0 0.5007582906114377d0)
+(mapcar #'event-value (query (segment 4 (rand :salt 1)) 0 4))
+=> (0.8937437767178207d0 0.24878527083184787d0 0.36676417893306257d0 0.26708307505857287d0)
+(mapcar #'event-value
+        (query (segment 1 (rand)) 0 4 (make-context :pass 1)))
+=> (0.1973699239902641d0)
+(mapcar #'event-value
+        (query (segment 1 (rand :repeat-each-pass t)) 0 4 (make-context :pass 1)))
+=> (0.8331490949579212d0)
+```
 
 ### rand-at
 
 `(seed pass time salt)`
 
-A double-float in [0, 1), a pure hash of the integers SEED, PASS and SALT
-and the rational TIME. A negative integer counts as its two's complement.
+Return a double-float in [0, 1), a pure hash of the integers SEED, PASS and
+SALT and the rational TIME. A negative integer counts as its two's
+complement. A TIME that is not a rational signals TIME-NOT-RATIONAL. This is
+the source of every random value in the library.
+
+Examples:
+
+```lisp
+(rand-at 0 0 0 0)
+=> 0.16526896395580137d0
+(rand-at 0 0 1/2 0)
+=> 0.10317913945866874d0
+(rand-at 1 0 1/2 0)
+=> 0.2629632991874741d0
+(rand-at 0 1 1/2 0)
+=> 0.7565631994128048d0
+(rand-at 0 0 1/2 7)
+=> 0.874508862988583d0
+(handler-case (rand-at 0 0 0.5 0) (time-not-rational () :signalled))
+=> :SIGNALLED
+```
 
 ### range
 
 `(lo hi p)`
 
-P scaled from [0, 1) to [LO, HI): p * (hi - lo) + lo. LO and HI are numbers
-or patterns. With numbers, the structure of P is kept exactly and continuous
-patterns stay continuous at every point (including a zero-width query on a
-cycle boundary).
+Return P scaled from [0, 1) to [LO, HI): p * (hi - lo) + lo. LO and HI are
+numbers or patterns. With numbers, the structure of P is kept exactly and
+continuous patterns stay continuous at every point (including a zero-width
+query on a cycle boundary). With patterns, the structure comes from P.
+Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 2 (range 10 20 saw)) 0 4))
+=> (12.5d0 17.5d0)
+(mapcar #'event-value (query (range 1 3 (seq 0 1/2)) 0 4))
+=> (1 2)
+```
 
 ### rarely
 
 `(fn p &key (salt 0) repeat-each-pass)`
 
-FN applied to each event with probability 1/4.
+Return P with FN applied to each event with probability 1/4. This is
+SOMETIMES-BY with X = 1/4.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (rarely (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+=> (101 2 3 4)
+```
 
 ### repeat-each-pass
 
@@ -972,30 +1346,77 @@ Examples:
 
 `(p)`
 
-P with each cycle played backwards.
+Return P with each cycle played backwards. Wholes and parts are mirrored
+about the middle of the cycle. P is made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (rev (seq 1 2 3)) 0 4))
+=> (3 2 1)
+(mapcar #'event-value (query (rev (seq 1 (seq 2 3))) 0 4))
+=> (3 2 1)
+```
 
 ### rhythm-tree
 
 `(tree &key length)`
 
-A pattern from the rhythm tree TREE, one cycle long (or, with LENGTH, a
-passage of LENGTH beats). Elements: a positive integer n is a note of
-proportion n; a negative one a rest; (:tie n) extends the previous note;
-(n (children...)) is a group of proportion n. Notes are :x. The tree is kept
-in the pattern's meta (see rhythm-tree-of). Bad elements signal
-rhythm-tree-error with the element's path.
+Return a pattern from the rhythm tree TREE, a list of elements, one cycle
+long (or, with LENGTH, a passage of LENGTH beats). Elements: a positive
+integer n is a note of proportion n; a negative one a rest of proportion |n|;
+(:tie n) extends the previous note by proportion n; (n (children...)) is a
+group of proportion n, divided among its children. Notes have the value :x.
+The tree is kept in the pattern's meta (see RHYTHM-TREE-OF). A bad element
+signals RHYTHM-TREE-ERROR; ERROR-POSITION gives the element's path, a list of
+indices.
+
+Examples:
+
+```lisp
+(query (rhythm-tree '(1 -1 2)) 0 4)
+=> (#<EVENT :X whole [0, 1) part [0, 1)> #<EVENT :X whole [2, 4) part [2, 4)>)
+(query (rhythm-tree '(1 (:tie 1) 2)) 0 4)
+=> (#<EVENT :X whole [0, 2) part [0, 2)> #<EVENT :X whole [2, 4) part [2, 4)>)
+(query (rhythm-tree '(2 (1 (1 1)))) 0 4)
+=> (#<EVENT :X whole [0, 8/3) part [0, 8/3)> #<EVENT :X whole [8/3, 10/3) part [8/3, 10/3)> #<EVENT :X whole [10/3, 4) part [10/3, 4)>)
+(handler-case (rhythm-tree '(1 0)) (rhythm-tree-error (e) (error-position e)))
+=> (1)
+```
 
 ### rhythm-tree-of
 
 `(pattern)`
 
-The rhythm tree PATTERN was made from, or nil.
+Return the rhythm tree PATTERN was made from by RHYTHM-TREE, or nil when
+it was made otherwise.
+
+Examples:
+
+```lisp
+(rhythm-tree-of (rhythm-tree '(1 -1 2)))
+=> (1 -1 2)
+(rhythm-tree-of (seq 1 2))
+=> NIL
+```
 
 ### segment
 
 `(n p)`
 
-P sampled N times per cycle, each sample at the midpoint of its slot.
+Return P sampled N times per cycle, each sample at the midpoint of its
+slot. The events have wholes, the slots, so a continuous P becomes discrete.
+P is made a pattern by TO-PATTERN. A discrete P is sampled too: each slot
+takes the value of P at its midpoint.
+
+Examples:
+
+```lisp
+(query (segment 2 saw) 0 4)
+=> (#<EVENT 0.25d0 whole [0, 2) part [0, 2)> #<EVENT 0.75d0 whole [2, 4) part [2, 4)>)
+(mapcar #'event-value (query (segment 2 (seq 1 2 3)) 0 4))
+=> (1 2 2 3)
+```
 
 ### seq
 
@@ -1052,21 +1473,53 @@ Examples:
 
 `(x fn p &key (salt 0) repeat-each-pass)`
 
-P, with FN applied to whole cycles: cycle n is transformed when the hash at
-its start is below X.
+Return P with FN applied to whole cycles: cycle n plays (FN P) when
+(rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
+called once, with P, and its result is made a pattern by TO-PATTERN. With
+REPEAT-EACH-PASS every pass chooses as pass 0 does.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (some-cycles-by 1/4 (lambda (p) (p+ p 100)) (pure 1)) 0 32))
+=> (101 101 101 1 1 1 1 1)
+```
 
 ### sometimes
 
 `(fn p &key (salt 0) repeat-each-pass)`
 
-FN applied to each event with probability 1/2.
+Return P with FN applied to each event with probability 1/2. This is
+SOMETIMES-BY with X = 1/2; SALT and REPEAT-EACH-PASS are as there.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (sometimes (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+=> (101 2 3 4)
+```
 
 ### sometimes-by
 
 `(x fn p &key (salt 0) repeat-each-pass)`
 
-P, with FN applied to the events chosen with probability X. With
+Return P with FN applied to the events chosen with probability X. FN is
+called once, with the events that UNDEGRADE-BY X keeps, and returns a
+pattern; the rest of P is kept as it is. SALT is as for DEGRADE-BY. With
 REPEAT-EACH-PASS the whole result, FN's output included, repeats pass 0.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (sometimes-by 1/2 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+=> (101 2 3 4)
+(mapcar #'event-value
+        (query (sometimes-by 9/10 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+=> (101 102 103 104)
+```
 
 ### stack
 
@@ -1089,33 +1542,81 @@ Examples:
 
 `(string &key length)`
 
-A pattern from the step string STRING, one cycle long (or, with LENGTH, a
-passage of LENGTH beats), divided equally among its steps. `_` is a rest; `-`
-extends the previous note by one step (after a group, or at the start, it is a
-rest); spaces and `|` are ignored; `( ... )` subdivides one step; digits with
-an optional `/digits` are a number; any other character is the keyword of its
-upcased character. An unbalanced parenthesis signals step-string-error with
-its position.
+Return a pattern from the step string STRING, one cycle long (or, with
+LENGTH, a passage of LENGTH beats), divided equally among its steps. `_` is a
+rest; `-` extends the previous note by one step (after a group, or at the
+start, it is a rest); spaces, tabs, newlines and `|` are ignored; `( ... )`
+subdivides one step; digits with an optional `/digits` are a number; any other
+character is the keyword of its upcased character. An unbalanced parenthesis,
+a zero denominator or a STRING that is not a string signals STEP-STRING-ERROR;
+ERROR-POSITION gives the character index of an unbalanced parenthesis. An
+empty string gives silence.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (steps "1 2 3 4") 0 4))
+=> (1 2 3 4)
+(query (steps "1 _ 3 -") 0 4)
+=> (#<EVENT 1 whole [0, 1) part [0, 1)> #<EVENT 3 whole [2, 4) part [2, 4)>)
+(query (steps "1 (2 3)") 0 4)
+=> (#<EVENT 1 whole [0, 2) part [0, 2)> #<EVENT 2 whole [2, 3) part [2, 3)> #<EVENT 3 whole [3, 4) part [3, 4)>)
+(mapcar #'event-value (query (steps "a 1/2") 0 4))
+=> (:A 1/2)
+(query (steps "x x" :length 2) 0 8)
+=> (#<EVENT :X whole [0, 1) part [0, 1)> #<EVENT :X whole [1, 2) part [1, 2)>)
+(handler-case (steps "(1 2") (step-string-error (e) (error-position e)))
+=> 0
+```
 
 ### structure-only
 
 `(p)`
 
-P with every value replaced by an empty fields map.
+Return P with every value replaced by an empty fields map, keeping its
+structure.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (structure-only (seq 60 62)) 0 4))
+=> (#<FIELDS> #<FIELDS>)
+```
 
 ### superimpose
 
 `(fn p)`
 
-P stacked with (FN P).
+Return P stacked with (FN P). FN is called once, with P, and its result
+is made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (superimpose (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+=> (1 11 2 12)
+```
 
 ### swing-by
 
 `(amount n p)`
 
-Every second of N equal slices of the cycle moved later by AMOUNT, a
-fraction of a slice (rational or pattern): inside N (within 1/2 1 (shift
-AMOUNT cycles)). A slice is a Nth of the context's cycle, whatever its length.
+Return P with the events in the second half of each of N equal slices of
+the cycle moved later by AMOUNT, a fraction of a slice (a rational or a
+pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
+an Nth of the context's cycle, whatever its length. N must be a positive
+integer. A moved event can start in the next slice, and the moved copy of the
+last event of the previous cycle can appear at the start of the span.
+
+Examples:
+
+```lisp
+(mapcar #'event-whole-start
+        (remove-if-not #'event-onset-p
+                       (query (swing-by 1/3 4 (seq 1 2 3 4 5 6 7 8)) 0 4)))
+=> (0 5/6 1 11/6 2 17/6 3 23/6)
+```
 
 ### then
 
@@ -1244,36 +1745,103 @@ Examples:
 
 `(x p &key (salt 0) repeat-each-pass)`
 
-The events of P that degrade-by with the same X and SALT drops.
+Return the events of P that DEGRADE-BY with the same X and SALT drops,
+so the two together hold every event of P once. Arguments are as for
+DEGRADE-BY.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (undegrade-by 1/2 (seq 1 2 3 4 5 6 7 8)) 0 4))
+=> (3 5 7)
+```
 
 ### unfold
 
 `(structure init step &key (region-start 0) (salt 0) repeat-each-pass)`
 
-A pattern that steps a state through the onsets of STRUCTURE, in onset
-order from REGION-START (the loop start under a loop). STEP is (lambda
-(state value r)) returning (values output new-state): VALUE is the structure
-event's value and R is (rand-at seed pass onset SALT). STEP must not mutate
-STATE: cached checkpoints share it. Each event's value is the output at its
-onset; simultaneous events are stepped in the structure's emission order,
-and identical simultaneous events (same whole and value) are matched to
-their outputs in that order. An event with no onset in the region (it
-starts before it, or the structure never gives its onset fragment) yields
-nothing, except that an onset-less fragment identical in whole and value to
-a real event carries that event's output: the two can't be told apart.
-Renderers trigger only on onsets, so this changes no sound.
+Return a pattern that steps a state through the onsets of STRUCTURE, in
+onset order from REGION-START (the loop start under a loop), starting from
+INIT. STEP is (lambda (state value r)) returning (values output new-state):
+VALUE is the structure event's value and R is (rand-at seed pass onset SALT).
+STEP must not mutate STATE: cached checkpoints share it. Each event's value
+is the output at its onset, and every fragment of the event carries it;
+simultaneous events are stepped in the structure's emission order, and
+identical simultaneous events (same whole and value) are matched to their
+outputs in that order. An event with no onset in the region (it starts before
+it, or the structure never gives its onset fragment) yields nothing, except
+that an onset-less fragment identical in whole and value to a real event
+carries that event's output: the two can't be told apart. Renderers trigger
+only on onsets, so this changes no sound.
+
 Under a loop pass p continues from the end of pass p - 1; with
-REPEAT-EACH-PASS every pass starts from INIT as pass 0. Continuous structure,
-and under a loop a position outside it, signal pattern-error.
+REPEAT-EACH-PASS every pass starts from INIT as pass 0. SALT must be an
+integer. A continuous STRUCTURE, and under a loop a queried position outside
+it, signal PATTERN-ERROR. A function as an output signals FIELDS-ERROR.
+Results are cached, so querying again, or in another order, gives the same
+events.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (unfold (seq :x :x :x) 0
+                       (lambda (state v r)
+                         (declare (ignore v r))
+                         (values state (+ state 1))))
+               0 4))
+=> (0 1 2)
+(mapcar #'event-value
+        (query (unfold (seq :x :x) 1
+                       (lambda (state v r)
+                         (declare (ignore v r))
+                         (values (* state 10) (* state 10))))
+               0 8))
+=> (10 100 1000 10000)
+(mapcar #'event-value
+        (query (unfold (seq :x :x) 0
+                       (lambda (state v r)
+                         (declare (ignore v state))
+                         (values (floor (* r 100)) 0)))
+               0 4))
+=> (16 83)
+(mapcar #'event-value
+        (query (unfold (seq :x :x) 0
+                       (lambda (state v r)
+                         (declare (ignore v r))
+                         (values state (+ state 1)))
+                       :region-start 4)
+               0 12))
+=> (0 1 2 3)
+```
 
 ### value-op
 
 `(fn va vb)`
 
-Apply the numeric function FN to two event values. Numbers: (FN va vb).
-Two tuples: elementwise, to the longer length, wrapping. A tuple and a number:
-broadcast. Two fields maps: the union, FN on the keys in both. Fields and a
-number: FN on every numeric field. Anything else signals fields-error.
+Apply the numeric function FN to the event values VA and VB and return
+the result. Numbers: (FN va vb). Two tuples: elementwise, to the longer
+length, the shorter wrapping. A tuple and a number: the number is broadcast.
+Two fields maps: the union, with FN applied to the keys in both. Fields and a
+number: FN applied to every numeric or tuple field, other fields kept.
+Anything else signals FIELDS-ERROR.
+
+Examples:
+
+```lisp
+(value-op #'+ 1 2)
+=> 3
+(value-op #'+ (tuple 1 2 3) 10)
+=> #<TUPLE 11 12 13>
+(value-op #'* (tuple 1 2 3) (tuple 10 20))
+=> #<TUPLE 10 40 30>
+(value-op #'+ (fields :a 1 :b 2) (fields :b 10 :c 5))
+=> #<FIELDS :A 1 :B 12 :C 5>
+(value-op #'* (fields :a 2 :s :x) 3)
+=> #<FIELDS :A 6 :S :X>
+(handler-case (value-op #'+ :a 1) (fields-error () :signalled))
+=> :SIGNALLED
+```
 
 ### value=
 
@@ -1298,22 +1866,52 @@ Examples:
 
 `(structure &key (start 0) (max-step 1) low high (region-start 0) (salt 0) repeat-each-pass)`
 
-A random walk over the onsets of STRUCTURE, from START. Each step moves by
-a random integer in [-MAX-STEP, MAX-STEP], then clamps to [LOW, HIGH] where
-given.
+Return a random walk over the onsets of STRUCTURE: the first event has the
+value START, and each later one differs from the one before by a random
+integer in [-MAX-STEP, MAX-STEP], clamped to [LOW, HIGH] where given. START
+must be a number, MAX-STEP a non-negative integer and LOW and HIGH real
+numbers or nil, else PATTERN-ERROR is signalled. REGION-START, SALT and
+REPEAT-EACH-PASS are as for UNFOLD.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (walk (seq 1 2 3 4)) 0 8))
+=> (0 -1 -2 -1 0 -1 -2 -3)
+(mapcar #'event-value
+        (query (walk (seq 1 2 3 4) :start 60 :max-step 2 :low 58 :high 62) 0 8))
+=> (60 58 58 60 62 60 59 58)
+```
 
 ### when-cycle
 
 `(pred fn p)`
 
-FN applied to P in the cycles c where (PRED c) is true.
+Return P with FN applied to it in the cycles c where (PRED c) is true. PRED
+takes the cycle number, an integer. FN is called
+once, with P, and its result is made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (when-cycle #'oddp #'rev (seq 1 2)) 0 12))
+=> (1 2 2 1 1 2)
+```
 
 ### whenmod
 
 `(a b fn p)`
 
-FN applied to P in the cycles c where (mod c A) >= B. A is a positive
-integer, B an integer.
+Return P with FN applied to it in the cycles c where (mod c A) >= B. A
+must be a positive integer and B an integer, else PATTERN-ERROR is signalled.
+FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (whenmod 4 2 #'rev (seq 1 2)) 0 16))
+=> (1 2 1 2 2 1 2 1)
+```
 
 ### with-cycle
 
@@ -1336,8 +1934,18 @@ Examples:
 
 `(start end fn p)`
 
-FN applied to the events of P whose whole starts at a position in the cycle
-within [START, END), as fractions of a cycle; the other events are unchanged.
+Return P with FN applied to the events whose whole starts at a position
+in the cycle within [START, END), given as fractions of a cycle (rationals);
+the other events are unchanged. For a continuous event the part start counts.
+FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (within 1/2 1 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 4))
+=> (1 2 13 14)
+```
 
 ## Macros
 
@@ -1473,13 +2081,38 @@ Examples:
 A continuous cosine wave between 0 and 1: sine delayed by a quarter
 cycle, as in Tidal.
 
+Examples:
+
+```lisp
+(mapcar (lambda (e) (round (* 100 (event-value e))))
+        (query (segment 4 cosine) 0 4))
+=> (15 85 85 15)
+```
+
 ### isaw
 
 A continuous pattern falling from 1 to 0 over each cycle.
 
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 4 isaw) 0 4))
+=> (0.875d0 0.625d0 0.375d0 0.125d0)
+```
+
 ### saw
 
-A continuous pattern rising from 0 to 1 over each cycle.
+A continuous pattern rising from 0 to 1 over each cycle. An event's
+value is the position at the midpoint of its part, in double-floats.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 4 saw) 0 4))
+=> (0.125d0 0.375d0 0.625d0 0.875d0)
+(query saw 0 4)
+=> (#<EVENT 0.5d0 continuous part [0, 4)>)
+```
 
 ### silence
 
@@ -1499,14 +2132,36 @@ Examples:
 A continuous sine wave between 0 and 1: 0.5 at the start of the cycle,
 peaking at a quarter.
 
+Examples:
+
+```lisp
+(mapcar (lambda (e) (round (* 100 (event-value e))))
+        (query (segment 4 sine) 0 4))
+=> (85 85 15 15)
+```
+
 ### square
 
 A continuous square wave: 0 in the first half of each cycle, 1 in the
 second.
 
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 4 square) 0 4))
+=> (0.0d0 0.0d0 1.0d0 1.0d0)
+```
+
 ### tri
 
 A continuous triangle wave: 0 rising to 1 at mid-cycle and back to 0.
+
+Examples:
+
+```lisp
+(mapcar #'event-value (query (segment 4 tri) 0 4))
+=> (0.25d0 0.75d0 0.75d0 0.25d0)
+```
 
 ## Conditions
 

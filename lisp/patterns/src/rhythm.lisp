@@ -126,13 +126,29 @@ the list of new leaves and the leaf a following tie may extend."
                     nil))))
 
 (defun steps (string &key length)
-  "A pattern from the step string STRING, one cycle long (or, with LENGTH, a
-passage of LENGTH beats), divided equally among its steps. `_` is a rest; `-`
-extends the previous note by one step (after a group, or at the start, it is a
-rest); spaces and `|` are ignored; `( ... )` subdivides one step; digits with
-an optional `/digits` are a number; any other character is the keyword of its
-upcased character. An unbalanced parenthesis signals step-string-error with
-its position."
+  "Return a pattern from the step string STRING, one cycle long (or, with
+LENGTH, a passage of LENGTH beats), divided equally among its steps. `_` is a
+rest; `-` extends the previous note by one step (after a group, or at the
+start, it is a rest); spaces, tabs, newlines and `|` are ignored; `( ... )`
+subdivides one step; digits with an optional `/digits` are a number; any other
+character is the keyword of its upcased character. An unbalanced parenthesis,
+a zero denominator or a STRING that is not a string signals STEP-STRING-ERROR;
+ERROR-POSITION gives the character index of an unbalanced parenthesis. An
+empty string gives silence.
+
+Examples:
+(mapcar #'event-value (query (steps \"1 2 3 4\") 0 4))
+=> (1 2 3 4)
+(query (steps \"1 _ 3 -\") 0 4)
+=> (#<EVENT 1 whole [0, 1) part [0, 1)> #<EVENT 3 whole [2, 4) part [2, 4)>)
+(query (steps \"1 (2 3)\") 0 4)
+=> (#<EVENT 1 whole [0, 2) part [0, 2)> #<EVENT 2 whole [2, 3) part [2, 3)> #<EVENT 3 whole [3, 4) part [3, 4)>)
+(mapcar #'event-value (query (steps \"a 1/2\") 0 4))
+=> (:A 1/2)
+(query (steps \"x x\" :length 2) 0 8)
+=> (#<EVENT :X whole [0, 1) part [0, 1)> #<EVENT :X whole [1, 2) part [1, 2)>)
+(handler-case (steps \"(1 2\") (step-string-error (e) (error-position e)))
+=> 0"
   (unless (stringp string)
     (error 'step-string-error :value string
                               :detail "a step string must be a string"))
@@ -202,12 +218,24 @@ its position."
     (:group (values (lay-out (second payload) s e #'resolve-tree) nil))))
 
 (defun rhythm-tree (tree &key length)
-  "A pattern from the rhythm tree TREE, one cycle long (or, with LENGTH, a
-passage of LENGTH beats). Elements: a positive integer n is a note of
-proportion n; a negative one a rest; (:tie n) extends the previous note;
-(n (children...)) is a group of proportion n. Notes are :x. The tree is kept
-in the pattern's meta (see rhythm-tree-of). Bad elements signal
-rhythm-tree-error with the element's path."
+  "Return a pattern from the rhythm tree TREE, a list of elements, one cycle
+long (or, with LENGTH, a passage of LENGTH beats). Elements: a positive
+integer n is a note of proportion n; a negative one a rest of proportion |n|;
+(:tie n) extends the previous note by proportion n; (n (children...)) is a
+group of proportion n, divided among its children. Notes have the value :x.
+The tree is kept in the pattern's meta (see RHYTHM-TREE-OF). A bad element
+signals RHYTHM-TREE-ERROR; ERROR-POSITION gives the element's path, a list of
+indices.
+
+Examples:
+(query (rhythm-tree '(1 -1 2)) 0 4)
+=> (#<EVENT :X whole [0, 1) part [0, 1)> #<EVENT :X whole [2, 4) part [2, 4)>)
+(query (rhythm-tree '(1 (:tie 1) 2)) 0 4)
+=> (#<EVENT :X whole [0, 2) part [0, 2)> #<EVENT :X whole [2, 4) part [2, 4)>)
+(query (rhythm-tree '(2 (1 (1 1)))) 0 4)
+=> (#<EVENT :X whole [0, 8/3) part [0, 8/3)> #<EVENT :X whole [8/3, 10/3) part [8/3, 10/3)> #<EVENT :X whole [10/3, 4) part [10/3, 4)>)
+(handler-case (rhythm-tree '(1 0)) (rhythm-tree-error (e) (error-position e)))
+=> (1)"
   (when length (check-length length))
   (let* ((items (tree-items tree '()))
          (meta (list :rhythm-tree (copy-tree tree))))
@@ -217,7 +245,14 @@ rhythm-tree-error with the element's path."
         (leaves-pattern (lay-out items 0 1 #'resolve-tree) length meta))))
 
 (defun rhythm-tree-of (pattern)
-  "The rhythm tree PATTERN was made from, or nil."
+  "Return the rhythm tree PATTERN was made from by RHYTHM-TREE, or nil when
+it was made otherwise.
+
+Examples:
+(rhythm-tree-of (rhythm-tree '(1 -1 2)))
+=> (1 -1 2)
+(rhythm-tree-of (seq 1 2))
+=> NIL"
   (getf (pattern-meta pattern) :rhythm-tree))
 
 ;;; Euclid
@@ -240,9 +275,23 @@ rhythm-tree-error with the element's path."
     (append (apply #'append xs) (apply #'append ys))))
 
 (defun euclid (k n &key (rotate 0) (value :x))
-  "K notes spread as evenly as possible over N equal steps per cycle (Tidal's
-Bjorklund), each note one step long. ROTATE r starts the sequence at step r.
-A negative K gives the complement of (euclid |K| N). K = 0 is silence."
+  "Return a pattern of K notes spread as evenly as possible over N equal
+steps per cycle (Tidal's Bjorklund), each note one step long with the value
+VALUE. ROTATE r starts the sequence at step r. A negative K gives the
+complement of (euclid |K| N). K = 0 is silence. K, N and ROTATE must be
+integers with N positive and |K| <= N, else PATTERN-ERROR is signalled.
+
+Examples:
+(mapcar #'event-whole-start (query (euclid 3 8) 0 4))
+=> (0 3/2 3)
+(mapcar #'event-whole-start (query (euclid 3 8 :rotate 2) 0 4))
+=> (1/2 2 3)
+(mapcar #'event-whole-start (query (euclid -3 8) 0 4))
+=> (1/2 1 2 5/2 7/2)
+(mapcar #'event-value (query (euclid 2 4 :value :hit) 0 4))
+=> (:HIT :HIT)
+(handler-case (euclid 5 4) (pattern-error () :signalled))
+=> :SIGNALLED"
   (unless (and (integerp k) (integerp n) (integerp rotate))
     (error 'pattern-error :value (list k n rotate)
                           :detail "euclid takes integer k, n and rotate"))
