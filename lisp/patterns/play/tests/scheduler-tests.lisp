@@ -191,7 +191,8 @@ quiet log and the default tempo."
                (multiple-value-list (play-pattern 'a (nami-patterns:fast 64 (tone 1)))))
            (is eq s (nami-play::launch-scheduler s))
            (true (sb-thread:thread-alive-p (nami-play::scheduler-thread s)))
-           ;; The scheduler's hook counts :late and chains to the previous one.
+           ;; The scheduler's hook counts :late and chains to the previous one,
+           ;; a hook of the user's, not the client's default printer.
            (true (not (eq previous (symbol-value hook-symbol))))
            (funcall (symbol-value hook-symbol) '(:late :node-id 1 :late-by 10))
            (funcall (symbol-value hook-symbol) '(:error :kind 1 :node-id 2 :message "x"))
@@ -532,6 +533,134 @@ does; returns the note's id."
              (is = 2 (length seen)))
            (nami-play::uninstall-hook s))
       (setf (symbol-value hook-symbol) original))))
+
+;;; The engine's :LATE and :ERROR notifications go to the scheduler's
+;;; rate-limited log, and not to the client's default printing hook.
+
+(defun call-with-installed-hook (scheduler previous function)
+  "Installs SCHEDULER's hook over PREVIOUS (made the engine client's hook
+first), calls FUNCTION with the installed hook, then uninstalls it and
+restores the client's hook as it was."
+  (let* ((hook-symbol (find-symbol "*NOTIFICATION-HOOK*" (nami-play::engine-package)))
+         (original (symbol-value hook-symbol)))
+    (setf (symbol-value hook-symbol) previous)
+    (unwind-protect
+         (progn (nami-play::install-hook scheduler)
+                (funcall function (symbol-value hook-symbol)))
+      (nami-play::uninstall-hook scheduler)
+      (setf (symbol-value hook-symbol) original))))
+
+(defun counting-hook ()
+  "A hook that counts its calls, and a function returning the count."
+  (let ((n 0))
+    (values (lambda (notification) (declare (ignore notification)) (incf n))
+            (lambda () n))))
+
+(defmacro with-logged-scheduler ((var backend log) &body body)
+  "As WITH-SCHEDULER, with LOG as the scheduler's log."
+  `(let* ((nami-play::*tempo* 120)
+          (,var (nami-play::make-scheduler ,backend :log ,log))
+          (nami-play::*scheduler* ,var))
+     ,@body))
+
+(defun line-count (string)
+  (count #\Newline string))
+
+(define-test engine-late-logged-rate-limited
+  :parent nami-play/tests
+  (multiple-value-bind (default default-calls) (counting-hook)
+    (let* ((now 0)
+           (out (make-string-output-stream))
+           (log (make-rate-limited-log :stream out :interval 10 :clock (lambda () now)))
+           (backend (make-recording-backend))
+           (nami-play::*client-default-hook* default))
+      (with-logged-scheduler (s backend log)
+        (let ((ids (loop repeat 100 collect (note-at s backend 0 1))))
+          (is = 100 (length (remove-duplicates ids)))
+          (call-with-installed-hook
+           s default
+           (lambda (hook)
+             (dolist (id ids)
+               (funcall hook (list :late :node-id id :late-by 10)))))
+          ;; Exact counts: ENGINE-LATE 100, LATE 100 (each a remembered note).
+          (is equal '(100 0 100) (subseq (multiple-value-list (late-count)) 0 3))
+          ;; One key, all 100 under it.
+          (is equal '(((nil nami-play:engine-late-note) . 100)) (log-counts log))
+          ;; One line before the interval passes.
+          (let ((text (get-output-stream-string out)))
+            (is = 1 (line-count text))
+            (true (search "ENGINE-LATE-NOTE" text))
+            (true (search "samples late" text)))
+          ;; After the interval, the next one prints the suppressed count.
+          (setf now 11)
+          (call-with-installed-hook
+           s default
+           (lambda (hook) (funcall hook (list :late :node-id 999 :late-by 10))))
+          (let ((text (get-output-stream-string out)))
+            (is = 1 (line-count text))
+            (true (search "(repeated 99 times)" text)))
+          (is = 0 (funcall default-calls)))))))
+
+(define-test engine-error-logged
+  :parent nami-play/tests
+  (multiple-value-bind (default default-calls) (counting-hook)
+    (let* ((out (make-string-output-stream))
+           (log (make-rate-limited-log :stream out :clock (lambda () 0)))
+           (backend (make-recording-backend))
+           (nami-play::*client-default-hook* default))
+      (with-logged-scheduler (s backend log)
+        (call-with-installed-hook
+         s default
+         (lambda (hook)
+           (funcall hook (list :error :kind :bad-node :node-id 7 :message "m"))))
+        (is equal '(((nil nami-play:engine-notification-error :bad-node) . 1))
+            (log-counts log))
+        (let ((text (get-output-stream-string out)))
+          (is = 1 (line-count text))
+          (true (search ":BAD-NODE" text))
+          (true (search "node 7" text))
+          (true (search ": m" text)))
+        (is = 0 (funcall default-calls))
+        ;; Not counted as late.
+        (is equal '(0 0 0) (subseq (multiple-value-list (late-count)) 0 3))))))
+
+(define-test default-hook-not-chained
+  :parent nami-play/tests
+  (multiple-value-bind (default default-calls) (counting-hook)
+    (let ((nami-play::*client-default-hook* default)
+          (backend (make-recording-backend)))
+      (with-scheduler (s backend)
+        (call-with-installed-hook
+         s default
+         (lambda (hook)
+           (funcall hook (list :late :node-id 1 :late-by 10))
+           (is = 0 (funcall default-calls))
+           (funcall hook (list :error :kind :bad-node :node-id 2 :message "m"))
+           (is = 0 (funcall default-calls))
+           ;; Other notification types still reach it.
+           (funcall hook (list :something-else :x 1))
+           (is = 1 (funcall default-calls))))
+        (is = 1 (nth-value 2 (late-count)))))))
+
+(define-test user-hook-still-chained
+  :parent nami-play/tests
+  (multiple-value-bind (default default-calls) (counting-hook)
+    (let ((nami-play::*client-default-hook* default)
+          (seen '())
+          (backend (make-recording-backend)))
+      (with-scheduler (s backend)
+        (call-with-installed-hook
+         s (lambda (n) (push n seen))
+         (lambda (hook)
+           (funcall hook (list :late :node-id 1 :late-by 10))
+           (funcall hook (list :error :kind :bad-node :node-id 2 :message "m"))
+           (funcall hook (list :something-else :x 1))))
+        (is equal '(:late :error :something-else) (reverse (mapcar #'first seen)))
+        (is = 0 (funcall default-calls))
+        (is = 1 (nth-value 2 (late-count)))
+        (is equal '(((nil nami-play:engine-late-note) . 1))
+            (remove 'nami-play:engine-notification-error (log-counts (nami-play::scheduler-log s))
+                    :key #'cadar))))))
 
 (define-test pruned-after-a-second
   :parent nami-play/tests

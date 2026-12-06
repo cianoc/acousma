@@ -261,16 +261,60 @@ it (a later :LATE for the same node, its free's, counts in ENGINE-LATE only)."
             (remhash id table)
             (incf (scheduler-late scheduler))))))))
 
+(defvar *client-default-hook* engine:*notification-hook*
+  "The engine client's notification hook as it was when nami-play loaded: its
+default hook, which prints each notification. While the scheduler runs, :LATE
+and :ERROR notifications go to the scheduler's log and are not passed on to
+it (a previous hook that is any other function still gets them).")
+
+(defun handle-notification (scheduler notification chain)
+  "Handles a :LATE or :ERROR NOTIFICATION for SCHEDULER's hook, on the
+engine client's receiver thread. A :LATE is counted (see COUNT-ENGINE-LATE)
+and logged as an ENGINE-LATE-NOTE under the one key (NIL ENGINE-LATE-NOTE),
+so all of them share one rate limit; an :ERROR is logged as an
+ENGINE-NOTIFICATION-ERROR under (NIL ENGINE-NOTIFICATION-ERROR kind). Logging
+never signals. Then the notification goes to CHAIN, unless it is NIL. The
+count takes the scheduler lock and the log takes its own, one after the
+other, never both."
+  (let ((type (and (consp notification) (first notification)))
+        (log (scheduler-log scheduler)))
+    (case type
+      (:late
+       (count-engine-late scheduler notification)
+       (safe-log log '(nil engine-late-note)
+                 (make-condition 'engine-late-note
+                                 :node-id (getf (rest notification) :node-id)
+                                 :late-by (getf (rest notification) :late-by))
+                 :engine)
+       (when chain (funcall chain notification)))
+      (:error
+       (let ((kind (getf (rest notification) :kind)))
+         (safe-log log (list nil 'engine-notification-error kind)
+                   (make-condition 'engine-notification-error
+                                   :kind kind
+                                   :node-id (getf (rest notification) :node-id)
+                                   :message (getf (rest notification) :message))
+                   :engine))
+       (when chain (funcall chain notification))))))
+
 (defun install-hook (scheduler)
-  "Wraps the engine client's notification hook: :LATE notifications count in
-SCHEDULER's ENGINE-LATE (and in LATE for a note sent on time, once; see
-COUNT-ENGINE-LATE), and every notification goes on to the previous hook."
+  "Wraps the engine client's notification hook. A :LATE notification counts
+in SCHEDULER's ENGINE-LATE (and in LATE for a note sent on time, once; see
+COUNT-ENGINE-LATE) and goes to the scheduler's rate-limited log, as an
+ENGINE-LATE-NOTE; an :ERROR goes to the log as an ENGINE-NOTIFICATION-ERROR.
+Neither goes on to the previous hook when that is the client's default printer
+(*CLIENT-DEFAULT-HOOK*), so the log's rate limit holds; any other previous hook
+still gets them. Every other notification goes on to the previous hook, if
+there is one."
   (let* ((previous engine:*notification-hook*)
+         ;; Decided once here, not on the receiver thread for each notification.
+         (chain (and previous (not (eq previous *client-default-hook*)) previous))
          (hook (lambda (notification)
-                 (when (and (consp notification) (eq (first notification) :late))
-                   (count-engine-late scheduler notification))
-                 (when previous
-                   (funcall previous notification)))))
+                 (if (and (consp notification)
+                          (member (first notification) '(:late :error)))
+                     (handle-notification scheduler notification chain)
+                     (when previous
+                       (funcall previous notification))))))
     (with-scheduler-lock (scheduler)
       (setf (scheduler-previous-hook scheduler) previous
             (scheduler-hook scheduler) hook))

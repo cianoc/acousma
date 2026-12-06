@@ -120,6 +120,85 @@ Examples:
   (unknown-parameter-cause (make-condition 'unknown-parameter))
   => NIL")
 
+;;; The engine's notifications, as the scheduler logs them. They are warnings,
+;;; made and passed to LOG-ERROR, never signalled.
+
+(define-condition engine-late-note (warning)
+  ((node-id :initarg :node-id :initform nil :reader engine-late-note-node-id)
+   (late-by :initarg :late-by :initform nil :reader engine-late-note-late-by))
+  (:report (lambda (c stream)
+             (format stream "the engine applied node ~A ~A samples late"
+                     (engine-late-note-node-id c) (engine-late-note-late-by c))))
+  (:documentation "An engine :LATE notification, as the scheduler logs it:
+the engine applied node ENGINE-LATE-NOTE-NODE-ID ENGINE-LATE-NOTE-LATE-BY
+samples late. While the scheduler runs, every :LATE goes to its rate-limited
+log under the one key (NIL ENGINE-LATE-NOTE), so all of them share one rate
+limit; LATE-COUNT counts them exactly. It is a WARNING, and is never
+signalled.
+
+Examples:
+  (princ-to-string (make-condition 'engine-late-note :node-id 12 :late-by 480))
+  => \"the engine applied node 12 480 samples late\"
+  (subtypep 'engine-late-note 'error)
+  => NIL"))
+
+(define-condition engine-notification-error (warning)
+  ((kind :initarg :kind :initform nil :reader engine-notification-error-kind)
+   (node-id :initarg :node-id :initform nil :reader engine-notification-error-node-id)
+   (message :initarg :message :initform nil :reader engine-notification-error-message))
+  (:report (lambda (c stream)
+             (format stream "the engine reported an error of kind ~S for node ~A: ~A"
+                     (engine-notification-error-kind c)
+                     (engine-notification-error-node-id c)
+                     (engine-notification-error-message c))))
+  (:documentation "An engine :ERROR notification (an error that answers no
+request), as the scheduler logs it: its kind, node id and message. While the
+scheduler runs, each goes to its rate-limited log under the key (NIL
+ENGINE-NOTIFICATION-ERROR kind), so each kind has its own rate limit. It is a
+WARNING, and is never signalled.
+
+Examples:
+  (princ-to-string (make-condition 'engine-notification-error
+                                   :kind :bad-node :node-id 7 :message \"m\"))
+  => \"the engine reported an error of kind :BAD-NODE for node 7: m\"
+  (subtypep 'engine-notification-error 'error)
+  => NIL"))
+
+(setf (documentation 'engine-late-note-node-id 'function)
+      "Returns the engine node id of an ENGINE-LATE-NOTE.
+
+Examples:
+  (engine-late-note-node-id (make-condition 'engine-late-note :node-id 12))
+  => 12"
+      (documentation 'engine-late-note-late-by 'function)
+      "Returns how late the engine applied the node of an ENGINE-LATE-NOTE, in
+samples.
+
+Examples:
+  (engine-late-note-late-by (make-condition 'engine-late-note :late-by 480))
+  => 480"
+      (documentation 'engine-notification-error-kind 'function)
+      "Returns the kind of an ENGINE-NOTIFICATION-ERROR, as the engine sent it.
+
+Examples:
+  (engine-notification-error-kind
+   (make-condition 'engine-notification-error :kind :bad-node))
+  => :BAD-NODE"
+      (documentation 'engine-notification-error-node-id 'function)
+      "Returns the engine node id an ENGINE-NOTIFICATION-ERROR is about.
+
+Examples:
+  (engine-notification-error-node-id
+   (make-condition 'engine-notification-error :node-id 7))
+  => 7"
+      (documentation 'engine-notification-error-message 'function)
+      "Returns the engine's message text of an ENGINE-NOTIFICATION-ERROR.
+
+Examples:
+  (engine-notification-error-message
+   (make-condition 'engine-notification-error :message \"m\"))
+  => \"m\"")
+
 (defparameter *reserved-fields*
   '(:instrument :part :voice :rest :legato :nudge)
   "Event fields the player uses itself and does not send to the instrument.")

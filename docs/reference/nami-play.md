@@ -65,7 +65,9 @@ LATE, notes sent less than the backend's lead before their onset, or reported
 late by the engine although sent in time; each note counts once. DROPPED,
 notes more than *LOOKAHEAD* past their onset when their window rendered,
 which were not sent. ENGINE-LATE, the engine's :LATE notifications while the
-scheduler ran (a note's play and its free may each send one). MIN-MARGIN, the
+scheduler ran (a note's play and its free may each send one); each is also
+logged to *LOG*, rate-limited, as an ENGINE-LATE-NOTE, instead of being
+printed by the engine client. MIN-MARGIN, the
 smallest margin of the notes sent, in seconds: onset minus the backend's lead
 minus the time it was sent, negative for a late note; NIL when none was sent.
 The engine backend's lead is the engine's output latency. A note exactly one
@@ -619,6 +621,75 @@ Examples:
 => "bad event"
 ```
 
+### engine-late-note-late-by
+
+`(condition)`
+
+Returns how late the engine applied the node of an ENGINE-LATE-NOTE, in
+samples.
+
+Examples:
+
+```lisp
+(engine-late-note-late-by (make-condition 'engine-late-note :late-by 480))
+=> 480
+```
+
+### engine-late-note-node-id
+
+`(condition)`
+
+Returns the engine node id of an ENGINE-LATE-NOTE.
+
+Examples:
+
+```lisp
+(engine-late-note-node-id (make-condition 'engine-late-note :node-id 12))
+=> 12
+```
+
+### engine-notification-error-kind
+
+`(condition)`
+
+Returns the kind of an ENGINE-NOTIFICATION-ERROR, as the engine sent it.
+
+Examples:
+
+```lisp
+(engine-notification-error-kind
+ (make-condition 'engine-notification-error :kind :bad-node))
+=> :BAD-NODE
+```
+
+### engine-notification-error-message
+
+`(condition)`
+
+Returns the engine's message text of an ENGINE-NOTIFICATION-ERROR.
+
+Examples:
+
+```lisp
+(engine-notification-error-message
+ (make-condition 'engine-notification-error :message "m"))
+=> "m"
+```
+
+### engine-notification-error-node-id
+
+`(condition)`
+
+Returns the engine node id an ENGINE-NOTIFICATION-ERROR is about.
+
+Examples:
+
+```lisp
+(engine-notification-error-node-id
+ (make-condition 'engine-notification-error :node-id 7))
+=> 7
+```
+
 ### unknown-parameter-cause
 
 `(condition)`
@@ -787,6 +858,42 @@ Examples:
                            (make-transport))
   (bad-event (c) (bad-event-field c)))
 => :INSTRUMENT
+```
+
+### engine-late-note
+
+An engine :LATE notification, as the scheduler logs it:
+the engine applied node ENGINE-LATE-NOTE-NODE-ID ENGINE-LATE-NOTE-LATE-BY
+samples late. While the scheduler runs, every :LATE goes to its rate-limited
+log under the one key (NIL ENGINE-LATE-NOTE), so all of them share one rate
+limit; LATE-COUNT counts them exactly. It is a WARNING, and is never
+signalled.
+
+Examples:
+
+```lisp
+(princ-to-string (make-condition 'engine-late-note :node-id 12 :late-by 480))
+=> "the engine applied node 12 480 samples late"
+(subtypep 'engine-late-note 'error)
+=> NIL
+```
+
+### engine-notification-error
+
+An engine :ERROR notification (an error that answers no
+request), as the scheduler logs it: its kind, node id and message. While the
+scheduler runs, each goes to its rate-limited log under the key (NIL
+ENGINE-NOTIFICATION-ERROR kind), so each kind has its own rate limit. It is a
+WARNING, and is never signalled.
+
+Examples:
+
+```lisp
+(princ-to-string (make-condition 'engine-notification-error
+                                 :kind :bad-node :node-id 7 :message "m"))
+=> "the engine reported an error of kind :BAD-NODE for node 7: m"
+(subtypep 'engine-notification-error 'error)
+=> NIL
 ```
 
 ### play-error

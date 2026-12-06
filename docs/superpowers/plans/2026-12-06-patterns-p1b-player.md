@@ -301,6 +301,8 @@ The groups: combining values; signals and randomness; transformations; rhythm in
   - It catches every `error`. `engine-gone` stops the scheduler with a log line; anything else goes to the log, and the loop continues.
 - **Scheduler state** is guarded by one mutex. API calls and the loop never hold it while talking to the engine.
 
+> **Note (2026-12-06, Task 15, approved by the user):** the hook no longer chains `:late` and `:error` notifications to the client's default printing hook. It counts each `:late` as before and logs it to the scheduler's rate-limited log as an `engine-late-note` under the key `(nil engine-late-note)`; each `:error` is logged as an `engine-notification-error` under `(nil engine-notification-error KIND)`. Both are still passed to a previous hook that is not the client's default (recorded when nami-play loads, as `*client-default-hook*`). Other notification types go to the previous hook as before.
+
 - [ ] **Step 1:** Write the tests, with the recording backend and a manual clock, driving `scheduler-step` directly; the thread is tested separately:
   - `step-advances`: with a step at now = 0, then now = 0.1 and 0.2 s, the horizons are contiguous and the notes are complete.
   - `stall-late-and-dropped` (Review Focus 5):

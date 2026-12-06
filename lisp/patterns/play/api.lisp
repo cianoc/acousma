@@ -209,7 +209,9 @@ LATE, notes sent less than the backend's lead before their onset, or reported
 late by the engine although sent in time; each note counts once. DROPPED,
 notes more than *LOOKAHEAD* past their onset when their window rendered,
 which were not sent. ENGINE-LATE, the engine's :LATE notifications while the
-scheduler ran (a note's play and its free may each send one). MIN-MARGIN, the
+scheduler ran (a note's play and its free may each send one); each is also
+logged to *LOG*, rate-limited, as an ENGINE-LATE-NOTE, instead of being
+printed by the engine client. MIN-MARGIN, the
 smallest margin of the notes sent, in seconds: onset minus the backend's lead
 minus the time it was sent, negative for a late note; NIL when none was sent.
 The engine backend's lead is the engine's output latency. A note exactly one

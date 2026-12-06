@@ -11,6 +11,9 @@
            #:bad-event-player #:bad-event-reason #:bad-event-field
            #:unknown-parameter #:unknown-parameter-field
            #:unknown-parameter-instrument #:unknown-parameter-cause
+           #:engine-late-note #:engine-late-note-node-id #:engine-late-note-late-by
+           #:engine-notification-error #:engine-notification-error-kind
+           #:engine-notification-error-node-id #:engine-notification-error-message
            #:play-pattern #:stop-pattern #:stop-all-patterns #:pattern-tempo
            #:*lookahead* #:*tick* #:late-count #:reset-late-count
            #:pattern-players #:shutdown-scheduler #:render-pattern))
