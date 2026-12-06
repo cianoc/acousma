@@ -13,4 +13,4 @@
            #:unknown-parameter-instrument #:unknown-parameter-cause
            #:play-pattern #:stop-pattern #:stop-all-patterns #:pattern-tempo
            #:*lookahead* #:*tick* #:late-count #:reset-late-count
-           #:pattern-players #:shutdown-scheduler))
+           #:pattern-players #:shutdown-scheduler #:render-pattern))

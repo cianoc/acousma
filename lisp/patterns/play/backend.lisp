@@ -69,7 +69,13 @@ Examples:
   (engine:now (backend-server b)))
 
 (defmethod backend-build ((b engine-backend) instrument)
-  (engine:build-synthdef instrument))
+  ;; For the block size of this backend's server, which is what ENGINE:PLAY
+  ;; builds for: the client keys its libraries on it, so a default size could
+  ;; make the note path build the instrument all over again.
+  (let ((server (backend-server b)))
+    (if server
+        (engine:build-synthdef instrument :block-size (engine:server-block-size server))
+        (engine:build-synthdef instrument))))
 
 (defmethod backend-note ((b engine-backend) instrument args onset end)
   (let ((node (engine:play instrument :at onset :args args

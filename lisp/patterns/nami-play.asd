@@ -14,7 +14,8 @@
                (:file "notes")
                (:file "players")
                (:file "scheduler")
-               (:file "api"))
+               (:file "api")
+               (:file "render"))
   :in-order-to ((test-op (test-op "nami-play/tests"))))
 
 (defsystem "nami-play/tests"
@@ -43,7 +44,10 @@ build/acousma-engine and the client library: make engine client)."
   :depends-on ("nami-play/tests" "parachute")
   :pathname "play/tests/"
   :serial t
-  :components ((:file "engine-tests"))
+  :components ((:file "engine-package")
+               (:file "wav")
+               (:file "engine-support")
+               (:file "engine-tests"))
   :perform (test-op (o c)
              (let ((report (uiop:symbol-call :parachute :test :nami-play/engine-tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
