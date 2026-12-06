@@ -107,53 +107,77 @@ time since the previous hook call; the hook, the scheduler and the engine are
 shut down afterwards, however the run ends. LOOKAHEAD is the scheduler's
 lookahead in seconds.
 
-Returns, and prints, a plist: :EVENTS notes sent, :GCS collections seen,
+The measured window starts at the swap beat PLAY-PATTERN returns, when the
+dense pattern begins (up to a cycle after the call): the run waits until the
+engine's clock reaches that beat (for at most 10 real seconds; the :NULL
+clock never does), then resets the late counts and the note count, starts
+recording GCs, and runs for SECONDS. If a scheduler is already running,
+GC-PAUSE-RUN refuses with PLAY-ERROR rather than stopping it.
+
+Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS collections seen, :GCS collections seen,
 :WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in seconds (to compare the
 worst pause with), :LATE, :DROPPED and :ENGINE-LATE (the counts of LATE-COUNT)
-and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest first.
+:DENSE-SECONDS, the real seconds the window lasted, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest first.
 On the :NULL driver the engine's clock does not advance, so few notes are sent.
 
 Examples (engine):
   (getf (gc-pause-run :seconds 1 :driver :null) :lookahead)
   => 1/5"
+  (when (nami-play::active-scheduler)
+    (error 'nami-play:play-error
+           :detail "gc-pause-run needs no scheduler running: call shutdown-scheduler first"))
   (let* ((recorder (make-gc-recorder))
          (hook (lambda () (record-gc recorder)))
          (server nil)
          (report nil))
     (unwind-protect
-         (progn
-           (setf server (engine:boot :driver driver))
-           (engine:build-synthdef 'nami-measure-tone
-                                  :block-size (engine:server-block-size server))
-           (nami-play:reset-late-count)
-           (let* ((backend (make-instance 'counting-backend :server server))
-                  (pattern (fast (* events-per-second (/ (* 4 60) +bpm+))
-                                 (pure (fields :instrument 'nami-measure-tone
-                                               :freq 440 :amp 1/10)))))
-             ;; Started here, with our counting backend, so that PLAY-PATTERN
-             ;; finds the scheduler running.
-             (nami-play::start-scheduler backend :lookahead lookahead :bpm +bpm+)
-             (setf (gc-recorder-start recorder) (get-internal-real-time)
-                   (gc-recorder-previous recorder) sb-ext:*gc-real-time*)
-             (push hook sb-ext:*after-gc-hooks*)
-             (nami-play:play-pattern 'measure pattern)
-             (sleep seconds)
-             (multiple-value-bind (late dropped engine-late) (nami-play:late-count)
-               (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
-               (nami-play:shutdown-scheduler)
-               (let* ((pauses (recorded-pauses recorder))
-                      (times (mapcar #'second pauses)))
-                 (setf report
-                       (list :events (notes-counted backend)
-                             :gcs (length pauses)
-                             :worst-pause (if times (reduce #'max times) 0d0)
-                             :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
-                             :lookahead lookahead
-                             :late late :dropped dropped :engine-late engine-late
-                             :pauses pauses))))))
-      (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
-      (nami-play:shutdown-scheduler)
-      (when server (engine:quit server)))
+         (unwind-protect
+              (progn
+                (setf server (engine:boot :driver driver))
+                (engine:build-synthdef 'nami-measure-tone
+                                       :block-size (engine:server-block-size server))
+                (let* ((backend (make-instance 'counting-backend :server server))
+                       (pattern (fast (* events-per-second (/ (* 4 60) +bpm+))
+                                      (pure (fields :instrument 'nami-measure-tone
+                                                    :freq 440 :amp 1/10)))))
+                  ;; Started here, with our counting backend, so that PLAY-PATTERN
+                  ;; finds the scheduler running.
+                  (nami-play::start-scheduler backend :lookahead lookahead :bpm +bpm+)
+                  (multiple-value-bind (status swap) (nami-play:play-pattern 'measure pattern)
+                    (when (eq status :scheduled)
+                      (let ((due (nami-play:beat->seconds
+                                  (nami-play::scheduler-transport nami-play::*scheduler*) swap))
+                            (give-up (+ (get-internal-real-time)
+                                        (* 10 internal-time-units-per-second))))
+                        (loop while (and (< (nami-play::clock-seconds (backend-now backend)) due)
+                                         (< (get-internal-real-time) give-up))
+                              do (sleep 0.005)))))
+                  (nami-play:reset-late-count)
+                  (let ((events-before (notes-counted backend))
+                        (started (get-internal-real-time)))
+                    (setf (gc-recorder-start recorder) started
+                          (gc-recorder-previous recorder) sb-ext:*gc-real-time*)
+                    (push hook sb-ext:*after-gc-hooks*)
+                    (sleep seconds)
+                    (multiple-value-bind (late dropped engine-late) (nami-play:late-count)
+                      (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
+                      (let* ((elapsed (units->seconds (- (get-internal-real-time) started)))
+                             (events (- (notes-counted backend) events-before))
+                             (pauses (recorded-pauses recorder))
+                             (times (mapcar #'second pauses)))
+                        (nami-play:shutdown-scheduler)
+                        (setf report
+                              (list :events events
+                                    :gcs (length pauses)
+                                    :worst-pause (if times (reduce #'max times) 0d0)
+                                    :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
+                                    :lookahead lookahead
+                                    :late late :dropped dropped :engine-late engine-late
+                                    :dense-seconds elapsed
+                                    :pauses pauses)))))))
+           (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
+           (unwind-protect (nami-play:shutdown-scheduler)
+             (when server (engine:quit server)))))
     (print-gc-report report)
     report))
 

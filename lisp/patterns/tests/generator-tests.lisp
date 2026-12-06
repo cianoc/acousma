@@ -272,6 +272,9 @@ a function giving the number of step calls so far."
 
 (define-test generator-cache-size-grows
   :parent nami-patterns/tests
+  ;; The total lives in a weak table: collect the dead generators of earlier
+  ;; tests first, and keep G reachable to the last read.
+  (sb-ext:gc :full t)
   (let* ((before (nami-patterns::%generator-cache-size))
          (g (counter (seq :a :b))))
     (query g 0 8)
@@ -283,4 +286,5 @@ a function giving the number of step calls so far."
       (let ((one (nami-patterns::%generator-cache-size)))
         (query g 0 8 (make-context :loop '(0 . 8) :pass 0))
         (query g 0 8 (make-context :loop '(0 . 8) :pass 3))
-        (true (> (nami-patterns::%generator-cache-size) one))))))
+        (true (> (nami-patterns::%generator-cache-size) one))))
+    (true (pattern-p g))))
