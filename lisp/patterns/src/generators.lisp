@@ -26,17 +26,25 @@
 ;;;; it only every 64th checkpoint is kept: the sparse vector, whose entry J
 ;;;; is the state at grid point 64J. Eviction runs when a fill is about to
 ;;;; add segments and the dense window has grown 16 past its 64 (amortised:
-;;;; a shift every 16 segments). A query that needs an evicted segment
-;;;; replays it from the nearest sparse checkpoint, at most 63 segments
-;;;; before it, into a per-query memo that is cleared when the query ends.
+;;;; a shift every 16 segments). It never runs inside a fill, so a single
+;;;; cold query far ahead keeps its whole window until the next fill that
+;;;; adds segments. A query that needs an evicted segment replays it from the
+;;;; nearest sparse checkpoint, at most 63 segments before it, into a
+;;;; per-query memo; the memo the query found is restored when it ends.
 ;;;;
 ;;;; Under a loop (ls . le) (spec note 7) the region is [ls, le), every
 ;;;; queried position must lie inside it, and passes run in order: pass p
 ;;;; starts from the state at the end of pass p - 1, and replays with pass p's
 ;;;; context. With repeat-each-pass every pass is pass 0, starting from init.
 ;;;; The highest pass queried and the one before it stay in full, as does the
-;;;; pass of the latest query; every other pass is trimmed to its start state
-;;;; and, if queried again, is recomputed from there with its own context.
+;;;; pass of the latest query; every other pass is trimmed to its start
+;;;; state. Only the starts of the 64 most recent passes (those above H - 64,
+;;;; H the highest pass queried or completed) and of every 64th pass (pass
+;;;; numbers divisible by 64) are kept; every other pass is dropped from the
+;;;; table, amortised: once the table holds 16 passes more than that. A pass
+;;;; queried again is recomputed with its own context: from its start if
+;;;; kept, else by completing the passes in order from the nearest kept start
+;;;; before it (at most 63 passes back).
 
 (in-package #:nami-patterns)
 
@@ -102,9 +110,9 @@ segments: nil, or (next-k state-at-next-k . ((k . outputs) ...))."
 slots; the region start R; the loop end LE (or nil); LAST, the index of the
 final segment under a loop; PASSES, a table from pass to unfold-pass; DONE,
 the highest pass whose end state was ever known (-1 for none); TOP, the
-highest pass queried (-1 for none); FULL, the passes not trimmed. Passes
-complete only in order, so every pass up to DONE has its start state, and
-the pass after DONE starts from DONE's end, which is kept (DONE >= TOP - 1)."
+highest pass queried (-1 for none); FULL, the passes not trimmed. No pass
+above the larger of DONE and TOP is in PASSES. A pass is computed from the
+end of the nearest pass before it whose start is in PASSES."
   (ctx nil :read-only t)
   (r 0 :read-only t)
   (le nil :read-only t)
@@ -246,7 +254,36 @@ trim every full pass but the top, the one before it and PASS."
                      thereis (not (or (= q top) (= q (1- top)) (= q pass)))))
       (dolist (q (copy-list (unfold-run-full run)))
         (unless (or (= q top) (= q (1- top)) (= q pass))
-          (trim-old-pass u run q))))))
+          (trim-old-pass u run q))))
+    (drop-old-passes u run)))
+
+(defun drop-old-passes (u run)
+  "Once RUN's table holds +evict-slack+ passes more than the bound, drop
+every pass but the full ones, the 64 most recent (above H - 64, H the larger
+of DONE and TOP) and those whose number is divisible by 64. Not while a
+nested query is running."
+  (let* ((passes (unfold-run-passes run))
+         (h (max (unfold-run-done run) (unfold-run-top run)))
+         (bound (+ +dense-segments+ 3 (floor (max h 0) +sparse-every+) 1)))
+    (when (and (= (unfolding-depth u) 1)
+               (> (hash-table-count passes) (+ bound +evict-slack+)))
+      (let ((full (unfold-run-full run)))
+        (maphash (lambda (q pd)
+                   (declare (ignore pd))
+                   (unless (or (> q (- h +dense-segments+))
+                               (zerop (mod q +sparse-every+))
+                               (member q full))
+                     (remhash q passes)))
+                 passes)))))
+
+(defun nearest-kept-pass (run pass)
+  "The highest pass below PASS whose start state RUN holds, or nil."
+  (let ((passes (unfold-run-passes run)))
+    (loop for q from (min (1- pass) (max (unfold-run-done run) (unfold-run-top run)))
+            downto 0
+          for pd = (gethash q passes)
+          when (and pd (unfold-pass-start-p pd))
+            return q)))
 
 ;;; Stepping
 
@@ -365,16 +402,18 @@ segment has been stepped. Before adding segments, evict old ones."
 
 (defun pass-start-state (u run pass)
   "The state at the start of PASS: init, or under a loop the end state of
-the pass before. Missing passes are completed in order from the highest
-complete one, each finding its predecessor's end cached, so the stack depth
-does not grow with PASS. Each pass so completed trims the one before it (its
-end is now the next pass's start), so a cold query of a high pass keeps two
-passes in full."
+the pass before. The passes before PASS are completed in order from the
+nearest one whose start is kept (pass 0 if none), each finding its
+predecessor's end cached, so the stack depth does not grow with PASS. Each
+pass so completed trims the one before it (its end is now the next pass's
+start), and old passes are dropped as the table grows, so a cold query of a
+high pass keeps two passes in full and a bounded number of starts."
   (if (or (null (unfold-run-le run)) (zerop pass))
       (unfolding-init u)
-      (loop for q from (1+ (unfold-run-done run)) below pass
+      (loop for q from (or (nearest-kept-pass run pass) 0) below pass
             do (pass-end-state u run q)
                (when (> q 0) (trim-old-pass u run (1- q)))
+               (drop-old-passes u run)
             finally (return (pass-end-state u run (1- pass))))))
 
 ;;; Querying
@@ -429,6 +468,7 @@ or replayed if evicted."
            (pass (if (unfolding-repeat u) 0 (context-pass ctx)))
            (pd (run-pass run pass))
            (qctx (if (= pass (context-pass ctx)) ctx (unfold-pass-ctx pd)))
+           (memo (unfold-pass-replay pd))
            (dups '()))
       ;; Complete every segment an emitted event can start in: up to the one
       ;; holding the last instant before END.
@@ -462,10 +502,11 @@ or replayed if evicted."
                                    (push (list ws we ps v 0) dups))))
                            (when i
                              (funcall emit ws we ps pe (svref out (+ i 3)))))))))
-        (when (unfold-pass-replay pd)
-          (setf (unfold-pass-replay pd) nil))))))
+        ;; Restore the memo this query found: nil, or an outer query's.
+        (unless (eq (unfold-pass-replay pd) memo)
+          (setf (unfold-pass-replay pd) memo))))))
 
-(defun unfold(structure init step &key (region-start 0) (salt 0) repeat-each-pass)
+(defun unfold (structure init step &key (region-start 0) (salt 0) repeat-each-pass)
   "Return a pattern that steps a state through the onsets of STRUCTURE, in
 onset order from REGION-START, a rational in beats (the loop start under a
 loop), starting from INIT. STEP is (lambda (state value r)) returning (values output new-state):
@@ -487,9 +528,11 @@ it, signal PATTERN-ERROR. A function as an output signals FIELDS-ERROR.
 Results are cached, so querying again, or in another order, gives the same
 events. The cache is bounded: within a pass it keeps a checkpoint at each
 cycle for the 64 most recent cycles queried and at every 64th cycle before
-them, so a query into older time replays at most 63 cycles; under a loop,
-passes before the previous one keep only their start state and are
-recomputed from it when queried again.
+them, so a query into older time replays at most 63 cycles within a pass.
+Under a loop, passes before the previous one keep only their start state,
+and only for the 64 most recent passes and every 64th pass before them; a
+pass queried again is recomputed from the nearest kept start, at most 63
+passes back.
 
 Examples:
 (mapcar #'event-value

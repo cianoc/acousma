@@ -390,3 +390,89 @@ a function giving the number of step calls so far."
       ;; the dense window is there
       (true (> size 64)))
     (true (pattern-p g))))
+
+(defun check-long-loop-exact (repeat)
+  "The body of CACHE-BOUND-LONG-LOOP, with REPEAT as :repeat-each-pass."
+  (let* ((loop '(0 . 401/2))            ; 201 segments, the last [200, 401/2)
+         (mk (lambda (structure)
+               (walk structure :start 0 :max-step 3 :repeat-each-pass repeat)))
+         (s (fast 4 :x))
+         (w (funcall mk s))
+         (spans '((5 6) (60 70) (200 401/2))))
+    (flet ((play (p)
+             (dotimes (k 200) (evs w k (1+ k) :seed 7 :pass p :loop loop))
+             (evs w 200 401/2 :seed 7 :pass p :loop loop))
+           (fresh (p a b)
+             (evs (funcall mk (fast 4 :x)) a b :seed 7 :pass p :loop loop))
+           (again (p a b) (evs w a b :seed 7 :pass p :loop loop)))
+      ;; The first query is of pass 3, so the run's context is pass 3's and a
+      ;; pass refilled with the wrong context would differ.
+      (evs w 0 1 :seed 7 :pass 3 :loop loop)
+      (play 0)
+      (unless repeat (play 1))
+      (let* ((u (find-unfolding s))
+             (tested (if repeat 0 1))
+             (pd (unfolding-pass u tested)))
+        ;; the pass under test evicted inside the pass
+        (true (> (nami-patterns::unfold-pass-base pd) 5))
+        (true (nami-patterns::unfold-pass-sparse pd))
+        (dolist (span spans)
+          (is equalp (fresh tested (first span) (second span))
+              (again tested (first span) (second span))))
+        (unless repeat
+          ;; pass 0 evicted inside the pass, then was trimmed when pass 1
+          ;; was queried (pass 3 is the top): refilled from its start
+          (let ((pd0 (unfolding-pass u 0)))
+            (true (null (nami-patterns::unfold-pass-states pd0)))
+            (dolist (span spans)
+              (is equalp (fresh 0 (first span) (second span))
+                  (again 0 (first span) (second span)))))
+          ;; the passes differ, so the comparisons discriminate
+          (false (equalp (mapcar #'fifth (again 0 0 401/2))
+                         (mapcar #'fifth (again 1 0 401/2)))))))))
+
+(define-test cache-bound-long-loop
+  :parent nami-patterns/tests
+  (check-long-loop-exact nil)
+  (check-long-loop-exact t))
+
+(defun check-dropped-pass-exact (repeat)
+  "The body of CACHE-BOUND-DROPPED-PASS, with REPEAT as :repeat-each-pass."
+  (let* ((loop '(0 . 2))
+         (mk (lambda (structure)
+               (walk structure :start 0 :max-step 3 :repeat-each-pass repeat)))
+         (s (fast 4 :x))
+         (w (funcall mk s))
+         (fresh70 (evs (funcall mk (fast 4 :x)) 0 2 :seed 7 :pass 70 :loop loop))
+         (fresh71 (evs (funcall mk (fast 4 :x)) 0 2 :seed 7 :pass 71 :loop loop)))
+    (loop for p from 0 to 160 do (evs w 0 2 :seed 7 :pass p :loop loop))
+    (let ((u (find-unfolding s)))
+      ;; pass 70 is older than the 64 most recent and not a multiple of 64:
+      ;; dropped, so it is recomputed from pass 64's start
+      (unless repeat (false (unfolding-pass u 70)))
+      (let ((first-time (evs w 0 2 :seed 7 :pass 70 :loop loop)))
+        (is equalp fresh70 first-time)
+        (if repeat
+            (is equalp first-time fresh71)
+            (false (equalp (mapcar #'fifth first-time) (mapcar #'fifth fresh71))))
+        ;; force eviction: play on to pass 230, then query pass 70 again
+        (loop for p from 161 to 230 do (evs w 0 2 :seed 7 :pass p :loop loop))
+        (unless repeat
+          (false (unfolding-pass u 70))
+          (false (unfolding-pass u 100))
+          (true (unfolding-pass u 64))
+          (true (unfolding-pass u 128))
+          (true (unfolding-pass u 180))
+          ;; bounded: 64 recent starts, the multiples of 64, the full passes
+          ;; and the amortisation slack
+          (true (<= (hash-table-count
+                     (nami-patterns::unfold-run-passes
+                      (nami-patterns::unfolding-last-run u)))
+                    (+ 64 3 (floor 230 64) 1 16))))
+        (is equalp first-time (evs w 0 2 :seed 7 :pass 70 :loop loop))
+        (is equalp fresh71 (evs w 0 2 :seed 7 :pass 71 :loop loop))))))
+
+(define-test cache-bound-dropped-pass
+  :parent nami-patterns/tests
+  (check-dropped-pass-exact nil)
+  (check-dropped-pass-exact t))
