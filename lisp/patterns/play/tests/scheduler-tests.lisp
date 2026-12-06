@@ -251,21 +251,30 @@ quiet log and the default tempo."
       (shutdown-scheduler))
     (is = 51/5 (third (first (recording-notes backend))))))
 
-(defclass gone-backend (wall-backend)
-  ((gone :initform nil :accessor gone-p))
-  (:documentation "Once GONE-P, every note signals the client's ENGINE-GONE."))
+(defclass raising-backend (wall-backend)
+  ((raise :initform nil :accessor raise-type)
+   (stall :initform nil :accessor stall-seconds))
+  (:documentation "Once RAISE-TYPE is set, every note signals a condition of
+that type with ERROR. Once STALL-SECONDS is set, every note first sleeps
+that long."))
 
-(defmethod backend-note ((b gone-backend) instrument args onset end)
-  (when (gone-p b)
-    (error (find-symbol "ENGINE-GONE" (nami-play::engine-package))))
+(defmethod backend-note ((b raising-backend) instrument args onset end)
+  (when (stall-seconds b)
+    (sleep (stall-seconds b)))
+  (when (raise-type b)
+    (error (raise-type b)))
   (call-next-method))
 
-(define-test engine-gone-stops-thread
-  :parent nami-play/tests
+(define-condition test-serious (serious-condition) ()
+  (:documentation "A serious condition that is not an error, as a
+STORAGE-CONDITION or an interactive interrupt is."))
+
+(defun thread-stops-on (type)
+  "Runs a scheduler thread whose backend starts signalling TYPE, and checks
+that the thread ends by itself, cleanly. Returns the log's keys."
   (let* ((hook-symbol (find-symbol "*NOTIFICATION-HOOK*" (nami-play::engine-package)))
          (original (symbol-value hook-symbol))
-         (gone (find-symbol "ENGINE-GONE" (nami-play::engine-package)))
-         (backend (make-instance 'gone-backend))
+         (backend (make-instance 'raising-backend))
          (nami-play::*scheduler* nil)
          (nami-play::*tempo* 120)
          (log (quiet-log)))
@@ -274,11 +283,162 @@ quiet log and the default tempo."
            (setf nami-play::*scheduler* s)
            (play-pattern 'a (dense 1))
            (nami-play::launch-scheduler s)
-           (setf (gone-p backend) t)
+           (setf (raise-type backend) type)
            (sb-thread:join-thread (nami-play::scheduler-thread s) :default nil :timeout 5)
            (false (sb-thread:thread-alive-p (nami-play::scheduler-thread s)))
            (is eq original (symbol-value hook-symbol))
-           (true (find gone (log-counts log) :key (lambda (e) (second (car e)))))
-           (is equal '() (pattern-players)))
+           (is eq nil (nami-play::active-scheduler))
+           (is equal '() (pattern-players))
+           (mapcar #'car (log-counts log)))
       (shutdown-scheduler)
       (setf (symbol-value hook-symbol) original))))
+
+(define-test engine-gone-stops-thread
+  :parent nami-play/tests
+  (let ((gone (find-symbol "ENGINE-GONE" (nami-play::engine-package))))
+    (true (find gone (thread-stops-on gone) :key #'second))))
+
+(define-test serious-condition-stops-thread
+  :parent nami-play/tests
+  (true (find 'test-serious (thread-stops-on 'test-serious) :key #'second)))
+
+(define-test active-scheduler-needs-live-thread
+  :parent nami-play/tests
+  (let* ((s (nami-play::make-scheduler (make-recording-backend) :log (quiet-log)))
+         (nami-play::*scheduler* s))
+    ;; A manual scheduler (no thread) is active; one whose thread has ended
+    ;; without being marked stopped is not.
+    (is eq s (nami-play::active-scheduler))
+    (let ((thread (sb-thread:make-thread (lambda () nil))))
+      (sb-thread:join-thread thread)
+      (setf (nami-play::scheduler-thread s) thread))
+    (is eq nil (nami-play::active-scheduler))))
+
+(define-test shutdown-join-timeout
+  :parent nami-play/tests
+  (let* ((hook-symbol (find-symbol "*NOTIFICATION-HOOK*" (nami-play::engine-package)))
+         (original (symbol-value hook-symbol))
+         (backend (make-instance 'raising-backend))
+         (nami-play::*scheduler* nil)
+         (nami-play::*tempo* 120)
+         (nami-play::*join-timeout* 1/5)
+         (log (quiet-log))
+         (thread nil))
+    (unwind-protect
+         (let ((s (nami-play::make-scheduler backend :log log)))
+           (setf nami-play::*scheduler* s)
+           (play-pattern 'a (dense 1))
+           (nami-play::launch-scheduler s)
+           (setf thread (nami-play::scheduler-thread s))
+           ;; A note that takes a second: the thread cannot be joined in 1/5 s.
+           (setf (stall-seconds backend) 1)
+           (sleep 1/10)
+           (let ((start (get-internal-real-time)))
+             (is eq nil (shutdown-scheduler))
+             (true (< (- (get-internal-real-time) start)
+                      (* 9/10 internal-time-units-per-second))))
+           (is eq original (symbol-value hook-symbol))
+           (is eq nil (nami-play::active-scheduler))
+           (true (find :join-timeout (mapcar #'car (log-counts log)) :key #'second)))
+      (setf (stall-seconds backend) nil)
+      (when thread
+        (sb-thread:join-thread thread :default nil :timeout 5))
+      (setf (symbol-value hook-symbol) original))
+    (false (sb-thread:thread-alive-p thread))))
+
+(defclass slow-build-backend (recording-backend)
+  ((delay :initarg :delay :reader build-delay))
+  (:documentation "A recording backend whose build advances its manual clock
+by DELAY seconds, as a compile in the scheduler thread takes time."))
+
+(defmethod backend-build ((b slow-build-backend) instrument)
+  (declare (ignore instrument))
+  (incf (backend-now b) (build-delay b))
+  nil)
+
+(define-test late-after-in-thread-build
+  :parent nami-play/tests
+  (flet ((run (delay)
+           ;; The player is installed directly, so its instrument is first
+           ;; built in the step, at its first note.
+           (let ((backend (make-instance 'slow-build-backend :delay delay)))
+             (with-scheduler (s backend :lookahead 1/5)
+               (install (nami-play::scheduler-players s) 'a (dense 1))
+               (step-at s backend 0)
+               ;; The window [0, 2/5) beats: onsets at 1/5 and 13/40 s, both
+               ;; on time when the step starts at 1/5 s.
+               (step-at s backend 1/5)
+               (list (onsets backend) (multiple-value-list (late-count)))))))
+    ;; The build ends at 9/20 s: the first onset is 1/4 s old, more than the
+    ;; lookahead, and is dropped; the second is late.
+    (is equal '((13/40) (1 1 0)) (run 1/4))
+    ;; The build ends at 2/5 s: the first onset is exactly one lookahead old,
+    ;; which is late, not dropped.
+    (is equal '((1/5 13/40) (2 0 0)) (run 1/5))))
+
+(defclass build-spy-backend (recording-backend)
+  ((scheduler :initform nil :accessor spy-scheduler)
+   (published :initform '() :accessor spy-published))
+  (:documentation "Records, for each build, whether a player was already in
+the scheduler's table."))
+
+(defmethod backend-build ((b build-spy-backend) instrument)
+  (declare (ignore instrument))
+  (push (and (gethash 'a (nami-play::scheduler-players (spy-scheduler b))) t)
+        (spy-published b))
+  nil)
+
+(define-test trial-outside-lock
+  :parent nami-play/tests
+  (let ((backend (make-instance 'build-spy-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (setf (spy-scheduler backend) s)
+      ;; The instruments are built before the player is published, so the
+      ;; scheduler thread never builds them at the same time.
+      (is eq :scheduled (play-pattern 'a (dense 1)))
+      (is equal '(nil) (spy-published backend))
+      ;; A pattern function may call the public API during the trial.
+      (let ((seen '()))
+        (is eq :scheduled
+            (play-pattern 'b (nami-patterns:pmap
+                              (lambda (x)
+                                (push (list (pattern-tempo) (length (pattern-players))) seen)
+                                x)
+                              (tone 2))))
+        (true seen)
+        (is equal '(120 1) (first seen)))
+      ;; The horizon moves past the trial's beat while the trial runs: the
+      ;; swap is recomputed when the player is published.
+      (let ((stepped nil))
+        (is equal '(:scheduled 4)
+            (multiple-value-list
+             (play-pattern 'c (nami-patterns:pmap
+                               (lambda (x)
+                                 (unless stepped
+                                   (setf stepped t)
+                                   (step-at s backend 1))
+                                 x)
+                               (tone 3)))))
+        (is = 2 (nami-play::scheduler-horizon s))))))
+
+(define-test kept-does-not-launch
+  :parent nami-play/tests
+  (let* ((nami-play::*scheduler* nil)
+         (nami-play::*tempo* 120)
+         (s (nami-play::make-scheduler (make-recording-backend) :log (quiet-log))))
+    (multiple-value-bind (status swap condition)
+        (nami-play::play-on s 'q (boom) 0 :launch t)
+      (is eq :kept status)
+      (is eq nil swap)
+      (true (typep condition 'error)))
+    (is eq nil (nami-play::scheduler-thread s))
+    (is eq nil nami-play::*scheduler*)))
+
+(define-test clock-seconds-exact
+  :parent nami-play/tests
+  (is = 3/2 (nami-play::clock-seconds 1.5d0))
+  (is = 1/10 (nami-play::clock-seconds 0.1d0))
+  (is = 2000001/1000000 (nami-play::clock-seconds 2.0000006d0))
+  (is = 1 (nami-play::clock-seconds 1.0000004d0))
+  (is = 1/3 (nami-play::clock-seconds 1/3))
+  (true (rationalp (nami-play::clock-seconds 0.25))))
