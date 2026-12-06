@@ -288,3 +288,105 @@ a function giving the number of step calls so far."
         (query g 0 8 (make-context :loop '(0 . 8) :pass 3))
         (true (> (nami-patterns::%generator-cache-size) one))))
     (true (pattern-p g))))
+
+;;; The bounded checkpoint cache (design doc, "Generators"; bound approved
+;;; 2026-12-06).
+
+(defun find-unfolding (structure)
+  "The live unfolding whose structure is STRUCTURE (a pattern), or nil."
+  (let ((found nil))
+    (maphash (lambda (u v)
+               (declare (ignore v))
+               (when (eq (nami-patterns::unfolding-structure u) structure)
+                 (setf found u)))
+             nami-patterns::*unfoldings*)
+    found))
+
+(defun unfolding-pass (u pass)
+  "The cached pass PASS of U's only run."
+  (let ((runs (nami-patterns::unfolding-runs u)))
+    (assert (= 1 (hash-table-count runs)))
+    (block nil
+      (maphash (lambda (k run)
+                 (declare (ignore k))
+                 (return (gethash pass (nami-patterns::unfold-run-passes run))))
+               runs))))
+
+(defun check-recompute-exact (repeat)
+  "The body of CACHE-BOUND-RECOMPUTE-EXACT, with REPEAT as :repeat-each-pass."
+  (flet ((mk (structure)
+           (walk structure :start 0 :max-step 3 :repeat-each-pass repeat)))
+    ;; Free-running, at pass 2 so per-pass seeding takes part: cycle 5, after
+    ;; querying cycle by cycle up to cycle 300, is older than the dense window.
+    (let* ((s (fast 4 :x))
+           (w (mk s))
+           (fresh (evs (mk (fast 4 :x)) 5 6 :seed 7 :pass 2)))
+      (dotimes (k 300) (evs w k (1+ k) :seed 7 :pass 2))
+      (let ((pd (unfolding-pass (find-unfolding s) (if repeat 0 2)))
+            (first-time (evs w 5 6 :seed 7 :pass 2)))
+        (is equalp fresh first-time)
+        (true (> (nami-patterns::unfold-pass-base pd) 5))
+        ;; force more eviction: play far ahead, then query cycle 5 again
+        (loop for k from 300 below 600 do (evs w k (1+ k) :seed 7 :pass 2))
+        (true (> (nami-patterns::unfold-pass-base pd) 500))
+        (is equalp first-time (evs w 5 6 :seed 7 :pass 2))
+        ;; a span over many evicted cycles, across a sparse checkpoint
+        (is equalp (evs (mk (fast 4 :x)) 60 70 :seed 7 :pass 2)
+            (evs w 60 70 :seed 7 :pass 2))))
+    ;; Looped: a 16-cycle loop, passes 0-3 played cycle by cycle, then pass 0.
+    (let* ((s (fast 4 :x))
+           (w (mk s))
+           (loop '(0 . 16))
+           (fresh (evs (mk (fast 4 :x)) 0 16 :seed 7 :pass 0 :loop loop))
+           ;; a cold query of pass 1 never trims or recomputes a pass
+           (fresh1 (evs (mk (fast 4 :x)) 0 16 :seed 7 :pass 1 :loop loop)))
+      (dotimes (p 4)
+        (dotimes (k 16) (evs w k (1+ k) :seed 7 :pass p :loop loop)))
+      (let* ((u (find-unfolding s))
+             (first-time (evs w 0 16 :seed 7 :pass 0 :loop loop))
+             (pass1 (evs w 0 16 :seed 7 :pass 1 :loop loop)))
+        (is equalp fresh first-time)
+        (is equalp fresh1 pass1)
+        (if repeat
+            ;; every pass is pass 0: one pass is cached, and pass 1 repeats it
+            (progn (is equalp first-time pass1)
+                   (is = 1 (hash-table-count
+                            (nami-patterns::unfold-run-passes
+                             (nami-patterns::unfolding-last-run u)))))
+            ;; the passes really differ, so the comparison discriminates
+            (false (equalp (mapcar #'fifth first-time) (mapcar #'fifth pass1))))
+        ;; force eviction: play passes 4-6, then query pass 0 again
+        (loop for p from 4 to 6
+              do (dotimes (k 16) (evs w k (1+ k) :seed 7 :pass p :loop loop)))
+        (unless repeat
+          (let ((pd0 (unfolding-pass u 0)))
+            (true (null (nami-patterns::unfold-pass-states pd0)))
+            (true (nami-patterns::unfold-pass-start-p pd0))
+            (is = 1 (nami-patterns::pass-cache-size pd0))))
+        (is equalp first-time (evs w 0 16 :seed 7 :pass 0 :loop loop))
+        (is equalp pass1 (evs w 0 16 :seed 7 :pass 1 :loop loop))))))
+
+(define-test cache-bound-recompute-exact
+  :parent nami-patterns/tests
+  (check-recompute-exact nil)
+  (check-recompute-exact t))
+
+(define-test cache-bound-holds
+  :parent nami-patterns/tests
+  ;; The total lives in a weak table: collect the dead generators of earlier
+  ;; tests first, and keep G reachable to the last read.
+  (sb-ext:gc :full t)
+  (let ((before (nami-patterns::%generator-cache-size))
+        (g (walk (fast 4 :x) :max-step 2)))
+    (dotimes (k 3600) (evs g k (1+ k)))
+    (let ((size (- (nami-patterns::%generator-cache-size) before)))
+      ;; Eviction runs before a fill that adds segments, once the dense window
+      ;; holds 64 + 16 segments, and keeps the 64 newest; each query here adds
+      ;; one segment. So the window ends with at most 80 segments and 81
+      ;; checkpoints (one after the newest segment), and the sparse vector
+      ;; holds the states at the multiples of 64 below its base (< 3600): at
+      ;; most ceiling(3600/64) = 57. 81 + 57 = 138 = 64 + 3600/64 + 17.75.
+      (true (<= size (+ 64 16 1 (ceiling 3600 64))))
+      ;; the dense window is there
+      (true (> size 64)))
+    (true (pattern-p g))))

@@ -130,7 +130,7 @@ The mini-notation covers Tidal's core syntax: sequences, `~` rests, `[ ]` subdiv
 ### Generators (stateful, sequence-style)
 
 - **Random choices** are a function of the seed and the event's position, so they don't depend on query order: the same position gives the same value.
-- **Stateful generators** (random walks, Markov chains, counters, any "next value depends on the last") are a kind of pattern that unfolds event by event from the start of its region. It caches its state at checkpoints (each loop pass or cycle) so that random access doesn't replay from the beginning every time.
+- **Stateful generators** (random walks, Markov chains, counters, any "next value depends on the last") are a kind of pattern that unfolds event by event from the start of its region. It caches its state at checkpoints at each cycle, dense for recent time and sparse (every 64 cycles) for older time; older loop passes keep only their start; random access replays at most 63 cycles (bound approved 2026-12-06).
 - **Per-pass behaviour**: by default, randomness and generator state follow elapsed time, so each loop pass differs, as in Tidal. A `:repeat-each-pass t` option makes a pattern identical on every pass, as in a DAW clip. The context provides the pass number, so patterns can also vary per pass deliberately.
 
 ### Pitch and scales

@@ -1787,7 +1787,11 @@ REPEAT-EACH-PASS every pass starts from INIT as pass 0. SALT must be an
 integer. A continuous STRUCTURE, and under a loop a queried position outside
 it, signal PATTERN-ERROR. A function as an output signals FIELDS-ERROR.
 Results are cached, so querying again, or in another order, gives the same
-events.
+events. The cache is bounded: within a pass it keeps a checkpoint at each
+cycle for the 64 most recent cycles queried and at every 64th cycle before
+them, so a query into older time replays at most 63 cycles; under a loop,
+passes before the previous one keep only their start state and are
+recomputed from it when queried again.
 
 Examples:
 
