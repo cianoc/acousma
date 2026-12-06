@@ -606,6 +606,8 @@ A ugen's external contract is its domain signature; inside, it may use any domai
 
 **`if`** is a function, as in SuperCollider: `(if c a b)` evaluates both branches on every sample and selects between them per sample (a where c is not 0, NaN included, otherwise b). Stateful ugens in either branch keep advancing whether or not their branch is selected, and `if` vectorises like any other operator.
 
+`min` and `max` follow IEEE 754-2019 minimum and maximum: the result is NaN if either input is NaN, and -0 is below +0, whatever the argument order, so clipping with them never hides a NaN.
+
 **Feedback**
 
 | Form | Delay | Compiles to | Depends on block size |

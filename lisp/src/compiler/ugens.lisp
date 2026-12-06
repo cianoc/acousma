@@ -12,7 +12,7 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.7.0"
+(defparameter *compiler-version* "0.8.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 ;;; Odin text helpers

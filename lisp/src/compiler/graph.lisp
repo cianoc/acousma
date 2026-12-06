@@ -197,11 +197,11 @@ outside; let* values see the earlier bindings too."
                      (not (eq (first binding) t)) (not (keywordp (first binding))))
           (compile-error form "A ~A binding must be (name value), not ~S." operator binding))
         (when (and (not sequential) (member (first binding) bound))
-          (compile-error form "~S is bound twice in one ~A." (first binding) operator)))
+          (compile-error form "~S is bound twice in one ~A." (first binding) operator))
+        (push (first binding) bound))
       (let ((new '()))
         (dolist (binding (second form))
           (let ((id (compile-expression graph (second binding))))
-            (push (first binding) bound)
             (if sequential
                 (push (cons (first binding) id) (graph-params graph))
                 (push (cons (first binding) id) new))))

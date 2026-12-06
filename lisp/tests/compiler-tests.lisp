@@ -636,6 +636,21 @@ string) of UGEN's metadata."
     (true c)
     (true (search "ZZZ" (string-upcase (ac:synth-compile-error-message c)))))
   (fail (ac:defsynth leaked () (out 0 (list (let ((a 1)) a) a))) 'ac:synth-compile-error)
+  ;; One name twice: an error in let (naming it), allowed in let*, where the
+  ;; later binding wins, as in CL.
+  (let ((c (handler-case (progn (ac:defsynth twice () (out 0 (let ((dup 1) (dup 2)) dup))) nil)
+             (ac:synth-compile-error (e) e))))
+    (true c)
+    (true (search "DUP" (string-upcase (ac:synth-compile-error-message c)))))
+  (ac:defsynth star-twice () (out 0 (let* ((dup 1) (dup (+ dup 1))) dup)))
+  (let ((ir (ac:synthdef-ir 'star-twice)))
+    (is = 1 (length (ir-ops ir :+)))
+    (is eq :+ (second (nth (fourth (first (ir-ops ir :out))) ir))))
+  ;; A parameter named pi shadows the constant.
+  (ac:defsynth pi-param ((pi 3d0)) (out 0 pi))
+  (let ((ir (ac:synthdef-ir 'pi-param)))
+    (is eq :param (second (nth (fourth (first (ir-ops ir :out))) ir)))
+    (is = 0 (count :const ir :key #'second)))
   (fail (ac:defsynth let-parallel-bad () (out 0 (let ((a 1) (b a)) b))) 'ac:synth-compile-error)
   ;; Malformed lets.
   (fail (ac:defsynth bad-let () (out 0 (let ((a 1))))) 'ac:synth-compile-error)

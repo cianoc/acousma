@@ -63,7 +63,8 @@ expressions ARGS. (The libm functions are declared by EMIT-HEADER as m_<name>.)"
            (format nil "(f64(1) if ~A ~A ~A else f64(0))" (first args) odin-op (second args))))
     (ecase op
       (:sample-rate "sr")
-      ((:min :max) (format nil "~(~A~)(~A, ~A)" op (first args) (second args)))
+      ;; IEEE 754-2019 minimum/maximum, written out (see EMIT-HEADER).
+      ((:min :max) (format nil "ieee_~(~A~)(~A, ~A)" op (first args) (second args)))
       (:abs (format nil "abs(~A)" (first args)))
       ((:floor :sqrt :sin :cos :tan :exp :log) (format nil "m_~(~A~)(~A)" op (first args)))
       (:< (compare "<")) (:<= (compare "<=")) (:> (compare ">")) (:>= (compare ">="))
@@ -124,6 +125,17 @@ written $name in the templates of EMIT-SYNTHDEF-BODY."
   ;; Only libm, not core:math or core:c/libc: those packages cost about
   ;; 300 ms of build time. Foreign procs with the c convention are
   ;; callable from contextless procs.
+  ;; min and max as IEEE 754-2019 minimum and maximum: NaN if either input
+  ;; is NaN, -0 below +0, independent of argument order. Not Odin's builtin
+  ;; min/max (LLVM minnum, which differs between arm64 and x86-64 on NaN and
+  ;; signed zeros). Equal operands are the same value, or the two zeros: the
+  ;; bitwise OR of two equal values is the one with the sign bit set (-0), the
+  ;; AND the one without (+0). Otherwise a NaN: a + b is a NaN. Selects only,
+  ;; so it vectorises.
+  (format stream "ieee_min :: #force_inline proc \"contextless\" (a, b: f64) -> f64 {~%")
+  (format stream "	return a if a < b else (b if b < a else (transmute(f64)(transmute(u64)a | transmute(u64)b) if a == b else a + b))~%}~%~%")
+  (format stream "ieee_max :: #force_inline proc \"contextless\" (a, b: f64) -> f64 {~%")
+  (format stream "	return a if a > b else (b if b > a else (transmute(f64)(transmute(u64)a & transmute(u64)b) if a == b else a + b))~%}~%~%")
   (when libm-functions
     (format stream "foreign import libm \"system:m\"~%~%")
     (format stream "@(default_calling_convention = \"c\")~%foreign libm {~%")

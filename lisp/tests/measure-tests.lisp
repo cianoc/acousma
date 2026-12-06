@@ -1113,10 +1113,25 @@ LIB holds no descriptor HASH."
 
 (defun bool-double (x) (if x 1d0 0d0))
 
-(defparameter *expression-operators*
+;;; IEEE 754-2019 minimum and maximum: NaN if either input is NaN, -0 below
+;;; +0, independent of argument order. (Not SBCL's MIN and MAX.)
+
+(defun ieee-extremum (a b minimum)
+  (cond ((or (sb-ext:float-nan-p a) (sb-ext:float-nan-p b)) (+ a b))
+        ((and (zerop a) (zerop b))
+         ;; -0 is below +0: min is -0 if either is, max is +0 if either is.
+         (let ((a- (minusp (float-sign a))) (b- (minusp (float-sign b))))
+           (if (if minimum (or a- b-) (and a- b-)) -0d0 0d0)))
+        (minimum (if (< a b) a b))
+        (t (if (> a b) a b))))
+
+(defun ieee-min (a b) (ieee-extremum a b t))
+(defun ieee-max (a b) (ieee-extremum a b nil))
+
+(defparameter *operator-reference-table*
   ;; (name arity lisp-function signals), signals :sweep or :ramp
-  `((min 2 ,(lambda (a b) (min a b)))
-    (max 2 ,(lambda (a b) (max a b)))
+  `((min 2 ,#'ieee-min)
+    (max 2 ,#'ieee-max)
     (abs 1 ,#'abs)
     (floor 1 ,#'ffloor)
     (sqrt 1 ,#'sqrt :ramp)
@@ -1162,7 +1177,7 @@ LIB holds no descriptor HASH."
 
 (define-test expression-operators-match-lisp
   (at::with-scratch-synthdef-cache (cache)
-    (loop for (name arity fn signals) in *expression-operators*
+    (loop for (name arity fn signals) in *operator-reference-table*
           do (check-expression-operator name arity fn signals))))
 
 (define-test expression-operators-on-control-and-const
@@ -1268,3 +1283,42 @@ Checks it against a saw run from sample 0 and returns the output."
     ;; about 0.104, so its output is about -0.79, not the -1 of a fresh saw.
     (let ((out (check-untaken-branch 'if-saw-4850 4850)))
       (true (> (aref out 4850) -0.9d0) "the saw restarted at phase 0: ~S" (aref out 4850)))))
+
+(define-test min-max-are-ieee-minimum-maximum
+  ;; Every ordered pair of {NaN, +inf, -inf, +0, -0, 1, -1}, fed through
+  ;; harness inputs (nothing is folded). Channel 0 is the result, channel 1 is
+  ;; 1 / result, which tells -0 from +0 (the output bus sums into +0). The
+  ;; emitted code returns a + b for NaN inputs, so the NaN payload is not
+  ;; canonical: NaN-ness is asserted, every other value bit for bit.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((nan (sb-kernel:make-double-float -524288 0))
+           (values (list nan sb-ext:double-float-positive-infinity
+                         sb-ext:double-float-negative-infinity 0d0 -0d0 1d0 -1d0))
+           (pairs (loop for a in values append (loop for b in values collect (cons a b))))
+           (n (length pairs))
+           (xa (make-array 64 :element-type 'double-float :initial-element 0d0))
+           (xb (make-array 64 :element-type 'double-float :initial-element 0d0)))
+      (loop for (a . b) in pairs for i from 0 do (setf (aref xa i) a (aref xb i) b))
+      (dolist (name '(min max))
+        (let ((outs (run-unary-synthdef (intern (format nil "IEEE-~A" name) :acousma/tests) '()
+                                        `((out 0 (list (,name (%input 0) (%input 1))
+                                                       (/ 1d0 (,name (%input 0) (%input 1))))))
+                                        :inputs (list xa xb)))
+              (fn (if (eq name 'min) #'ieee-min #'ieee-max)))
+          (loop for (a . b) in pairs for i below n
+                for want = (sb-int:with-float-traps-masked (:invalid :divide-by-zero :overflow :inexact)
+                             (funcall fn a b))
+                do (flet ((same (w g what)
+                            (if (sb-ext:float-nan-p w)
+                                (true (sb-ext:float-nan-p g) "~A ~S ~S: ~A should be NaN, is ~S" name a b what g)
+                                (is = (ac::double-bits (+ 0d0 w)) (ac::double-bits g)
+                                    "~A ~S ~S: ~A" name a b what))))
+                     (same want (aref (first outs) i) "result")
+                     (same (sb-int:with-float-traps-masked (:invalid :divide-by-zero :overflow :inexact)
+                             (/ 1d0 want))
+                           (aref (second outs) i) "reciprocal"))))))
+    ;; The signs of zero, spelled out.
+    (is = (ac::double-bits -0d0) (ac::double-bits (ieee-min 0d0 -0d0)))
+    (is = (ac::double-bits -0d0) (ac::double-bits (ieee-min -0d0 0d0)))
+    (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max 0d0 -0d0)))
+    (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max -0d0 0d0)))))
