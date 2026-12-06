@@ -42,3 +42,17 @@
   (fail (cycle-of (make-context :cycle :free) 0) 'no-cycle)
   (fail (make-context :cycle 0.5) 'time-not-rational)
   (fail (make-context :cycle 0) 'bad-span))
+
+;;; Not inlined, so the compiler cannot constant-fold inf - inf into a trap.
+(declaim (notinline subtract))
+(defun subtract (a b) (- a b))
+
+(define-test non-finite-floats-are-not-times
+  :parent nami-patterns/tests
+  (fail (check-time sb-ext:double-float-positive-infinity) 'time-not-rational)
+  (fail (check-time sb-ext:double-float-negative-infinity) 'time-not-rational)
+  (fail (check-time sb-ext:single-float-positive-infinity) 'time-not-rational)
+  (let ((nan (sb-int:with-float-traps-masked (:invalid :divide-by-zero)
+               (subtract sb-ext:double-float-positive-infinity
+                         sb-ext:double-float-positive-infinity))))
+    (fail (check-time nan) 'time-not-rational)))

@@ -5,6 +5,10 @@
 (defun check-time (x)
   "Return X when it is an exact rational, else signal time-not-rational."
   (cond ((typep x 'rational) x)
+        ((and (floatp x) (or (sb-ext:float-infinity-p x) (sb-ext:float-nan-p x)))
+         (error 'time-not-rational
+                :value x
+                :detail (format nil "time must be an exact rational, got ~S" x)))
         ((floatp x)
          (error 'time-not-rational
                 :value x
