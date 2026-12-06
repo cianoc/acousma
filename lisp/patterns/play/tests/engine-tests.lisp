@@ -364,7 +364,8 @@ note's end (half a beat after its onset) to the next onset."
                memory (nami-play/measure:memory-run :hours 1/60)))
        (false (nami-play::global-server))))
     (dolist (key (quote (:events :gcs :worst-pause :mean-pause :lookahead
-                         :late :dropped :engine-late :min-margin :driver)))
+                         :late :dropped :engine-late :min-margin :driver
+                         :seconds :events-per-second)))
       (true (member key (keys-of gc))))
     (is = 1/5 (getf gc :lookahead))
     (is eq :null (getf gc :driver))
@@ -381,22 +382,83 @@ note's end (half a beat after its onset) to the next onset."
 ;;; CHECK-GC-REPORT, which test.sh measure-gc applies to the run's report. It
 ;;; needs no engine; it lives here because only this system loads the
 ;;; measure package.
+(defun gc-report (&rest fields)
+  "A report that passes every check of CHECK-GC-REPORT, with FIELDS first (so
+they override its values)."
+  (append fields
+          (list :events 10 :seconds 1 :events-per-second 10
+                :worst-pause 0.01d0 :lookahead 1/5
+                :late 0 :dropped 0 :engine-late 0 :min-margin 1/50)))
+
+(defun gc-report-error (report)
+  "CHECK-GC-REPORT's error message for REPORT, or NIL when it passes."
+  (handler-case (progn (nami-play/measure:check-gc-report report) nil)
+    (error (c) (princ-to-string c))))
+
 (define-test check-gc-report
   :parent nami-play/engine-tests
-  (let ((clean (list :events 10 :late 0 :dropped 0 :engine-late 0 :min-margin 1/50)))
+  ;; The existing cases, with the fields the events and pause checks need
+  ;; (:seconds, :events-per-second, :worst-pause, :lookahead) added.
+  (let ((clean (list :events 10 :seconds 1 :events-per-second 10
+                     :worst-pause 0.01d0 :lookahead 1/5
+                     :late 0 :dropped 0 :engine-late 0 :min-margin 1/50)))
     (is eq clean (nami-play/measure:check-gc-report clean)))
   (dolist (key (quote (:late :dropped :engine-late)))
-    (let ((report (list :late 0 :dropped 0 :engine-late 0)))
+    (let ((report (list :events 10 :seconds 1 :events-per-second 10
+                        :worst-pause 0.01d0 :lookahead 1/5
+                        :late 0 :dropped 0 :engine-late 0)))
       (setf (getf report key) 1)
-      (fail (nami-play/measure:check-gc-report report) 'error)))
+      (fail (nami-play/measure:check-gc-report report) 'error)
+      (is equal (format nil "the GC pause run failed: late (~(~A~) 1)" key)
+          (gc-report-error report))))
   ;; A run that sent nothing measured nothing, except on the :null driver,
   ;; whose clock does not advance.
-  (let ((silent (list :events 0 :late 0 :dropped 0 :engine-late 0)))
+  (let ((silent (list :events 0 :seconds 1 :events-per-second 10
+                      :worst-pause 0.01d0 :lookahead 1/5
+                      :late 0 :dropped 0 :engine-late 0)))
     (fail (nami-play/measure:check-gc-report (list* :driver :miniaudio silent)) 'error)
     (let ((null-run (list* :driver :null silent)))
       (is eq null-run (nami-play/measure:check-gc-report null-run))))
-  (let ((five (list :events 5 :late 0 :dropped 0 :engine-late 0)))
-    (is eq five (nami-play/measure:check-gc-report five))))
+  (let ((five (list :events 5 :seconds 1 :events-per-second 5
+                    :worst-pause 0.01d0 :lookahead 1/5
+                    :late 0 :dropped 0 :engine-late 0)))
+    (is eq five (nami-play/measure:check-gc-report five)))
+  ;; Events floor: at least 9/10 of seconds x events-per-second.
+  (let ((r899 (gc-report :events 899 :seconds 1 :events-per-second 1000 :driver :miniaudio))
+        (r900 (gc-report :events 900 :seconds 1 :events-per-second 1000 :driver :miniaudio))
+        (null899 (gc-report :events 899 :seconds 1 :events-per-second 1000 :driver :null)))
+    (fail (nami-play/measure:check-gc-report r899) 'error)
+    (is equal "the GC pause run failed: events (899 notes sent on the :MINIAUDIO driver, below 900, 9/10 of the 1000 expected)"
+        (gc-report-error r899))
+    (is eq r900 (nami-play/measure:check-gc-report r900))
+    (is eq null899 (nami-play/measure:check-gc-report null899)))
+  ;; The same floor over a longer run: 60 s at 1000 a second needs 54000.
+  (fail (nami-play/measure:check-gc-report
+         (gc-report :events 53999 :seconds 60 :events-per-second 1000))
+        'error)
+  (true (nami-play/measure:check-gc-report
+         (gc-report :events 54000 :seconds 60 :events-per-second 1000)))
+  ;; GC pause: below half the lookahead, on every driver.
+  (let ((at-limit (gc-report :worst-pause 0.1 :lookahead 1/5))
+        (at-limit-double (gc-report :worst-pause 0.1d0 :lookahead 1/5))
+        (below (gc-report :worst-pause 0.099 :lookahead 1/5))
+        (null-at-limit (gc-report :worst-pause 0.1 :lookahead 1/5 :driver :null)))
+    (fail (nami-play/measure:check-gc-report at-limit) 'error)
+    (fail (nami-play/measure:check-gc-report at-limit-double) 'error)
+    (fail (nami-play/measure:check-gc-report null-at-limit) 'error)
+    (is equal "the GC pause run failed: pause (worst pause 100.00 ms is not below 100.00 ms, half the lookahead)"
+        (gc-report-error at-limit-double))
+    (is eq below (nami-play/measure:check-gc-report below)))
+  ;; Every failed check is named.
+  (let ((message (gc-report-error (gc-report :events 1 :seconds 1 :events-per-second 1000
+                                             :driver :miniaudio :worst-pause 1
+                                             :dropped 3))))
+    (true (search "late (dropped 3)" message))
+    (true (search "events (1 notes sent" message))
+    (true (search "pause (worst pause 1000.00 ms" message)))
+  ;; A check whose fields are missing fails.
+  (fail (nami-play/measure:check-gc-report (list :events 10 :late 0 :dropped 0 :engine-late 0))
+        'error))
 
 ;;; The measure package's own doc examples, which boot the engine for
 ;;; GC-PAUSE-RUN (a one-second :null run).

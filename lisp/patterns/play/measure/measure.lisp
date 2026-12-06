@@ -1,7 +1,9 @@
 ;;;; Measurement harness for the player: GC pauses during dense live playback
 ;;;; (GC-PAUSE-RUN) and heap growth over a simulated long run (MEMORY-RUN).
 ;;;; Both report their numbers. CHECK-GC-REPORT fails a GC-pause run with any
-;;;; late, dropped or engine-late note (approved by the user, 2026-12-06).
+;;;; late, dropped or engine-late note, with fewer than 90% of the expected
+;;;; notes sent (except on the :null driver), or with a worst GC pause of half
+;;;; the lookahead or more (approved by the user, 2026-12-06).
 
 (defpackage #:nami-play/measure
   (:use #:cl #:nami-patterns)
@@ -80,11 +82,28 @@
   (sb-thread:with-recursive-lock ((gc-recorder-lock recorder))
     (reverse (gc-recorder-pauses recorder))))
 
+(defun expected-events (report)
+  "The notes REPORT's run should have sent: :SECONDS x :EVENTS-PER-SECOND, or
+NIL when either is missing."
+  (let ((seconds (getf report :seconds))
+        (rate (getf report :events-per-second)))
+    (and (realp seconds) (realp rate) (* seconds rate))))
+
+(defun pause-limit (report)
+  "The worst GC pause REPORT's run may have, in seconds (below, not equal):
+half its :LOOKAHEAD, or NIL when that is missing."
+  (let ((lookahead (getf report :lookahead)))
+    (and (realp lookahead) (/ lookahead 2))))
+
 (defun print-gc-report (report)
-  (format t "~&GC pause run: ~D notes sent, ~D collections.~%"
-          (getf report :events) (getf report :gcs))
-  (format t "  worst pause ~,2F ms, mean ~,2F ms, lookahead ~D ms.~%"
-          (* 1000 (getf report :worst-pause)) (* 1000 (getf report :mean-pause))
+  (let ((expected (expected-events report)))
+    (format t "~&GC pause run: ~D notes sent of ~D expected (at least ~D needed~@[, ~A~]), ~D collections.~%"
+            (getf report :events) (round expected) (ceiling (* 9/10 expected))
+            (when (eq (getf report :driver) :null) "not checked on the :null driver")
+            (getf report :gcs)))
+  (format t "  worst pause ~,2F ms (limit: below ~,2F ms, half the lookahead), mean ~,2F ms, lookahead ~D ms.~%"
+          (* 1000 (getf report :worst-pause)) (* 1000 (pause-limit report))
+          (* 1000 (getf report :mean-pause))
           (round (* 1000 (getf report :lookahead))))
   (format t "  late ~D, dropped ~D, engine-late ~D, smallest send margin ~A.~%"
           (getf report :late) (getf report :dropped) (getf report :engine-late)
@@ -121,7 +140,8 @@ Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS
 collections seen, :WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in
 seconds (to compare the worst pause with), :LATE, :DROPPED, :ENGINE-LATE and
 :MIN-MARGIN (the values of LATE-COUNT; the margin in seconds, or NIL),
-:DENSE-SECONDS, the real seconds the window lasted, :DRIVER, the DRIVER
+:SECONDS and :EVENTS-PER-SECOND, as given (the notes expected are their
+product), :DENSE-SECONDS, the real seconds the window lasted, :DRIVER, the DRIVER
 given, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest
 first. On the :NULL driver the engine's clock does not advance, so few notes
 are sent.
@@ -181,6 +201,8 @@ Examples (engine):
                                     :lookahead lookahead
                                     :late late :dropped dropped :engine-late engine-late
                                     :min-margin min-margin
+                                    :seconds seconds
+                                    :events-per-second events-per-second
                                     :dense-seconds elapsed
                                     :driver driver
                                     :pauses pauses)))))))
@@ -191,37 +213,70 @@ Examples (engine):
     report))
 
 (defun check-gc-report (report)
-  "Returns REPORT, a plist from GC-PAUSE-RUN, when its :LATE, :DROPPED and
-:ENGINE-LATE are all 0 and it sent notes; otherwise signals an ERROR. A run
-that sent no notes (:EVENTS 0) measured nothing and fails, unless its :DRIVER
-is :NULL, whose clock does not advance. Otherwise the error names the counts
-that are not 0. lisp/patterns/test.sh measure-gc calls it, so the run fails
-on any lateness, or when a run on a device played nothing.
+  "Returns REPORT, a plist from GC-PAUSE-RUN, when it passes every check;
+otherwise signals an ERROR whose message names every check that failed:
+
+- late: :LATE, :DROPPED and :ENGINE-LATE must all be 0;
+- events: unless :DRIVER is :NULL (whose clock does not advance), :EVENTS must
+  be at least 9/10 of :SECONDS x :EVENTS-PER-SECOND, the notes expected;
+- pause: :WORST-PAUSE must be below half the :LOOKAHEAD, on every driver.
+
+A check whose fields are missing fails. lisp/patterns/test.sh measure-gc calls
+it, so the run fails on any lateness, on too few notes sent, or on a GC pause
+of half the lookahead or more.
 
 Examples:
-  (check-gc-report '(:events 5 :late 0 :dropped 0 :engine-late 0))
-  => (:EVENTS 5 :LATE 0 :DROPPED 0 :ENGINE-LATE 0)
-  (handler-case (check-gc-report '(:late 0 :dropped 2 :engine-late 1))
+  (getf (check-gc-report '(:events 900 :seconds 1 :events-per-second 1000
+                           :worst-pause 0.05 :lookahead 1/5
+                           :late 0 :dropped 0 :engine-late 0))
+        :events)
+  => 900
+  (handler-case (check-gc-report '(:events 1000 :seconds 1 :events-per-second 1000
+                                   :worst-pause 0.05 :lookahead 1/5
+                                   :late 0 :dropped 2 :engine-late 1))
     (error (c) (princ-to-string c)))
-  => \"the GC pause run was late: dropped 2, engine-late 1\"
-  (handler-case (check-gc-report '(:events 0 :driver :miniaudio :late 0
-                                   :dropped 0 :engine-late 0))
+  => \"the GC pause run failed: late (dropped 2, engine-late 1)\"
+  (handler-case (check-gc-report '(:events 0 :seconds 1 :events-per-second 1000
+                                   :driver :miniaudio :worst-pause 0.1d0 :lookahead 1/5
+                                   :late 0 :dropped 0 :engine-late 0))
     (error (c) (princ-to-string c)))
-  => \"the GC pause run sent no notes on the :MINIAUDIO driver, so it measured nothing\"
-  (getf (check-gc-report '(:events 0 :driver :null :late 0 :dropped 0
-                           :engine-late 0))
+  => \"the GC pause run failed: events (0 notes sent on the :MINIAUDIO driver, below 900, 9/10 of the 1000 expected); pause (worst pause 100.00 ms is not below 100.00 ms, half the lookahead)\"
+  (getf (check-gc-report '(:events 0 :seconds 1 :events-per-second 1000
+                           :driver :null :worst-pause 0.01 :lookahead 1/5
+                           :late 0 :dropped 0 :engine-late 0))
         :driver)
   => :NULL"
-  (when (and (eql (getf report :events) 0)
-             (not (eq (getf report :driver) :null)))
-    (error "the GC pause run sent no notes on the ~S driver, so it measured nothing"
-           (getf report :driver)))
-  (let ((bad (loop for key in '(:late :dropped :engine-late)
-                   for n = (getf report key)
-                   unless (eql n 0)
-                     collect (format nil "~(~A~) ~A" key n))))
-    (when bad
-      (error "the GC pause run was late: ~{~A~^, ~}" bad))
+  (let ((failures '()))
+    (let ((bad (loop for key in '(:late :dropped :engine-late)
+                     for n = (getf report key)
+                     unless (eql n 0)
+                       collect (format nil "~(~A~) ~A" key n))))
+      (when bad
+        (push (format nil "late (~{~A~^, ~})" bad) failures)))
+    (unless (eq (getf report :driver) :null)
+      (let ((expected (expected-events report))
+            (events (getf report :events)))
+        (cond ((null expected)
+               (push "events (the report has no :SECONDS or :EVENTS-PER-SECOND)" failures))
+              ((not (realp events))
+               (push "events (the report has no :EVENTS)" failures))
+              ((< events (* 9/10 expected))
+               (push (format nil "events (~D notes sent on the ~S driver, below ~D, 9/10 of the ~D expected)"
+                             events (getf report :driver)
+                             (ceiling (* 9/10 expected)) (round expected))
+                     failures)))))
+    (let ((limit (pause-limit report))
+          (worst (getf report :worst-pause)))
+      (cond ((null limit)
+             (push "pause (the report has no :LOOKAHEAD)" failures))
+            ((not (realp worst))
+             (push "pause (the report has no :WORST-PAUSE)" failures))
+            ((not (< worst limit))
+             (push (format nil "pause (worst pause ~,2F ms is not below ~,2F ms, half the lookahead)"
+                           (* 1000 worst) (* 1000 limit))
+                   failures))))
+    (when failures
+      (error "the GC pause run failed: ~{~A~^; ~}" (nreverse failures)))
     report))
 
 ;;; Memory over a simulated long run
