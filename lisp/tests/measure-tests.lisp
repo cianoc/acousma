@@ -1516,7 +1516,18 @@ sample from the start of the run, after START-OFFSET)."
                      (loop for k in '(1d0 2d0 3d0)
                            collect (make-array 64 :element-type 'double-float
                                                   :initial-element (* k 10d0)))
-                     "expand-nested"))))
+                     "expand-nested"))
+    ;; A flat argument wider than 1 expands element by element beside a
+    ;; nested one: (+ (list 1 2 3) (list 10 (list 20 30))) is (11 (22 32) 13).
+    (let ((outs (run-unary-synthdef 'expand-flat-and-nested '()
+                                    '((out 0 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 0))
+                                      (out 1 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 1))
+                                      (out 3 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 2))))))
+      (check-outputs outs
+                     (loop for (a b) in '((1d0 10d0) (2d0 20d0) (2d0 30d0) (3d0 10d0))
+                           collect (make-array 64 :element-type 'double-float
+                                                  :initial-element (+ a b)))
+                     "expand-flat-and-nested"))))
 
 (define-test expand-ugen
   (at::with-scratch-synthdef-cache (cache)
@@ -1556,6 +1567,24 @@ sample from the start of the run, after START-OFFSET)."
                                             (case k (0 (if (>= i 1500) 700d0 300d0)) (1 1000d0) (2 3000d0))
                                             (if (>= i 3000) 2d0 0.9d0)))))
                      "expand-ugen with parameters"))
+    ;; A flat cutoff beside a nested q: (lpf in (list 500 1000) (list 0.5 (list
+    ;; 0.7 0.9))) is (lpf(500, 0.5) (lpf(1000, 0.7) lpf(1000, 0.9))).
+    (let* ((frames 2048)
+           (noise (noise-input frames 9))
+           (outs (run-unary-synthdef 'expand-lpf-nested '()
+                                     '((out 0 (chan (lpf (%input 0) (list 500 1000)
+                                                         (list 0.5d0 (list 0.7d0 0.9d0)))
+                                                    0))
+                                       (out 1 (chan (lpf (%input 0) (list 500 1000)
+                                                         (list 0.5d0 (list 0.7d0 0.9d0)))
+                                                    1)))
+                                     :inputs (list noise) :frames frames)))
+      (check-outputs outs
+                     (loop for (f q) in '((500d0 0.5d0) (1000d0 0.7d0) (1000d0 0.9d0))
+                           collect (let ((f f) (q q))
+                                     (reference-run 'lpf frames
+                                                    (lambda (i) (list (aref noise i) f q)))))
+                     "expand-ugen, flat beside nested"))
     ;; Oscillators: independent phases.
     (let* ((frames 2048)
            (outs (run-unary-synthdef 'expand-saw '() '((out 0 (saw (list 100d0 157d0))))
@@ -1581,14 +1610,26 @@ sample from the start of the run, after START-OFFSET)."
                                   collect (reference-run 'saw frames (constantly (list f))))))
                      "mix of a width-3 saw")
       ;; SPLAY of 1, 2, 5 and 6 channels, at the defaults. (With 6, position 3
-      ;; is (3 * 2) / 5 - 1, which differs from 3 * (2 / 5) - 1 in the last
-      ;; bit: the order is the one written.)
+      ;; is 3 * (2 / 5) - 1, SuperCollider's order, which differs from
+      ;; (3 * 2) / 5 - 1 in the last bit: the test pins the order.)
       (dolist (n '(1 2 5 6))
         (let ((signal (if (= n 1) (first in-forms) `(list ,@(subseq in-forms 0 n)))))
           (check-outputs (run-unary-synthdef 'splay-n '() `((out 0 (splay ,signal)))
                                              :inputs (subseq inputs 0 n) :frames frames)
                          (multiple-value-list (at::reference-splay (subseq inputs 0 n)))
                          (format nil "splay of ~D" n))))
+;; Positions beyond the edge are clipped to [-1, 1] before panning:
+      ;; center 0.5 puts the last channels at up to 1.5.
+      (check-outputs (run-unary-synthdef 'splay-clipped '()
+                                         `((out 0 (splay (list ,@in-forms) :center 0.5d0)))
+                                         :inputs inputs :frames frames)
+                     (multiple-value-list (at::reference-splay inputs :center 0.5d0))
+                     "splay with positions beyond 1")
+      (check-outputs (run-unary-synthdef 'splay-clipped-1 '()
+                                         `((out 0 (splay ,(first in-forms) :center 1.5d0)))
+                                         :inputs (subseq inputs 0 1) :frames frames)
+                     (multiple-value-list (at::reference-splay (subseq inputs 0 1) :center 1.5d0))
+                     "splay of 1 with center beyond 1")
       ;; Every option, constant.
       (check-outputs (run-unary-synthdef 'splay-options '()
                                          `((out 0 (splay (list ,@in-forms) :spread 0.5d0 :level 0.8d0

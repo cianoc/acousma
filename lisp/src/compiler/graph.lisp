@@ -200,24 +200,27 @@ width 1 or WIDTH, else a :pack of WIDTH of its channels, wrapping."
 (defun expand-call (graph args expands build)
   "SuperCollider's multichannel expansion of a call on the values ARGS:
 BUILD (a function of a list of values, flat where the argument expands)
-called once when no expanding argument is nested, else once per element of
-the nested ones (wrapping the shorter), recursively; returns the value
-(LIST-VALUE of the results when it expanded). EXPANDS gives, per argument,
-whether it expands."
-  (let ((nested (loop for a in args
-                      for e in expands
-                      when (and e (consp a)) collect a)))
-    (if nested
-        (list-value graph
-                    (loop for i below (reduce #'max nested :key #'length)
-                          collect (expand-call graph
-                                               (loop for a in args
-                                                     for e in expands
-                                                     collect (if (and e (consp a))
-                                                                 (nth (mod i (length a)) a)
-                                                                 a))
-                                               expands build)))
-        (funcall build args))))
+called once when no expanding argument is nested; else once per element,
+recursively, every expanding argument that is nested or flat and wider than
+1 being taken as the list of its elements (a flat value's channels), the
+shorter wrapping, and width-1 arguments used by every call. Returns the
+value (LIST-VALUE of the results when it expanded). EXPANDS gives, per
+argument, whether it expands."
+  (if (loop for a in args for e in expands thereis (and e (consp a)))
+      (flet ((elements (a e)
+               ;; The elements of argument A, or NIL when every call uses it whole.
+               (cond ((not e) nil)
+                     ((consp a) a)
+                     ((> (graph-width graph a) 1) (value-channels graph a)))))
+        (let ((lists (loop for a in args for e in expands collect (elements a e))))
+          (list-value graph
+                      (loop for i below (reduce #'max lists :key #'length)
+                            collect (expand-call graph
+                                                 (loop for a in args
+                                                       for l in lists
+                                                       collect (if l (nth (mod i (length l)) l) a))
+                                                 expands build)))))
+      (funcall build args)))
 
 (defun flat-call (graph op args expands)
   "The node OP of the flat values ARGS: width N, the widest expanding
@@ -375,18 +378,22 @@ be flat."
 (defun compile-splay (graph form)
   "(splay value &key (spread 1) (level 1) (center 0) (level-comp t)): VALUE's
 N channels spread across a width-2 value, as SuperCollider's Splay.ar.
-Channel i is at position ((i * 2) / (N - 1) - 1) * spread + center (center
-when N = 1), panned equal-power to cos((pos + 1) * pi / 4) on the left and
-sin((pos + 1) * pi / 4) on the right; each side is summed left to right and
-multiplied by level * sqrt(1 / N) with LEVEL-COMP, else by level. Every
-operation is a node, left to right as written."
+Channel i is at position (i * (2 / (N - 1)) - 1) * spread + center (center
+when N = 1), in SuperCollider's order, clipped to [-1, 1] as max then min
+(as Pan2 clips), and panned equal-power to cos((pos + 1) * pi / 4) on the
+left and sin((pos + 1) * pi / 4) on the right; each side is summed left to
+right and multiplied by level * sqrt(1 / N) with LEVEL-COMP, else by level.
+Every operation is a node, in the order given."
   (unless (and (proper-list-p form) (cdr form) (evenp (length (cddr form))))
     (compile-error form "SPLAY takes a value and keyword options :SPREAD :LEVEL :CENTER :LEVEL-COMP."))
   (let ((options (cddr form)))
     (loop for (key) on options by #'cddr
-          unless (member key '(:spread :level :center :level-comp))
-            do (compile-error form "~S is not an option of SPLAY (:SPREAD :LEVEL :CENTER :LEVEL-COMP)."
+          for seen = (list key) then (cons key seen)
+          do (unless (member key '(:spread :level :center :level-comp))
+               (compile-error form "~S is not an option of SPLAY (:SPREAD :LEVEL :CENTER :LEVEL-COMP)."
                               key))
+             (when (member key (rest seen))
+               (compile-error form "Option ~S of SPLAY is given twice." key)))
     (let ((level-comp (getf options :level-comp t)))
       (unless (member level-comp '(t nil))
         (compile-error form ":LEVEL-COMP of SPLAY must be the literal T or NIL, not ~S." level-comp))
@@ -408,11 +415,12 @@ operation is a node, left to right as written."
                    (if (= n 1)
                        center
                        (let ((indices (list-value graph (loop for i below n collect (const i)))))
-                         (op :+ (op :* (op :- (op :/ (op :* indices (const 2)) (const (1- n)))
+                         (op :+ (op :* (op :- (op :* indices (op :/ (const 2) (const (1- n))))
                                            (const 1))
                                        spread)
                              center))))
-                 (angle (op :/ (op :* (op :+ position (const 1)) (const pi)) (const 4)))
+                 (clipped (op :min (op :max position (const -1)) (const 1)))
+                 (angle (op :/ (op :* (op :+ clipped (const 1)) (const pi)) (const 4)))
                  (left (mix-value graph (op :* value (op :cos angle))))
                  (right (mix-value graph (op :* value (op :sin angle))))
                  (scale (if level-comp

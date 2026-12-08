@@ -160,8 +160,11 @@ RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
   (unless (and (realp sample-rate) (plusp sample-rate))
     (harness-error "open-synthdef-library: sample rate ~S is not a positive number." sample-rate))
   (let* ((native (uiop:native-namestring (merge-pathnames path)))
-         (pointer (ah-call "ah_open" :string native :double (coerce sample-rate 'double-float)
-                                       :int32 block-size :pointer)))
+         ;; `load` runs with floating-point traps masked, as in the engine and
+         ;; as for ah_start and ah_run: an init value such as 1 / 0 is +inf.
+         (pointer (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
+                    (ah-call "ah_open" :string native :double (coerce sample-rate 'double-float)
+                                       :int32 block-size :pointer))))
     (when (cffi:null-pointer-p pointer)
       (harness-error "open-synthdef-library: ~A" (last-error)))
     (handler-bind ((error (lambda (e) (declare (ignore e)) (ah-call "ah_close" :pointer pointer :void))))

@@ -379,7 +379,9 @@ server; returns bus 0's samples."
          (imports (remove-if-not (lambda (l) (search "import " l)) lines)))
     (true (find "import \"engine:abi\"" lines :test #'string=))
     (true (find "foreign import libm \"system:m\"" lines :test #'string=))
-    (is equal '("import \"engine:abi\"" "foreign import libm \"system:m\"") imports)))
+    ;; base:intrinsics (allowed: Global Constraints) for opaque()'s volatile load.
+    (is equal '("import \"engine:abi\"" "import \"base:intrinsics\"" "foreign import libm \"system:m\"")
+        imports)))
 
 (define-test abi-package-has-no-tests
   (is equal '() (directory (merge-pathnames "engine/abi/*_test.odin" (ac:repository-root)))))
@@ -846,6 +848,15 @@ declaration line."
     (true (search "update(&sh.image, sh, -1)" (proc-text source "load")))
     (is = 0 (count-of "-1)" (proc-text source "start")))))
 
+(define-test load-constants-are-opaque
+  ;; LOAD reads constants and parameter defaults through opaque(), so LLVM
+  ;; cannot fold init values (libm calls on constants) at compile time.
+  (ac:defsynth opaque-probe ((a 1d0)) (out 0 (+ a (cos 0.5d0))))
+  (let ((load (proc-text (emitted-source 'opaque-probe) "load")))
+    (true (search "n1 := opaque(c1)" load) "~A" load)
+    (true (search "opaque(params[i].default_value)" load) "~A" load)
+    (true (search "m_cos(" load))))
+
 (define-test loop-ir-layout
   ;; The state and Shared layout comes from the loop IR, in one place.
   (define-test-tone)
@@ -952,6 +963,32 @@ declaration line."
     (is = 2 (length sums))
     (is equal (list (first (first chans)) (first (second chans))) (cddr (first sums)))
     (is equal (list (first (first sums)) (first (third chans))) (cddr (second sums))))
+  ;; A flat argument wider than 1 expands element by element beside a nested
+  ;; one: (+ (list 1 2 3) (list 10 (list 20 30))) is (11 (22 32) 13).
+  (ac:defsynth expand-flat-and-nested-ir ()
+    (out 0 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 0))
+    (out 1 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 1))
+    (out 3 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 2)))
+  (let* ((ir (ac:synthdef-ir 'expand-flat-and-nested-ir))
+         (sums (ir-ops ir :+)))
+    (flet ((value-of (id) (third (nth id ir))))
+      (is equal '(1 2 1) (mapcar (lambda (n) (node-width ir (first n))) sums))
+      (is equal '((1d0 10d0) (3d0 10d0))
+          (mapcar (lambda (n) (mapcar #'value-of (cddr n))) (remove 2 sums :key (lambda (n) (node-width ir (first n))))))
+      (let ((wide (find 2 sums :key (lambda (n) (node-width ir (first n))))))
+        (is equal 2d0 (value-of (third wide)))
+        (is equal '(20d0 30d0) (mapcar #'value-of (cddr (nth (fourth wide) ir))))))
+    (is = 4 (ac:synthdef-num-outputs 'expand-flat-and-nested-ir)))
+  ;; The same for ugens: (lpf in (list 500 1000) (list 0.5 (list 0.7 0.9))) is
+  ;; (lpf(500, 0.5) (lpf(1000, 0.7) lpf(1000, 0.9))).
+  (ac:defsynth expand-flat-and-nested-lpf ()
+    (out 0 (chan (lpf (saw 100) (list 500 1000) (list 0.5d0 (list 0.7d0 0.9d0))) 0))
+    (out 1 (chan (lpf (saw 100) (list 500 1000) (list 0.5d0 (list 0.7d0 0.9d0))) 1)))
+  (let* ((ir (ac:synthdef-ir 'expand-flat-and-nested-lpf))
+         (lpfs (ir-ops ir :lpf)))
+    (is equal '(1 2) (mapcar (lambda (n) (node-width ir (first n))) lpfs))
+    (is equal '(500d0 1000d0) (mapcar (lambda (n) (third (nth (fourth n) ir))) lpfs))
+    (is = 3 (ac:synthdef-num-outputs 'expand-flat-and-nested-lpf)))
   ;; SPLAY is width 2 whatever the width of its input.
   (dolist (n '(1 2 5))
     (eval `(ac:defsynth splay-ir () (out 0 (splay (sin-osc (list ,@(loop for i below n collect (* 100 (1+ i)))))))))
@@ -992,6 +1029,14 @@ declaration line."
   (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :width 3))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :level-comp 1))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :level))) 'ac:synth-compile-error)
+  ;; SPLAY takes a flat value, and one-channel options.
+  (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 (list 2 3))))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :spread (list 1 2)))) 'ac:synth-compile-error)
+  ;; An option given twice is an error naming it.
+  (let ((c (compile-error-of (lambda () (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :level 1 :level 2)))))))
+    (true c "no synth-compile-error for a repeated option")
+    (when c (true (search ":LEVEL" (ac:synth-compile-error-message c)) "~S"
+                  (ac:synth-compile-error-message c))))
   (fail (ac:defsynth bad-list () (out 0 (list))) 'ac:synth-compile-error)
   (dolist (name '(chan mix splay))
     (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))

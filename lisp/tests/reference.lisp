@@ -81,16 +81,19 @@ two (simple-array double-float (FRAMES))."
 
 (defun splay-gains (n spread center)
   "SPLAY's (left . right) gain of each of N channels: channel i is at
-position ((i * 2) / (N - 1) - 1) * spread + center (center when N = 1),
-panned to cos((pos + 1) * pi / 4) and sin((pos + 1) * pi / 4), each
-operation left to right as written."
+position (i * (2 / (N - 1)) - 1) * spread + center (center when N = 1), in
+SuperCollider's order, clipped to [-1, 1] (max, then min), and panned to
+cos((pos + 1) * pi / 4) and sin((pos + 1) * pi / 4), left to right. (CL's
+MIN and MAX agree with the emitted IEEE minimum and maximum here: no NaN,
+and no pair of zeros.)"
   (declare (type double-float spread center))
   (loop for i below n
         collect (let* ((pos (if (= n 1)
                                 center
-                                (+ (* (- (/ (* (float i 1d0) 2d0) (float (1- n) 1d0)) 1d0) spread)
+                                (+ (* (- (* (float i 1d0) (/ 2d0 (float (1- n) 1d0))) 1d0) spread)
                                    center)))
-                       (angle (/ (* (+ pos 1d0) pi) 4d0)))
+                       (clipped (min (max pos -1d0) 1d0))
+                       (angle (/ (* (+ clipped 1d0) pi) 4d0)))
                   (cons (cos angle) (sin angle)))))
 
 (defun reference-splay (channels &key (spread 1d0) (level 1d0) (center 0d0) (level-comp t))
