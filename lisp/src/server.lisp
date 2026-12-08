@@ -65,7 +65,10 @@
 (defvar *notification-hook* #'default-notification-hook
   "A function of one plist, called on the receiver thread for each
 notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
-:message m) for an ERROR that answers no request.")
+:message m) for an ERROR that answers no request. It must not define ugens
+or synthdefs (DEFUGEN, DEFSYNTH, PROPAGATE-UGEN): a propagation awaits its
+LOAD replies on this thread while holding the lock definitions take (see
+*DEFINITION-LOCK*).")
 
 (defconstant +recv-timeout-ms+ 50)
 (defconstant +send-retry-seconds+ 2)

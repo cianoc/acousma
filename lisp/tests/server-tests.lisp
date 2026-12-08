@@ -480,3 +480,44 @@
       (remhash 'pw-b ac::*synthdefs*)
       (uiop:delete-file-if-exists wav)
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(define-test propagate-load-rejected
+  ;; A server that rejects the LOAD does not stop the others, and does not
+  ;; undo the change: PROPAGATION-LOAD-FAILED names it, with its error, once
+  ;; the change is installed. The rejection is provoked with a synthdef
+  ;; whose display name is empty (the engine refuses an empty name),
+  ;; recorded as loaded on the server tried first (the newest).
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-load-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pl-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pl-good ((level 1d0)) (out 0 (pl-inner level)))
+           (ac::define-synthdef '|| '((level 1d0)) '((out 0 (pl-inner level))))
+           (with-null-server (good)
+             (ac:play 'pl-good :server good)
+             (with-null-server (bad)
+               (setf (gethash "" (ac::server-def-hashes bad)) "not-a-hash")
+               (let ((warnings '()))
+                 (handler-bind ((ac:propagation-load-failed
+                                  (lambda (w) (push w warnings) (muffle-warning w))))
+                   (eval '(ac:defugen pl-inner ((x)) (* 0.25d0 x))))
+                 (is = 1 (length warnings))
+                 (let ((w (first warnings)))
+                   (when w
+                     (is equal "PL-INNER" (symbol-name (ac:propagation-load-failed-ugen w)))
+                     (let ((failures (ac:propagation-load-failed-failures w)))
+                       (is equal (list bad) (mapcar #'car failures))
+                       (true (typep (cdr (first failures)) 'ac:engine-error)))
+                     (true (search "installed" (princ-to-string w)) "~A" w)))
+                 ;; Installed: the new body, and the good server has the new
+                 ;; library.
+                 (is equal '((* 0.25d0 x)) (ac::ugen-body (ac::find-ugen 'pl-inner)))
+                 (is string= (ac:synthdef-hash 'pl-good (ac:server-block-size good))
+                     (gethash "pl-good" (ac::server-def-hashes good)))))))
+      (remhash "PL-INNER" ac::*ugens*)
+      (remhash 'pl-good ac::*synthdefs*)
+      (remhash '|| ac::*synthdefs*)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))

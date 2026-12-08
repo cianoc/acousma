@@ -229,11 +229,16 @@ block size."
   "Once SYNTHDEFS (built) have replaced the old ones in the registry: sends
 each live server where any of them is loaded one LOAD_SYNTHDEF with an entry
 for each of those whose hash changed (ENSURE-SYNTHDEFS-LOADED). Running
-nodes keep their libraries, which the engine keeps by hash."
-  (dolist (entry (servers-with-loaded synthdefs))
-    (let ((server (car entry)))
-      (bt2:with-lock-held ((server-load-lock server))
-        (ensure-synthdefs-loaded server (cdr entry))))))
+nodes keep their libraries, which the engine keeps by hash. Every server is
+tried; returns (server . error) for each whose LOAD failed, in order."
+  (let ((failures '()))
+    (dolist (entry (servers-with-loaded synthdefs))
+      (let ((server (car entry)))
+        (handler-case
+            (bt2:with-lock-held ((server-load-lock server))
+              (ensure-synthdefs-loaded server (cdr entry)))
+          (error (e) (push (cons server e) failures)))))
+    (nreverse failures)))
 
 ;;; Nodes
 

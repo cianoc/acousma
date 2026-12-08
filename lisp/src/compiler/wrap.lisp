@@ -43,7 +43,9 @@ declared :expand nil, else NAME/LANE."
   "Defines and builds (for BLOCK-SIZE, with BUILD-SYNTHDEF's SIMD) the test
 wrapper of ugen UGEN-NAME (a symbol, matched by name), of WIDTH lanes (see
 the file comment). Returns (values synthdef-name library-path). The build
-is cached by content hash like any synthdef's."
+is cached by content hash like any synthdef's. The wrapper is made afresh
+on each call; redefining a ugen it uses drops it from the registry (it is
+not a dependent; see propagate.lisp)."
   (check-type width (integer 1))
   (let ((ugen (or (find-ugen ugen-name)
                   (error "No ugen named ~S is defined." ugen-name)))
@@ -66,5 +68,5 @@ is cached by content hash like any synthdef's."
     (let ((name (ugen-test-synthdef-name ugen width)))
       (define-synthdef name (nreverse params)
                        `((out 0 (,(ugen-name ugen) ,@(nreverse args))))
-                       :param-ranges ranges :internal t)
+                       :param-ranges ranges :internal t :test-wrapper t)
       (values name (build-synthdef name :block-size block-size :simd simd)))))

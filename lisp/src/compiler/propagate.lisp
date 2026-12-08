@@ -19,6 +19,15 @@
 ;;;; UGEN-PROPAGATION-ERROR lists every failure. The engine keeps libraries
 ;;;; by hash, so running nodes keep their code and new nodes get the new one.
 ;;;;
+;;;; The LOADs come after the switch, so they cannot be all or nothing with
+;;;; it: every server is tried, and if any rejects its LOAD the warning
+;;;; PROPAGATION-LOAD-FAILED names those servers (the change stays
+;;;; installed; such a server's next PLAY loads again).
+;;;;
+;;;; Generated test wrappers (UGEN-TEST-SYNTHDEF) are not dependents: they
+;;;; are made afresh at each use, from the ugen's current inputs, so a
+;;;; change drops the ones that use the changed ugen instead.
+;;;;
 ;;;; Everything runs on the caller's thread, under *DEFINITION-LOCK*, so
 ;;;; definitions (DEFUGEN, DEFSYNTH, PROPAGATE-UGEN) are serialised: one
 ;;;; waits while another's builds run.
@@ -45,6 +54,25 @@ old definitions stay):" (ugen-propagation-error-ugen c) (length failures))
                    (format s "~%~%~(~A~) ~S, at ~{~S~^, ~}:~%~A"
                            (getf f :kind) (getf f :name) (getf f :forms) (getf f :error))))))))
 
+(define-condition propagation-load-failed (warning)
+  ((ugen :initarg :ugen :reader propagation-load-failed-ugen
+         :documentation "The name (a symbol) of the ugen whose change was installed.")
+   (failures :initarg :failures :reader propagation-load-failed-failures
+             :documentation "(server . error) for each server whose LOAD failed, in
+the order they were tried."))
+  (:documentation "Signalled (with WARN) by DEFUGEN or PROPAGATE-UGEN when a
+ugen's change was installed (the ugens and synthdefs switched) but one or
+more servers rejected the LOAD of the new synthdefs. The other servers were
+loaded. A rejecting server forgot the names' bindings, so its next PLAY of
+any of them loads again.")
+  (:report (lambda (c s)
+             (format s "Changing ugen ~S is installed, but ~D server~:P rejected the LOAD of ~
+its dependents:~{~%~%~A~}"
+                     (propagation-load-failed-ugen c)
+                     (length (propagation-load-failed-failures c))
+                     (mapcar (lambda (f) (format nil "~A: ~A" (car f) (cdr f)))
+                             (propagation-load-failed-failures c))))))
+
 (defun call-sites (forms names)
   "The subforms of FORMS (conses, in order, outer before inner) whose car is
 a symbol named by one of NAMES (strings)."
@@ -61,13 +89,10 @@ a symbol named by one of NAMES (strings)."
     (nreverse sites)))
 
 (defun fresh-ugen (ugen)
-  "A copy of UGEN with an empty template cache."
-  (%make-ugen :name (ugen-name ugen) :inputs (ugen-inputs ugen) :state (ugen-state ugen)
-              :body (ugen-body ugen) :reference (ugen-reference ugen)
-              :latency (ugen-latency ugen) :min-block-size (ugen-min-block-size ugen)
-              :characteristic (ugen-characteristic ugen) :max-output (ugen-max-output ugen)
-              :description (ugen-description ugen) :version (ugen-version ugen)
-              :uses (ugen-uses ugen)))
+  "A copy of UGEN with an empty template cache of its own."
+  (let ((copy (copy-ugen ugen)))
+    (setf (ugen-templates copy) (make-hash-table :test 'equal))
+    copy))
 
 (defun by-name (items key)
   (sort (copy-list items) #'string< :key (lambda (x) (symbol-name (funcall key x)))))
@@ -86,11 +111,11 @@ fails. The caller holds *DEFINITION-LOCK*."
                             collect (fresh-ugen u))
                     #'ugen-name))
          (changed (cons name (mapcar (lambda (u) (symbol-name (ugen-name u))) dependent-ugens)))
-         (dependents
-           (by-name (loop for d being the hash-values of *synthdefs*
-                          when (member name (%synthdef-ugens d) :key #'symbol-name :test #'string=)
-                            collect d)
-                    #'%synthdef-name))
+         (users (loop for d being the hash-values of *synthdefs*
+                      when (member name (%synthdef-ugens d) :key #'symbol-name :test #'string=)
+                        collect d))
+         (dependents (by-name (remove-if #'%synthdef-test-wrapper users) #'%synthdef-name))
+         (wrappers (remove-if-not #'%synthdef-test-wrapper users))
          (staged (make-hash-table :test 'equal))
          (failures '())
          (compiled '()))
@@ -140,8 +165,11 @@ fails. The caller holds *DEFINITION-LOCK*."
       (install-ugens (cons ugen dependent-ugens))
       (dolist (d compiled)
         (setf (gethash (%synthdef-name d) *synthdefs*) d))
-      (when compiled
-        (reload-propagated-synthdefs compiled))
+      (dolist (w wrappers)
+        (remhash (%synthdef-name w) *synthdefs*))
+      (let ((load-failures (and compiled (reload-propagated-synthdefs compiled))))
+        (when load-failures
+          (warn 'propagation-load-failed :ugen (ugen-name ugen) :failures load-failures)))
       (ugen-name ugen))))
 
 (defun propagate-ugen (name)
@@ -151,7 +179,12 @@ only if every one succeeds, replaces them all in their registries at once
 and sends each server where any of them is loaded one LOAD_SYNTHDEF with an
 entry for each of those. If any fails nothing changes, and it signals
 UGEN-PROPAGATION-ERROR listing every failure with its error and call sites.
-Nodes already running keep their code; new nodes use the new one. What
+Nodes already running keep their code; new nodes use the new one. The LOADs
+follow the switch: every server is tried, and if any rejects its LOAD (or
+fails to answer), the change stays installed and the warning
+PROPAGATION-LOAD-FAILED names those servers with their errors. Generated
+test wrappers (UGEN-TEST-SYNTHDEF) that use NAME are dropped, not compiled
+again; the next one is made from the new ugen. What
 DEFUGEN does by itself under the profile setting :PROPAGATE :AUTO; under
 :EXPLICIT (the :INSTALLATION profile), call it after redefining NAME.
 Returns NAME's symbol."

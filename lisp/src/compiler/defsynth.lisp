@@ -10,8 +10,10 @@
   (ugen-fingerprints '() :read-only t)  ; UGEN-FINGERPRINT of each ugen it inlines, by name,
                                         ; taken when it was defined
   (ugens '() :read-only t)              ; the symbols naming those ugens, by name
-  (source '() :read-only t))            ; (params body :param-ranges r :internal i), as
+  (source '() :read-only t)             ; (params body :param-ranges r :internal i), as
                                         ; given: what propagate.lisp compiles again
+  (test-wrapper nil :read-only t))      ; true for UGEN-TEST-SYNTHDEF's wrappers, which
+                                        ; propagation drops instead of compiling again
 
 (defvar *synthdefs* (make-hash-table :test 'eq)
   "Defined synthdefs by name (a symbol).")
@@ -22,7 +24,7 @@
         ((gethash name *synthdefs*))
         (errorp (error "No synthdef named ~S is defined." name))))
 
-(defun compile-synthdef (name params body &key param-ranges internal)
+(defun compile-synthdef (name params body &key param-ranges internal test-wrapper)
   "Synthdef NAME compiled from its source with the ugens of *UGENS*, not
 registered. Signals SYNTH-COMPILE-ERROR (see BUILD-GRAPH)."
   (multiple-value-bind (ir parsed-params num-outputs ugens)
@@ -31,15 +33,19 @@ registered. Signals SYNTH-COMPILE-ERROR (see BUILD-GRAPH)."
       (%make-synthdef :name name :ir ir :params parsed-params :num-outputs num-outputs
                       :ugen-fingerprints (mapcar #'ugen-fingerprint ugens)
                       :ugens (mapcar #'ugen-name ugens)
-                      :source (list params body :param-ranges param-ranges :internal internal)))))
+                      :source (list params body :param-ranges param-ranges :internal internal)
+                      :test-wrapper test-wrapper))))
 
-(defun define-synthdef (name params body &key param-ranges internal)
+(defun define-synthdef (name params body &key param-ranges internal test-wrapper)
   "Compiles and registers synthdef NAME; the function behind DEFSYNTH.
-PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH)."
+PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH).
+TEST-WRAPPER marks a generated test wrapper (wrap.lisp): a redefinition of a
+ugen it uses drops it from the registry rather than compiling it again."
   (check-type name (and symbol (not null)))
   (bt2:with-recursive-lock-held (*definition-lock*)
     (setf (gethash name *synthdefs*)
-          (compile-synthdef name params body :param-ranges param-ranges :internal internal)))
+          (compile-synthdef name params body :param-ranges param-ranges :internal internal
+                                             :test-wrapper test-wrapper)))
   name)
 
 (defun synthdef-dependencies (name)

@@ -1751,7 +1751,8 @@ non-expanding input, left to right."
 (define-test defugen-fingerprint-in-hash
   ;; Under :propagate :explicit, so that redefining PROBE-GAIN does not
   ;; compile PROBE-GAIN-SYNTH again (propagation is tested in PROPAGATE-*).
-  (with-scratch-ugens (probe-gain)
+  (unwind-protect
+   (with-scratch-ugens (probe-gain)
    (let ((ac:*profile-overrides* '(:propagate :explicit)))
     (eval '(ac:defugen probe-gain ((x)) (* 0.5d0 x)))
     (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
@@ -1769,7 +1770,8 @@ non-expanding input, left to right."
         ;; A different template changes it too.
         (eval '(ac:defugen probe-gain ((x)) :version 2 (* 0.25d0 x)))
         (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
-        (isnt string= b (ac:synthdef-hash 'probe-gain-synth 64)))))))
+        (isnt string= b (ac:synthdef-hash 'probe-gain-synth 64))))))
+    (remhash 'probe-gain-synth ac::*synthdefs*)))
 
 (define-test defugen-expand-nil-width-errors
   ;; A non-expanding input takes its width from the call: PICK3 needs three
@@ -1989,6 +1991,13 @@ the number of `odin build` runs."
         (isnt string= a (ac:synthdef-hash 'prop-a 64))
         (isnt string= b (ac:synthdef-hash 'prop-b 64))
         (is string= c (ac:synthdef-hash 'prop-c 64))
+        ;; A :version-only change (the same IR) propagates too: the
+        ;; fingerprint, and so the hash, changes.
+        (let ((ir (ac:synthdef-ir 'prop-b))
+              (b (ac:synthdef-hash 'prop-b 64)))
+          (eval '(ac:defugen inner ((x)) :version 2 (* 0.25d0 x)))
+          (is equal ir (ac:synthdef-ir 'prop-b))
+          (isnt string= b (ac:synthdef-hash 'prop-b 64)))
         ;; Rebuilt from their source with the new INNER, and cached.
         (true (find 0.25d0 (ir-ops (ac:synthdef-ir 'prop-a) :const) :key #'third))
         (true (ac::cached-library (ac:synthdef-hash 'prop-a 64)))
@@ -2075,3 +2084,61 @@ the number of `odin build` runs."
             (eval '(ac:defugen inner ((x) (y)) (* x y)))
             (fail (ac:propagate-ugen 'inner) 'ac:ugen-propagation-error)
             (is string= a (ac:synthdef-hash 'prop3-a 64))))))))
+
+(define-test propagate-build-failure
+  ;; A dependent whose Odin build fails: the error names it, with its build
+  ;; error and its call site, and nothing changes.
+  (with-propagation-scratch (:ugens (inner outer) :synthdefs (prop4-a prop4-b))
+    (with-scratch-synthdef-cache (cache)
+      (define-inner-outer)
+      (ac::define-synthdef 'prop4-a '() '((out 0 (outer (%input 0)))) :internal t)
+      (ac::define-synthdef 'prop4-b '() '((out 0 (inner (%input 0)))) :internal t)
+      (let* ((a (ac:synthdef-hash 'prop4-a 64))
+             (b (ac:synthdef-hash 'prop4-b 64))
+             (c (let ((ac::*synthdef-source-hook*
+                        (lambda (name)
+                          (and (eq name 'prop4-b)
+                               (format nil "prop4_probe := prop4_no_such_identifier~%")))))
+                  (handler-case (progn (eval '(ac:defugen inner ((x)) (* 0.25d0 x))) nil)
+                    (ac:ugen-propagation-error (e) e)))))
+        (true c "no ugen-propagation-error")
+        (when c
+          (let ((failures (ac:ugen-propagation-error-failures c)))
+            (is equal '(prop4-b) (mapcar (lambda (f) (getf f :name)) failures))
+            (let ((f (first failures)))
+              (is eq :synthdef (getf f :kind))
+              (is equal '((inner (%input 0))) (getf f :forms))
+              (true (typep (getf f :error) 'ac:synth-build-error))
+              (true (search "prop4_no_such_identifier"
+                            (ac:synth-build-error-output (getf f :error)))))))
+        (is string= a (ac:synthdef-hash 'prop4-a 64))
+        (is string= b (ac:synthdef-hash 'prop4-b 64))
+        (is equal '((* 0.5d0 x)) (ac::ugen-body (ac::find-ugen 'inner)))))))
+
+(define-test propagate-drops-test-wrappers
+  ;; The generated test wrappers of a ugen (UGEN-TEST/<U>, and one per SIMD
+  ;; width), made as measurement makes them, are not dependents: a
+  ;; redefinition with an extra required input succeeds, drops them (nothing
+  ;; is built), and the next wrapper is made from the new ugen.
+  (with-scratch-ugens (inner)
+    (with-scratch-synthdef-cache (cache)
+      (eval '(ac:defugen inner ((x)) (* 0.5d0 x)))
+      (let ((wrappers (list (ac:ugen-test-synthdef 'inner)
+                            (ac:ugen-test-synthdef 'inner :width 2))))
+        (unwind-protect
+             (progn
+               (dolist (w wrappers) (true (ac::find-synthdef w nil)))
+               (is = 1 (length (ir-ops (ac:synthdef-ir (first wrappers)) :input)))
+               (multiple-value-bind (names runs)
+                   (built-names (lambda () (eval '(ac:defugen inner ((x) (y)) (* x y)))))
+                 (is equal '() names)
+                 (is = 0 runs))
+               (is = 2 (length (getf (ac:ugen-metadata 'inner) :inputs)))
+               (dolist (w wrappers)
+                 (false (ac::find-synthdef w nil) "~S is still registered" w))
+               ;; The next wrappers have the new inputs: two audio inputs, and
+               ;; four at width 2.
+               (is = 2 (length (ir-ops (ac:synthdef-ir (ac:ugen-test-synthdef 'inner)) :input)))
+               (is = 4 (length (ir-ops (ac:synthdef-ir (ac:ugen-test-synthdef 'inner :width 2))
+                                       :input))))
+          (dolist (w wrappers) (remhash w ac::*synthdefs*)))))))

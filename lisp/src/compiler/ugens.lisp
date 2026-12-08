@@ -98,8 +98,9 @@ digits becomes _, and a leading digit gets a s_ prefix."
   (version 1 :read-only t)
   ;; Compiled IR templates (defugen.lisp) by the widths of the inputs that
   ;; do not expand; emptied whenever any ugen is defined, as a template
-  ;; holds the ugens its body calls inlined.
-  (templates (make-hash-table :test 'equal) :read-only t)
+  ;; holds the ugens its body calls inlined. Not read-only only so that
+  ;; FRESH-UGEN (propagate.lisp) can give a COPY-UGEN its own table.
+  (templates (make-hash-table :test 'equal))
   ;; The names (strings, sorted) of the ugens its body calls, transitively,
   ;; as compiled when it was defined (or last checked by propagate.lisp).
   (uses '()))
@@ -125,7 +126,10 @@ they work from any package.")
   "Serialises definitions: DEFUGEN (with the propagation it starts),
 DEFSYNTH and PROPAGATE-UGEN each hold it from start to end, so each sees the
 registries as the one before left them. Taken before *UGENS-LOCK* and a
-server's load lock.")
+server's load lock. A propagation holds it while it awaits the engine's
+replies to its LOADs, which the receiver thread delivers; so code running
+on the receiver thread (*NOTIFICATION-HOOK*) must not define ugens or
+synthdefs, or it waits for the LOAD it is holding up.")
 
 (defun find-ugen (symbol)
   "The ugen named by SYMBOL's name, or NIL."

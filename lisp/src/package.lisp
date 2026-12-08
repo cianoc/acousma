@@ -99,6 +99,9 @@
    #:ugen-propagation-error
    #:ugen-propagation-error-ugen
    #:ugen-propagation-error-failures
+   #:propagation-load-failed
+   #:propagation-load-failed-ugen
+   #:propagation-load-failed-failures
    #:synth-build-error
    #:synth-build-error-name
    #:synth-build-error-command
