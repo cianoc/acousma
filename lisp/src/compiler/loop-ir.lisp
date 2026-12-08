@@ -13,7 +13,9 @@
 ;;;;   :sample    depends on an audio input or on ugen state: computed every
 ;;;;              sample, in SEGMENT
 ;;;;
-;;;; (:out nodes have none.) A ugen's coefficients (the code of its :coef
+;;;; (:out nodes have none.) :pack and :chan nodes compute nothing (they name
+;;;; channels of other nodes): they get the fastest class of their operands,
+;;;; :constant included, and no phase computes them. A ugen's coefficients (the code of its :coef
 ;;;; inputs) get the class of those inputs, a :constant one counting as
 ;;;; :init: init-rate coefficients are computed in LOAD and kept in Shared,
 ;;;; block-rate ones in UPDATE and kept in the state, and sample-rate ones
@@ -40,34 +42,48 @@ its operands alone (no state)."
       (and (find op *expression-operators* :key #'third)
            (not (eq op :sample-rate)))))
 
+(defun alias-op-p (op)
+  "True for the ops that compute nothing but name channels of other nodes."
+  (member op '(:pack :chan)))
+
+(defun node-inputs (node)
+  "The node ids NODE (id op . operands) reads: its operands but literals."
+  (destructuring-bind (op &rest operands) (rest node)
+    (case op
+      ((:const :param :input :sample-rate) '())
+      (:chan (list (first operands)))
+      (:out (rest operands))
+      (t operands))))
+
 (defun node-rate-classes (ir)
   "A vector of the rate class of each node of IR, by id: :constant, :init,
 :block or :sample (NIL for :out)."
   (let ((rates (make-array (length ir))))
     (dolist (node ir rates)
       (destructuring-bind (id op &rest operands) node
-        (setf (aref rates id)
-              (cond ((eq op :const) :constant)
-                    ((eq op :sample-rate) :init)
-                    ((eq op :param) :block)
-                    ((eq op :input) :sample)
-                    ((eq op :out) nil)
-                    ((find-ugen-by-op op) :sample)
-                    ((expression-op-p op)
-                     (combined-rate (mapcar (lambda (i) (aref rates i)) operands)))
-                    (t (error "Unknown IR op ~S." op))))))))
+        (declare (ignore operands))
+        (flet ((input-rates () (mapcar (lambda (i) (aref rates i)) (node-inputs node))))
+          (setf (aref rates id)
+                (cond ((eq op :const) :constant)
+                      ((eq op :sample-rate) :init)
+                      ((eq op :param) :block)
+                      ((eq op :input) :sample)
+                      ((eq op :out) nil)
+                      ((alias-op-p op)
+                       (reduce (lambda (a b) (if (slower-rate-p a b) b a)) (input-rates)))
+                      ((find-ugen-by-op op) :sample)
+                      ((expression-op-p op) (combined-rate (input-rates)))
+                      (t (error "Unknown IR op ~S." op)))))))))
 
 (defun node-param-deps (ir)
   "A vector of the parameter indices each node of IR depends on, by id."
   (let ((deps (make-array (length ir) :initial-element '())))
     (dolist (node ir deps)
-      (destructuring-bind (id op &rest operands) node
-        (setf (aref deps id)
-              (case op
-                (:param (list (first operands)))
-                ((:const :out :input) '())
-                (t (reduce #'union (mapcar (lambda (i) (aref deps i)) operands)
-                           :initial-value '()))))))))
+      (setf (aref deps (first node))
+            (if (eq (second node) :param)
+                (list (third node))
+                (reduce #'union (mapcar (lambda (i) (aref deps i)) (node-inputs node))
+                        :initial-value '()))))))
 
 (defun ugen-role-operands (node role)
   "The operand ids of the ugen NODE (id op . operands) for its inputs with ROLE."
@@ -75,20 +91,30 @@ its operands alone (no state)."
     (mapcar (lambda (i) (nth i (cddr node))) (ugen-inputs-with-role ugen role))))
 
 ;;; The loop IR. A step is (:value id), computing the value of node ID, or
-;;; (:coefficients id), computing the coefficients of the ugen node ID.
-;;; Later stages extend it (per-sample regions).
+;;; (:coefficients id), computing the coefficients of the ugen node ID, on
+;;; each of its channels. Later stages extend it (per-sample regions).
+;;;
+;;; A node of width N is computed as N scalar computations for now, one per
+;;; channel (Task 12 packs them into SIMD lanes). Channel k of node ID is
+;;; named n<id> when the node is width 1, else n<id>c<k>; its ugen variables
+;;; are that name, _, the variable's name.
 ;;;
 ;;; It also holds the layout of the state and of Shared, as Odin field names
 ;;; (all f64): the state is p (the parameters), then STATE-FIELDS; Shared is
 ;;; the initial state image (a whole State), sample_rate, then SHARED-FIELDS.
-;;; A field named n<id> holds node ID's value, n<id>_<name> a ugen's state
-;;; variable or kept coefficient.
+;;; A field named n<id> (n<id>c<k>) holds node ID's value (channel k), and
+;;; n<id>_<name> (n<id>c<k>_<name>) a ugen's state variable or kept
+;;; coefficient. The channels of one variable of a width-N node are N
+;;; consecutive fields, channel 0 first, so that they can become one vector
+;;; of N lanes.
 
 (defstruct (loop-ir (:constructor %make-loop-ir))
   (ir '() :read-only t)                 ; the graph IR
+  (nodes #() :read-only t)              ; the graph IR as a vector, by id
+  (types #() :read-only t)              ; IR-VALUE-TYPES
   (rates #() :read-only t)              ; NODE-RATE-CLASSES
   (coefficient-rates #() :read-only t)  ; by id: a ugen's coefficients' rate class, else NIL
-  (kept-coefficients #() :read-only t)  ; by id: a ugen's kept coefficient fields, else NIL
+  (kept-coefficients #() :read-only t)  ; by id: a ugen's kept coefficient names, else NIL
   (load '() :read-only t)               ; steps computed once in LOAD, in IR order
   (update '() :read-only t)             ; ((param-index ...) (step ...)) groups, see LOWER-TO-LOOP-IR
   (segment '() :read-only t)            ; ids of the :sample nodes, in IR order
@@ -102,33 +128,73 @@ its operands alone (no state)."
                                         ; (a :constant or :init node) in LOAD; the rest are 0
 
 (defun loop-ir-node (lir id)
-  (nth id (loop-ir-ir lir)))
+  (aref (loop-ir-nodes lir) id))
 
 (defun loop-ir-rate (lir id)
   (aref (loop-ir-rates lir) id))
+
+(defun loop-ir-width (lir id)
+  (value-type-width (aref (loop-ir-types lir) id)))
+
+(defun resolve-channel (lir id k)
+  "The node and channel that channel K of node ID is, through :pack and
+:chan: (values node-id channel), the node computed by a phase or a
+parameter, constant or input. A width-1 node is the same on every channel."
+  (let ((node (loop-ir-node lir id))
+        (k (if (= (loop-ir-width lir id) 1) 0 k)))
+    (case (second node)
+      (:pack (resolve-channel lir (nth k (cddr node)) 0))
+      (:chan (resolve-channel lir (third node) (fourth node)))
+      (t (values id k)))))
+
+(defun channel-base (lir id k)
+  "The name of channel K of the computed node ID: n<id>, or n<id>c<k> when
+the node is wider than 1."
+  (if (= (loop-ir-width lir id) 1)
+      (format nil "n~D" id)
+      (format nil "n~Dc~D" id k)))
+
+(defun node-channel-bases (lir id)
+  (loop for k below (loop-ir-width lir id) collect (channel-base lir id k)))
+
+(defun channel-fields (lir id names)
+  "The fields of variables NAMES of node ID: per name, one per channel."
+  (loop for name in names
+        append (mapcar (lambda (base) (format nil "~A_~A" base name)) (node-channel-bases lir id))))
+
+(defun resolved-reads (lir ids)
+  "The computed nodes (and parameters, constants and inputs) that reading
+the nodes IDS reads, through :pack and :chan."
+  (loop for id in ids
+        for node = (loop-ir-node lir id)
+        append (if (alias-op-p (second node))
+                   (resolved-reads lir (node-inputs node))
+                   (list id))))
 
 (defun step-reads (lir step)
   "The node ids STEP reads."
   (destructuring-bind (kind id) step
     (let ((node (loop-ir-node lir id)))
-      (ecase kind
-        (:value (cddr node))
-        (:coefficients (ugen-role-operands node :coef))))))
+      (resolved-reads lir (ecase kind
+                            (:value (cddr node))
+                            (:coefficients (ugen-role-operands node :coef)))))))
 
 (defun segment-node-reads (lir id)
   "The node ids the per-sample code of the :sample node ID reads."
   (let ((node (loop-ir-node lir id)))
-    (cond ((eq (second node) :input) '())
-          ((find-ugen-by-op (second node))
-           (append (ugen-role-operands node :signal)
-                   (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
-                     (ugen-role-operands node :coef))))
-          (t (cddr node)))))
+    (resolved-reads
+     lir
+     (cond ((eq (second node) :input) '())
+           ((find-ugen-by-op (second node))
+            (append (ugen-role-operands node :signal)
+                    (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
+                      (ugen-role-operands node :coef))))
+           (t (cddr node))))))
 
 (defun loop-ir-output-reads (lir)
   "The node ids the :out nodes write."
-  (loop for node in (loop-ir-ir lir)
-        when (eq (second node) :out) append (cdddr node)))
+  (resolved-reads lir (loop for node in (loop-ir-ir lir)
+                            when (eq (second node) :out) append (cdddr node))))
 
 (defun loop-ir-segment-reads (lir)
   "The node ids SEGMENT reads: by its per-sample code and the outputs."
@@ -146,22 +212,23 @@ its operands alone (no state)."
 
 (defun loop-ir-shared-fields (lir)
   "Shared's fields after the image and sample_rate, in order."
-  (append (mapcar (lambda (id) (format nil "n~D" id)) (loop-ir-shared-values lir))
+  (append (loop for id in (loop-ir-shared-values lir) append (node-channel-bases lir id))
           (loop-ir-load-coefficient-fields lir)))
+
+(defun loop-ir-kept-coefficient-fields (lir id)
+  "The fields of the kept coefficients of the ugen node ID, on every channel."
+  (channel-fields lir id (aref (loop-ir-kept-coefficients lir) id)))
 
 (defun steps-coefficient-ugens (steps)
   "The ugen node ids of the :coefficients steps among STEPS, in order."
   (loop for (kind id) in steps when (eq kind :coefficients) collect id))
 
-(defun node-kept-coefficients (node)
-  "The fields n<id>_<name> of the coefficients the per-sample code of the
-ugen NODE reads (UGEN-CODE's kept coefficients), in declaration order."
-  (let ((ugen (find-ugen-by-op (second node))))
-    (flet ((placeholders (role)
-             ;; Operand expressions do not change which coefficients are kept.
-             (loop for i in (ugen-inputs-with-role ugen role) collect (format nil "<~D>" i))))
-      (mapcar (lambda (name) (format nil "n~D_~A" (first node) name))
-              (nth-value 2 (ugen-code ugen (placeholders :coef) (placeholders :signal)))))))
+(defun ugen-kept-coefficients (ugen)
+  "The names of the coefficients the per-sample code of UGEN reads
+(UGEN-CODE's kept coefficients), in declaration order. Operand expressions
+do not change which are kept."
+  (nth-value 2 (ugen-code ugen (ugen-placeholder-operands ugen :coef)
+                          (ugen-placeholder-operands ugen :signal))))
 
 (defun lower-to-loop-ir (ir)
   "The loop IR of the graph IR IR:
@@ -180,6 +247,8 @@ SEGMENT: the sample nodes, in IR order (a ugen's sample-rate coefficients
 are computed with it)."
   (let* ((rates (node-rate-classes ir))
          (deps (node-param-deps ir))
+         (types (ir-value-types ir))
+         (nodes (coerce ir 'vector))
          (coefficient-rates (make-array (length ir) :initial-element nil))
          (kept (make-array (length ir) :initial-element nil))
          (load '())
@@ -193,14 +262,15 @@ are computed with it)."
             (let ((rate (combined-rate (mapcar (lambda (i) (aref rates i))
                                                (ugen-role-operands node :coef)))))
               (setf (aref coefficient-rates id) rate
-                    (aref kept id) (node-kept-coefficients node))
+                    (aref kept id) (ugen-kept-coefficients ugen))
               (case rate
                 (:init (push (list :coefficients id) load))
                 (:block (push (list :coefficients id) block-steps))))))
-        (case (aref rates id)
-          (:init (push (list :value id) load))
-          (:block (unless (eq op :param) (push (list :value id) block-steps)))
-          (:sample (push id segment)))))
+        (unless (alias-op-p op)
+          (case (aref rates id)
+            (:init (push (list :value id) load))
+            (:block (unless (eq op :param) (push (list :value id) block-steps)))
+            (:sample (push id segment))))))
     (flet ((step-deps (step)
              (destructuring-bind (kind id) step
                (sort (copy-list
@@ -218,7 +288,8 @@ are computed with it)."
                 (push step (cdr group))
                 (push (list d step) groups))))
         (let ((lir (%make-loop-ir
-                    :ir ir :rates rates :coefficient-rates coefficient-rates
+                    :ir ir :nodes nodes :types types
+                    :rates rates :coefficient-rates coefficient-rates
                     :kept-coefficients kept
                     :load (nreverse load)
                     :update (stable-sort (mapcar (lambda (g) (list (first g) (reverse (rest g))))
@@ -237,14 +308,17 @@ are computed with it)."
           (let ((update-steps (loop-ir-update-steps lir)))
             (setf (loop-ir-ugen-state-fields lir)
                   (loop for id in (loop-ir-segment lir)
-                        for u = (find-ugen-by-op (second (nth id ir)))
-                        when u append (mapcar (lambda (f) (format nil "n~D_~(~A~)" id (symbol-name f)))
-                                              (ugen-state u)))
+                        for u = (find-ugen-by-op (second (aref nodes id)))
+                        when u append (channel-fields lir id
+                                                      (mapcar (lambda (f) (string-downcase (symbol-name f)))
+                                                              (ugen-state u))))
                   (loop-ir-load-coefficient-fields lir)
-                  (loop for id in (steps-coefficient-ugens (loop-ir-load lir)) append (aref kept id))
+                  (loop for id in (steps-coefficient-ugens (loop-ir-load lir))
+                        append (loop-ir-kept-coefficient-fields lir id))
                   (loop-ir-update-coefficient-fields lir)
-                  (loop for id in (steps-coefficient-ugens update-steps) append (aref kept id))
+                  (loop for id in (steps-coefficient-ugens update-steps)
+                        append (loop-ir-kept-coefficient-fields lir id))
                   (loop-ir-block-value-fields lir)
                   (loop for (kind id) in update-steps
-                        when (eq kind :value) collect (format nil "n~D" id))))
+                        when (eq kind :value) append (node-channel-bases lir id))))
           lir)))))

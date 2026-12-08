@@ -98,7 +98,9 @@
   (fail (ac:defsynth bad2 () (out 0 undefined-param)) 'ac:synth-compile-error)
   (fail (ac:defsynth bad3 () (out 0 (saw))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad4 () (out 0 (list 1 (list 2 3)))) 'ac:synth-compile-error)
-  (fail (ac:defsynth bad5 () (out 0 (saw (list 1 2)))) 'ac:synth-compile-error)
+  ;; A nested value cannot be written to a bus (a flat list expands: see
+  ;; MULTICHANNEL-EXPANSION-IR).
+  (fail (ac:defsynth bad5 () (out 0 (saw (list 1 (list 2 3))))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad6 ((f 1)) (out f 1)) 'ac:synth-compile-error)
   (fail (ac:defsynth bad7 () (saw 3)) 'ac:synth-compile-error))
 
@@ -886,3 +888,140 @@ declaration line."
     ;; Emitted in that order.
     (let ((text (proc-text (emitted-source 'two-group-probe) "update")))
       (true (< (search "changed == 0 {" text) (search "changed == 0 || changed == 1 {" text))))))
+
+;;; Multichannel expansion (Task 9): an expanded call is one node of width N
+;;; (the bit-exact checks through the harness are in measure-tests.lisp).
+
+(defun node-width (ir id)
+  (ac::value-type-width (aref (ac::ir-value-types ir) id)))
+
+(define-test multichannel-expansion-ir
+  (ac:defsynth expand-ugen-ir () (out 0 (lpf (saw 100) (list 500 1000 2000) 0.7d0)))
+  (let* ((ir (ac:synthdef-ir 'expand-ugen-ir))
+         (lpfs (ir-ops ir :lpf))
+         (packs (ir-ops ir :pack))
+         (out (first (ir-ops ir :out))))
+    (is = 1 (length lpfs) "an expanded call is one node")
+    (is = 3 (node-width ir (first (first lpfs))))
+    (is = 1 (node-width ir (first (first (ir-ops ir :saw)))))
+    ;; freq is a :pack of the three constants; in and q are width 1.
+    (is = 1 (length packs))
+    (is equal (list (first (first packs))) (list (fourth (first lpfs))))
+    (is equal '(500d0 1000d0 2000d0) (mapcar (lambda (i) (third (nth i ir))) (cddr (first packs))))
+    (is equal (list (first (first lpfs))) (cdddr out))
+    (is = 3 (ac:synthdef-num-outputs 'expand-ugen-ir))
+    ;; Every type's layout is reserved: NIL.
+    (true (every (lambda (type) (null (ac::value-type-layout type)))
+                 (remove nil (ac::ir-value-types ir)))))
+  ;; Arithmetic expands the same way: one width-2 node.
+  (ac:defsynth expand-list-ir () (out 0 (* (list 1 2) (sin-osc 440))))
+  (let ((ir (ac:synthdef-ir 'expand-list-ir)))
+    (is = 1 (length (ir-ops ir :*)))
+    (is = 2 (node-width ir (first (first (ir-ops ir :*)))))
+    (is = 2 (ac:synthdef-num-outputs 'expand-list-ir)))
+  ;; Lists of different lengths wrap the shorter: (x y) is repacked as (x y x).
+  (ac:defsynth expand-wraps-ir ((a 1) (b 2) (c 3) (x 4) (y 5))
+    (out 0 (+ (list a b c) (list x y))))
+  (let* ((ir (ac:synthdef-ir 'expand-wraps-ir))
+         (sum (first (ir-ops ir :+))))
+    (is = 1 (length (ir-ops ir :+)))
+    (is = 3 (node-width ir (first sum)))
+    (is equal '(:pack 0 1 2) (rest (nth (third sum) ir)))
+    (is equal '(:pack 3 4 3) (rest (nth (fourth sum) ir))))
+  ;; Nested lists expand recursively: (* (list 1 (list 2 3)) 10) is (10 (20 30)),
+  ;; one width-1 and one width-2 product; CHAN picks an element.
+  (ac:defsynth expand-nested-ir ()
+    (out 0 (chan (* (list 1 (list 2 3)) 10) 0))
+    (out 1 (chan (* (list 1 (list 2 3)) 10) 1)))
+  (let ((ir (ac:synthdef-ir 'expand-nested-ir)))
+    (is equal '(1 2) (mapcar (lambda (n) (node-width ir (first n))) (ir-ops ir :*)))
+    (is = 3 (ac:synthdef-num-outputs 'expand-nested-ir)))
+  ;; An (OUT bus (LIST ...)) of width-1 signals writes them as before: no
+  ;; :pack node; (LIST a) is a itself.
+  (ac:defsynth out-list-ir ((a 1) (b 2)) (out 0 (list a b (list a))))
+  (let ((ir (ac:synthdef-ir 'out-list-ir)))
+    (is equal '(0 1 0) (cdddr (first (ir-ops ir :out))))
+    (is = 0 (length (ir-ops ir :pack))))
+  ;; CHAN of a flat value is one channel; MIX sums the channels left to right.
+  (ac:defsynth mix-ir () (out 0 (mix (sin-osc (list 100 200 300)))))
+  (let* ((ir (ac:synthdef-ir 'mix-ir))
+         (sums (ir-ops ir :+))
+         (chans (ir-ops ir :chan)))
+    (is = 1 (ac:synthdef-num-outputs 'mix-ir))
+    (is equal '(0 1 2) (mapcar #'fourth chans))
+    (is = 2 (length sums))
+    (is equal (list (first (first chans)) (first (second chans))) (cddr (first sums)))
+    (is equal (list (first (first sums)) (first (third chans))) (cddr (second sums))))
+  ;; SPLAY is width 2 whatever the width of its input.
+  (dolist (n '(1 2 5))
+    (eval `(ac:defsynth splay-ir () (out 0 (splay (sin-osc (list ,@(loop for i below n collect (* 100 (1+ i)))))))))
+    (is = 2 (ac:synthdef-num-outputs 'splay-ir) "splay of ~D channels" n)))
+
+(defun compile-error-of (thunk)
+  (handler-case (progn (funcall thunk) nil)
+    (ac:synth-compile-error (e) e)))
+
+(define-test chan-out-of-range
+  (let ((c (compile-error-of (lambda () (ac:defsynth bad-chan () (out 0 (chan (list 1 2) 2)))))))
+    (true c "no synth-compile-error")
+    (when c
+      (is equal '(chan (list 1 2) 2) (ac:synth-compile-error-form c))
+      (true (search "(CHAN (LIST 1 2) 2)" (princ-to-string c)) "~A" c)))
+  (let ((c (compile-error-of (lambda () (ac:defsynth bad-chan () (out 0 (chan (* (list 1 (list 2 3)) 10) 2)))))))
+    (true c "no synth-compile-error for a nested value")
+    (when c (is equal '(chan (* (list 1 (list 2 3)) 10) 2) (ac:synth-compile-error-form c))))
+  ;; The index must be a literal non-negative integer.
+  (fail (ac:defsynth bad-chan ((i 0)) (out 0 (chan (list 1 2) i))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-chan () (out 0 (chan (list 1 2) -1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-chan () (out 0 (chan (list 1 2)))) 'ac:synth-compile-error))
+
+(define-test out-of-nested-value
+  (let ((c (compile-error-of (lambda () (ac:defsynth bad-out () (out 0 (* (list 1 (list 2 3)) 10)))))))
+    (true c "no synth-compile-error")
+    (when c
+      (is equal '(out 0 (* (list 1 (list 2 3)) 10)) (ac:synth-compile-error-form c))
+      (true (search "CHAN" (ac:synth-compile-error-message c)) "~S does not suggest CHAN"
+            (ac:synth-compile-error-message c))))
+  ;; (OUT bus (LIST ...)) follows the same rule.
+  (let ((c (compile-error-of (lambda () (ac:defsynth bad-out () (out 0 (list 1 (sin-osc (list 2 3)))))))))
+    (true c "no synth-compile-error for (OUT bus (LIST ...))")
+    (when c (true (search "CHAN" (ac:synth-compile-error-message c)))))
+  ;; MIX, SPLAY and LIST are checked too.
+  (fail (ac:defsynth bad-mix () (out 0 (mix))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-mix () (out 0 (mix 1 2))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :width 3))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :level-comp 1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-splay () (out 0 (splay (list 1 2) :level))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-list () (out 0 (list))) 'ac:synth-compile-error)
+  (dolist (name '(chan mix splay))
+    (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))
+        'error)))
+
+;;; A ugen input declared :expand nil receives the whole value (the internal
+;;; registry; DEFUGEN comes in Task 11).
+
+(defun register-sum-all ()
+  "Registers the scratch ugen SUM-ALL: the sum of the channels of its one
+non-expanding input, left to right."
+  (ac::register-ugen 'sum-all '((xs :expand nil))
+                     :sample (lambda (xs)
+                               (list (format nil "$out := ~A"
+                                             (reduce (lambda (a b) (format nil "(~A + ~A)" a b)) xs))))
+                     :reference (lambda (sr) (declare (ignore sr))
+                                  (lambda (inputs) (reduce #'+ (first inputs))))))
+
+(define-test expand-nil-input-ir
+  (unwind-protect
+       (progn
+         (register-sum-all)
+         (eval '(ac:defsynth sum-all-ir ((a 1) (b 2) (c 3)) (out 0 (sum-all (list a b c)))))
+         (let* ((ir (ac:synthdef-ir 'sum-all-ir))
+                (node (first (ir-ops ir :sum-all))))
+           (is = 1 (length (ir-ops ir :sum-all)))
+           (is = 1 (node-width ir (first node)))
+           (is = 3 (node-width ir (third node)))
+           (is = 1 (ac:synthdef-num-outputs 'sum-all-ir)))
+         ;; Its value cannot be nested.
+         (fail (eval '(ac:defsynth sum-all-nested () (out 0 (sum-all (list 1 (list 2 3))))))
+             'ac:synth-compile-error))
+    (remhash "SUM-ALL" ac::*ugens*)))

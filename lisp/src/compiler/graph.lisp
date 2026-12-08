@@ -22,10 +22,33 @@
 ;;;;   (id :if c a b)                   a where c /= 0 (NaN included) else b, per sample; both
 ;;;;                                    branches are evaluated (see *EXPRESSION-OPERATORS*)
 ;;;;   (id :sample-rate)                the sample rate
-;;;;   (id :out bus channel ...)        BUS is a literal integer; channels are node ids
+;;;;   (id :pack a b ...)               a width-N value whose channels are the width-1 nodes
+;;;;                                    a, b, ... (N of them, N >= 2)
+;;;;   (id :chan a k)                   channel K (a literal) of the node A, of width > 1
+;;;;   (id :out bus value ...)          BUS is a literal integer; the values are node ids,
+;;;;                                    each writing as many consecutive channels as its width
 ;;;;
-;;;; let and let* create no nodes: a variable is another name for the node of
-;;;; its value (and pi is the constant pi, like any literal).
+;;;; Multichannel expansion (spec, compiler stage 1; SuperCollider's rules).
+;;;; Every node has a type, a VALUE-TYPE: its width (channel count) and a
+;;;; layout, reserved for channel layouts (spec, Spatial audio) and always
+;;;; NIL. The width follows from the node (NODE-WIDTH): 1 for :const, :param,
+;;;; :input, :sample-rate and :chan; N for a :pack of N; otherwise the widest
+;;;; of the operands (for a ugen, of the operands of inputs that expand). An
+;;;; expanded call is ONE node of width N whose operands are width N or width
+;;;; 1 (used on every channel), not N nodes: an operand of another width is
+;;;; repacked to width N first, by a :pack of its channels, wrapping. :pack
+;;;; and :chan compute nothing: they name channels of other nodes.
+;;;;
+;;;; While compiling, a value is a node id (a flat value) or a nested value:
+;;;; a list of values, of which at least one is not width 1. (list a b ...)
+;;;; of width-1 values is a flat value (a :pack, or a itself when alone);
+;;;; otherwise it is nested. A call with a nested argument expands into one
+;;;; call per element (lists of different lengths wrap the shorter; any other
+;;;; argument is used by every call), recursively, and its value is the list
+;;;; of the results. Only flat values become nodes.
+;;;;
+;;;; let and let* create no nodes: a variable is another name for its value
+;;;; (and pi is the constant pi, like any literal).
 ;;;;
 ;;;; Identical subexpressions are shared: every node but :out is interned on
 ;;;; (op . operands). Operand order is kept as written (no reassociation), so
@@ -87,12 +110,42 @@ recorded for the style warning."
     (arithmetic-error ()
       (compile-error form "~S does not fit in a double-float." x))))
 
+;;; Types
+
+(defstruct (value-type (:constructor make-value-type (width &optional layout)))
+  (width 1 :type (integer 1) :read-only t)  ; the number of channels
+  (layout nil :read-only t))                ; reserved for a channel layout: always NIL
+
+(defun node-width (op operands width-of)
+  "The width of the node (id OP . OPERANDS), WIDTH-OF giving the width of an
+operand id; NIL for :out."
+  (case op
+    ((:const :param :input :sample-rate :chan) 1)
+    (:pack (length operands))
+    (:out nil)
+    (t (let ((ugen (find-ugen-by-op op)))
+         (reduce #'max (if ugen
+                           (loop for o in operands
+                                 for input in (ugen-inputs ugen)
+                                 when (input-expands-p input) collect o)
+                           operands)
+                 :key width-of :initial-value 1)))))
+
+(defun ir-value-types (ir)
+  "A vector of the VALUE-TYPE of each node of IR, by id (NIL for :out)."
+  (let ((widths (make-array (length ir))))
+    (dolist (node ir)
+      (setf (aref widths (first node))
+            (node-width (second node) (cddr node) (lambda (i) (aref widths i)))))
+    (map 'vector (lambda (w) (and w (make-value-type w))) widths)))
+
 ;;; The graph under construction
 
 (defstruct (graph (:constructor make-graph ()))
   (nodes (make-array 16 :adjustable t :fill-pointer 0))
+  (widths (make-array 16 :adjustable t :fill-pointer 0))  ; by id (NODE-WIDTH)
   (table (make-hash-table :test 'equal))
-  (params '()))                         ; ((symbol . index) ...)
+  (params '()))                         ; ((symbol . value) ...)
 
 (defun add-node (graph op operands &key (intern t))
   "The id of the node (OP . OPERANDS), creating it unless an identical one
@@ -101,14 +154,116 @@ exists (when INTERN)."
     (or (and intern (gethash key (graph-table graph)))
         (let ((id (fill-pointer (graph-nodes graph))))
           (vector-push-extend (list* id op operands) (graph-nodes graph))
+          (vector-push-extend (node-width op operands (lambda (i) (graph-width graph i)))
+                              (graph-widths graph))
           (when intern (setf (gethash key (graph-table graph)) id))
           id))))
+
+(defun graph-node (graph id) (aref (graph-nodes graph) id))
+(defun graph-width (graph id) (aref (graph-widths graph) id))
+
+(defun const-node (graph x)
+  (add-node graph :const (list (coerce x 'double-float))))
+
+;;; Values and multichannel expansion
+
+(defun flat-width-1-p (graph value)
+  (and (integerp value) (= (graph-width graph value) 1)))
+
+(defun list-value (graph values)
+  "The value of (list . VALUES): one flat value of their channels in order
+when every one is width 1 (the value itself when alone), else the nested
+value VALUES."
+  (cond ((notevery (lambda (v) (flat-width-1-p graph v)) values) values)
+        ((rest values) (add-node graph :pack values))
+        (t (first values))))
+
+(defun value-channel (graph id k)
+  "Channel K (below its width) of the flat value ID, as a width-1 node."
+  (let ((node (graph-node graph id)))
+    (cond ((= (graph-width graph id) 1) id)
+          ((eq (second node) :pack) (nth k (cddr node)))
+          (t (add-node graph :chan (list id k))))))
+
+(defun value-channels (graph id)
+  (loop for k below (graph-width graph id) collect (value-channel graph id k)))
+
+(defun repack (graph id width)
+  "The flat value ID as an operand of a width-WIDTH node: ID itself when it is
+width 1 or WIDTH, else a :pack of WIDTH of its channels, wrapping."
+  (let ((w (graph-width graph id)))
+    (if (or (= w 1) (= w width))
+        id
+        (add-node graph :pack (loop for k below width
+                                    collect (value-channel graph id (mod k w)))))))
+
+(defun expand-call (graph args expands build)
+  "SuperCollider's multichannel expansion of a call on the values ARGS:
+BUILD (a function of a list of values, flat where the argument expands)
+called once when no expanding argument is nested, else once per element of
+the nested ones (wrapping the shorter), recursively; returns the value
+(LIST-VALUE of the results when it expanded). EXPANDS gives, per argument,
+whether it expands."
+  (let ((nested (loop for a in args
+                      for e in expands
+                      when (and e (consp a)) collect a)))
+    (if nested
+        (list-value graph
+                    (loop for i below (reduce #'max nested :key #'length)
+                          collect (expand-call graph
+                                               (loop for a in args
+                                                     for e in expands
+                                                     collect (if (and e (consp a))
+                                                                 (nth (mod i (length a)) a)
+                                                                 a))
+                                               expands build)))
+        (funcall build args))))
+
+(defun flat-call (graph op args expands)
+  "The node OP of the flat values ARGS: width N, the widest expanding
+argument, with each expanding argument repacked for width N."
+  (let ((width (reduce #'max (loop for a in args
+                                   for e in expands
+                                   when e collect (graph-width graph a))
+                       :initial-value 1)))
+    (add-node graph op (loop for a in args
+                             for e in expands
+                             collect (if e (repack graph a width) a)))))
+
+(defun apply-op (graph op args)
+  "The value of the arithmetic or expression-language op OP on the values
+ARGS, every argument expanding."
+  (let ((expands (make-list (length args) :initial-element t)))
+    (expand-call graph args expands (lambda (flat) (flat-call graph op flat expands)))))
+
+(defun divide (graph form numerator divisor)
+  "The value of NUMERATOR / DIVISOR; a divisor channel that is the constant 0
+is an error naming FORM."
+  (expand-call graph (list numerator divisor) '(t t)
+               (lambda (flat)
+                 (let ((divisor (graph-node graph (second flat))))
+                   (flet ((zero-constant-p (id)
+                            (let ((node (graph-node graph id)))
+                              (and (eq (second node) :const) (zerop (third node))))))
+                     (when (or (zero-constant-p (second flat))
+                               (and (eq (second divisor) :pack)
+                                    (some #'zero-constant-p (cddr divisor))))
+                       (compile-error form "Division by zero in ~S." form))))
+                 (flat-call graph :/ flat '(t t)))))
+
+(defun mix-value (graph value)
+  "The channels of VALUE summed left to right (width 1 for a flat value); the
+elements of a nested value summed left to right, expanding."
+  (if (consp value)
+      (reduce (lambda (a b) (apply-op graph :+ (list a b))) value)
+      (reduce (lambda (a b) (add-node graph :+ (list a b))) (value-channels graph value))))
 
 (defun proper-list-p (x)
   (handler-case (list-length x) (error () nil)))
 
 (defun compile-expression (graph form)
-  "Adds FORM's nodes to GRAPH; returns the id of its value."
+  "Adds FORM's nodes to GRAPH; returns its value: a node id, or a nested
+value (a list of values; see the file comment)."
   (cond
     ((realp form)
      (add-node graph :const (list (literal-double form form))))
@@ -132,27 +287,24 @@ exists (when INTERN)."
          ((or (string= name "+") (string= name "*"))
           (when (null args)
             (compile-error form "~A needs at least one argument." name))
-          (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args))
+          (let ((values (mapcar (lambda (a) (compile-expression graph a)) args))
                 (kop (if (string= name "+") :+ :*)))
-            (reduce (lambda (a b) (add-node graph kop (list a b))) ids)))
+            (reduce (lambda (a b) (apply-op graph kop (list a b))) values)))
          ((string= name "-")
           (when (null args)
             (compile-error form "- needs at least one argument."))
-          (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args)))
-            (if (rest ids)
-                (reduce (lambda (a b) (add-node graph :- (list a b))) ids)
-                (add-node graph :neg ids))))
+          (let ((values (mapcar (lambda (a) (compile-expression graph a)) args)))
+            (if (rest values)
+                (reduce (lambda (a b) (apply-op graph :- (list a b))) values)
+                (apply-op graph :neg values))))
          ((string= name "/")
           (unless (<= 1 (length args) 2)
             (compile-error form "/ takes 1 or 2 arguments, got ~D." (length args)))
-          (let ((ids (mapcar (lambda (a) (compile-expression graph a)) args)))
+          (let ((values (mapcar (lambda (a) (compile-expression graph a)) args)))
             ;; (/ x) is 1 / x: the numerator is the constant 1d0.
-            (when (null (rest ids))
-              (setf ids (list (add-node graph :const (list 1d0)) (first ids))))
-            (let ((divisor (aref (graph-nodes graph) (second ids))))
-              (when (and (eq (second divisor) :const) (zerop (third divisor)))
-                (compile-error form "Division by zero in ~S." form)))
-            (add-node graph :/ ids)))
+            (when (null (rest values))
+              (setf values (list (const-node graph 1d0) (first values))))
+            (divide graph form (first values) (second values))))
          ((or (string= name "LET") (string= name "LET*"))
           (compile-let graph form (string= name "LET*")))
          ((find name *expression-operators* :key #'first :test #'string=)
@@ -160,24 +312,113 @@ exists (when INTERN)."
               (find name *expression-operators* :key #'first :test #'string=)
             (unless (= (length args) arity)
               (compile-error form "~A takes ~D argument~:P, got ~D." op-name arity (length args)))
-            (add-node graph kop (mapcar (lambda (a) (compile-expression graph a)) args))))
+            (apply-op graph kop (mapcar (lambda (a) (compile-expression graph a)) args))))
          ((find-ugen op)
-          (let* ((ugen (find-ugen op))
-                 (arity (length (ugen-inputs ugen))))
-            (unless (= (length args) arity)
-              (compile-error form "~A takes ~D argument~:P, got ~D."
-                             (symbol-name (ugen-name ugen)) arity (length args)))
-            (add-node graph (ugen-op ugen) (mapcar (lambda (a) (compile-expression graph a)) args))))
+          (compile-ugen-call graph form (find-ugen op)))
          ((and *internal-ops* (string= name "%INPUT"))
           (unless (and (= (length args) 1) (typep (first args) '(integer 0 1023)))
             (compile-error form "%INPUT takes one literal channel number, 0 to 1023."))
           (add-node graph :input (list (first args))))
          ((string= name "LIST")
-          (compile-error form "(LIST ...) is only valid as the second argument of OUT."))
+          (when (null args)
+            (compile-error form "(LIST) needs at least one value."))
+          (list-value graph (mapcar (lambda (a) (compile-expression graph a)) args)))
+         ((string= name "CHAN")
+          (compile-chan graph form))
+         ((string= name "MIX")
+          (unless (= (length args) 1)
+            (compile-error form "MIX takes 1 argument, got ~D." (length args)))
+          (mix-value graph (compile-expression graph (first args))))
+         ((string= name "SPLAY")
+          (compile-splay graph form))
          ((string= name "OUT")
           (compile-error form "OUT is only valid as a top-level form of the body."))
          (t
           (compile-error form "Unknown operator ~S." op)))))))
+
+(defun compile-ugen-call (graph form ugen)
+  "The value of FORM, a call of UGEN: one node per flat call (see
+EXPAND-CALL); inputs declared :EXPAND NIL get their whole value, which must
+be flat."
+  (let ((arity (length (ugen-inputs ugen)))
+        (args (cdr form)))
+    (unless (= (length args) arity)
+      (compile-error form "~A takes ~D argument~:P, got ~D."
+                     (symbol-name (ugen-name ugen)) arity (length args)))
+    (let ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
+          (values (mapcar (lambda (a) (compile-expression graph a)) args)))
+      (loop for v in values
+            for input in (ugen-inputs ugen)
+            unless (or (input-expands-p input) (integerp v))
+              do (compile-error form "Input ~A of ~A does not expand, so its value cannot be nested."
+                                (symbol-name (input-name input)) (symbol-name (ugen-name ugen))))
+      (expand-call graph values expands
+                   (lambda (flat) (flat-call graph (ugen-op ugen) flat expands))))))
+
+(defun compile-chan (graph form)
+  "(chan value i), I a literal: element I of a nested value, channel I of a flat one."
+  (unless (and (proper-list-p form) (= (length form) 3))
+    (compile-error form "CHAN takes 2 arguments (a value and a literal index), got ~D."
+                   (1- (length form))))
+  (let ((index (third form)))
+    (unless (typep index '(integer 0 #.most-positive-fixnum))
+      (compile-error form "The index of CHAN must be a literal non-negative integer, not ~S." index))
+    (let* ((value (compile-expression graph (second form)))
+           (count (if (consp value) (length value) (graph-width graph value))))
+      (unless (< index count)
+        (compile-error form "~S has ~D ~:[channel~;element~]~:P; index ~D is out of range."
+                       (second form) count (consp value) index))
+      (if (consp value)
+          (nth index value)
+          (value-channel graph value index)))))
+
+(defun compile-splay (graph form)
+  "(splay value &key (spread 1) (level 1) (center 0) (level-comp t)): VALUE's
+N channels spread across a width-2 value, as SuperCollider's Splay.ar.
+Channel i is at position ((i * 2) / (N - 1) - 1) * spread + center (center
+when N = 1), panned equal-power to cos((pos + 1) * pi / 4) on the left and
+sin((pos + 1) * pi / 4) on the right; each side is summed left to right and
+multiplied by level * sqrt(1 / N) with LEVEL-COMP, else by level. Every
+operation is a node, left to right as written."
+  (unless (and (proper-list-p form) (cdr form) (evenp (length (cddr form))))
+    (compile-error form "SPLAY takes a value and keyword options :SPREAD :LEVEL :CENTER :LEVEL-COMP."))
+  (let ((options (cddr form)))
+    (loop for (key) on options by #'cddr
+          unless (member key '(:spread :level :center :level-comp))
+            do (compile-error form "~S is not an option of SPLAY (:SPREAD :LEVEL :CENTER :LEVEL-COMP)."
+                              key))
+    (let ((level-comp (getf options :level-comp t)))
+      (unless (member level-comp '(t nil))
+        (compile-error form ":LEVEL-COMP of SPLAY must be the literal T or NIL, not ~S." level-comp))
+      (let ((value (compile-expression graph (second form))))
+        (when (consp value)
+          (compile-error form "SPLAY needs a flat value, not a nested one; pick one with CHAN."))
+        (flet ((option (key default)
+                 (let ((v (compile-expression graph (getf options key default))))
+                   (unless (flat-width-1-p graph v)
+                     (compile-error form ":~A of SPLAY must be one channel." (symbol-name key)))
+                   v))
+               (op (kop &rest args) (apply-op graph kop args))
+               (const (x) (const-node graph x)))
+          (let* ((n (graph-width graph value))
+                 (spread (option :spread 1))
+                 (level (option :level 1))
+                 (center (option :center 0))
+                 (position
+                   (if (= n 1)
+                       center
+                       (let ((indices (list-value graph (loop for i below n collect (const i)))))
+                         (op :+ (op :* (op :- (op :/ (op :* indices (const 2)) (const (1- n)))
+                                           (const 1))
+                                       spread)
+                             center))))
+                 (angle (op :/ (op :* (op :+ position (const 1)) (const pi)) (const 4)))
+                 (left (mix-value graph (op :* value (op :cos angle))))
+                 (right (mix-value graph (op :* value (op :sin angle))))
+                 (scale (if level-comp
+                            (op :* level (op :sqrt (op :/ (const 1) (const n))))
+                            level)))
+            (op :* (list-value graph (list left right)) scale)))))))
 
 (defun compile-let (graph form sequential)
   "Compiles (let ((name value) ...) body...), or let* when SEQUENTIAL; returns
@@ -212,8 +453,10 @@ outside; let* values see the earlier bindings too."
         last))))
 
 (defun compile-out (graph form)
-  "Adds the top-level FORM, which must be (out bus signal-or-list); returns
-the number of channels."
+  "Adds the top-level FORM, which must be (out bus value); returns the number
+of channels. The value must be flat; its WIDTH channels go to consecutive
+channels from BUS. (out bus (list a b ...)) of width-1 values writes a, b,
+... with no :pack node."
   (unless (and (consp form) (proper-list-p form) (symbolp (car form))
                (string= (symbol-name (car form)) "OUT"))
     (compile-error form "A top-level body form must be (OUT bus signal), not ~S." form))
@@ -223,16 +466,20 @@ the number of channels."
   (destructuring-bind (bus signal) (cdr form)
     (unless (typep bus '(integer 0 #.most-positive-fixnum))
       (compile-error form "The bus of OUT must be a literal non-negative integer, not ~S." bus))
-    (let ((channels
+    (let ((values
             (if (and (consp signal) (symbolp (car signal))
-                     (string= (symbol-name (car signal)) "LIST"))
-                (progn
-                  (unless (and (proper-list-p signal) (rest signal))
-                    (compile-error signal "(LIST ...) in OUT needs at least one signal."))
-                  (mapcar (lambda (s) (compile-expression graph s)) (rest signal)))
+                     (string= (symbol-name (car signal)) "LIST")
+                     (proper-list-p signal) (rest signal))
+                (let ((elements (mapcar (lambda (s) (compile-expression graph s)) (rest signal))))
+                  (if (every (lambda (v) (flat-width-1-p graph v)) elements)
+                      elements
+                      (list elements)))
                 (list (compile-expression graph signal)))))
-      (add-node graph :out (list* bus channels) :intern nil)
-      (length channels))))
+      (when (consp (first values))
+        (compile-error form "OUT cannot write a nested value: a bus takes a flat one. Pick ~
+                             its elements with (CHAN value i), each in its own OUT."))
+      (add-node graph :out (list* bus values) :intern nil)
+      (reduce #'+ values :key (lambda (v) (graph-width graph v))))))
 
 (defun parse-params (params)
   "PARAMS as a list of (symbol default-double), checked."
@@ -255,7 +502,8 @@ the number of channels."
 
 (defun build-graph (name params body &key param-ranges internal)
   "Compiles a defsynth's PARAMS and BODY forms. Returns (values ir params
-num-outputs), where PARAMS is ((symbol default) ...). Signals
+num-outputs), where PARAMS is ((symbol default) ...) and NUM-OUTPUTS counts
+the channels of the OUT values. Signals
 SYNTH-COMPILE-ERROR, and one SINGLE-FLOAT-LITERAL style warning if the
 definition has single-float literals.
 

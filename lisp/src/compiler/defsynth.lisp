@@ -6,7 +6,7 @@
   (name nil :type symbol :read-only t)
   (ir '() :read-only t)
   (params '() :read-only t)             ; ((symbol default) ...) in index order
-  (num-outputs 0 :read-only t))
+  (num-outputs 0 :read-only t))         ; channels, counted from the widths of the OUT values
 
 (defvar *synthdefs* (make-hash-table :test 'eq)
   "Defined synthdefs by name (a symbol).")
@@ -30,8 +30,8 @@ PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH)."
 (defmacro defsynth (name (&rest params) &body body)
   "Defines synthdef NAME. PARAMS is a list of (parameter default); parameters
 are double-floats, numbered from 0 in the order written. The BODY forms are
-(OUT bus signal) or (OUT bus (LIST signal ...)), BUS a literal integer and a
-list giving consecutive channels. Signals are numbers, parameter names,
+(OUT bus signal), BUS a literal integer: the signal's channels go to
+consecutive channels from BUS. Signals are numbers, parameter names,
 ugen calls such as (SAW freq), (SIN-OSC freq), (PULSE freq width), (LPF in
 freq q), (HPF in freq q), (BPF in freq q) and (ONEPOLE in freq) (see
 ugen-library.lisp), (+ a b ...), (- a b ...), (- a) (a sign flip), (* a b ...), (/ a b) and (/ a)
@@ -42,6 +42,17 @@ otherwise, chosen per sample with both branches evaluated every sample (as in
 SuperCollider, so stateful ugens in either branch keep advancing); pi and
 (sample-rate); and (let ((name value) ...) body ...) and let*, which name
 signals (no nodes are created for the names; a name shadows a parameter).
+
+Multichannel expansion follows SuperCollider: (list a b ...) of
+one-channel signals is a signal of that many channels; a list holding a
+wider signal is nested. A call with a multichannel argument is computed on
+every channel (one-channel arguments are used by every channel, and shorter
+lists wrap), and a nested argument expands the call into one per element,
+recursively. (chan signal i), I a literal, is element I of a nested signal
+or channel I of a flat one; (mix signal) sums the channels left to right;
+(splay signal &key (spread 1) (level 1) (center 0) (level-comp t)) spreads
+the channels across two, as SuperCollider's Splay.ar. OUT takes a flat
+signal only.
 
 The definition is compiled to the graph IR when the DEFSYNTH form is
 evaluated (anything else in the body is a SYNTH-COMPILE-ERROR then);
@@ -61,7 +72,8 @@ the library's parameter name (a lowercase string) and the double-float default."
           (%synthdef-params (find-synthdef name))))
 
 (defun synthdef-num-outputs (name)
-  "The number of output channels of synthdef NAME."
+  "The number of output channels of synthdef NAME: the widths of its OUT
+signals, summed."
   (%synthdef-num-outputs (find-synthdef name)))
 
 (defun synthdef-library-name (name)

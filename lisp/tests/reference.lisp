@@ -68,3 +68,48 @@ two (simple-array double-float (FRAMES))."
                    (setf (aref left i) y
                          (aref right i) y)))))
     (values left right)))
+
+;;; Multichannel expansion (Task 9): MIX and SPLAY in the order the compiler
+;;; emits them, for the bit-exact checks in measure-tests.lisp.
+
+(defun reference-mix (channels)
+  "The sum of CHANNELS (vectors of one length), left to right, per sample."
+  (let ((frames (length (first channels))))
+    (let ((sum (make-array frames :element-type 'double-float)))
+      (dotimes (j frames sum)
+        (setf (aref sum j) (reduce #'+ channels :key (lambda (ch) (aref ch j))))))))
+
+(defun splay-gains (n spread center)
+  "SPLAY's (left . right) gain of each of N channels: channel i is at
+position ((i * 2) / (N - 1) - 1) * spread + center (center when N = 1),
+panned to cos((pos + 1) * pi / 4) and sin((pos + 1) * pi / 4), each
+operation left to right as written."
+  (declare (type double-float spread center))
+  (loop for i below n
+        collect (let* ((pos (if (= n 1)
+                                center
+                                (+ (* (- (/ (* (float i 1d0) 2d0) (float (1- n) 1d0)) 1d0) spread)
+                                   center)))
+                       (angle (/ (* (+ pos 1d0) pi) 4d0)))
+                  (cons (cos angle) (sin angle)))))
+
+(defun reference-splay (channels &key (spread 1d0) (level 1d0) (center 0d0) (level-comp t))
+  "SPLAY of CHANNELS (vectors of one length): (values left right). Each side
+is the left-to-right sum of channel * gain, times the scale: level *
+sqrt(1 / N) with LEVEL-COMP, else level."
+  (let* ((n (length channels))
+         (frames (length (first channels)))
+         (gains (splay-gains n spread center))
+         (scale (if level-comp (* level (sqrt (/ 1d0 (float n 1d0)))) level))
+         (left (make-array frames :element-type 'double-float))
+         (right (make-array frames :element-type 'double-float)))
+    (dotimes (j frames)
+      (let ((l nil) (r nil))
+        (loop for ch in channels
+              for (gl . gr) in gains
+              for x = (aref ch j)
+              do (setf l (if l (+ l (* x gl)) (* x gl))
+                       r (if r (+ r (* x gr)) (* x gr))))
+        (setf (aref left j) (* l scale)
+              (aref right j) (* r scale))))
+    (values left right)))

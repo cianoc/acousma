@@ -1458,3 +1458,165 @@ sample from the start of the run, after START-OFFSET)."
                (true (every (lambda (x) (eql x want)) given) "~A: ~S" name (aref given 0))
                (true (every (lambda (x) (eql x (- want))) none) "~A without arguments: ~S"
                      name (aref none 0))))))
+
+;;; Multichannel expansion (Task 9): every expanded output is bit-equal to
+;;; the same arithmetic in Lisp. (The engine and the harness sum outputs
+;;; into a zeroed bus, so an expected -0 is compared as +0.)
+
+(defun noise-input (frames seed)
+  (coerce (am:white-noise frames :seed seed) '(simple-array double-float (*))))
+
+(defun as-bus (vector)
+  "VECTOR as a bus holds it: 0 + x."
+  (map '(simple-array double-float (*)) (lambda (x) (+ 0d0 x)) vector))
+
+(defun check-outputs (got wants what)
+  (is = (length wants) (length got) "~A: number of outputs" what)
+  (loop for g in got for w in wants for c from 0
+        do (check-bit-equal g (as-bus w) (format nil "~A, channel ~D" what c))))
+
+(defun reference-run (ugen frames input-fn)
+  "UGEN's Lisp reference over FRAMES samples, the inputs at sample i being
+(FUNCALL INPUT-FN i)."
+  (let ((ref (funcall (getf (ac:ugen-metadata ugen) :reference) 48000d0))
+        (y (make-array frames :element-type 'double-float)))
+    (dotimes (i frames y)
+      (setf (aref y i) (funcall ref (funcall input-fn i))))))
+
+(defun scaled (k vector)
+  (map '(simple-array double-float (*)) (lambda (x) (* k x)) vector))
+
+(define-test expand-list
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 4096)
+           (outs (run-unary-synthdef 'expand-list '() '((out 0 (* (list 1 2) (sin-osc 440))))
+                                     :frames frames))
+           (sine (reference-run 'sin-osc frames (constantly '(440d0)))))
+      (true (> (reduce #'max sine :key #'abs) 0.9d0))
+      (check-outputs outs (list (scaled 1d0 sine) (scaled 2d0 sine)) "expand-list"))))
+
+(define-test expand-wraps
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 2048)
+           (inputs (loop for seed from 1 to 5 collect (noise-input frames seed)))
+           (outs (run-unary-synthdef 'expand-wraps '()
+                                     '((out 0 (+ (list (%input 0) (%input 1) (%input 2))
+                                                 (list (%input 3) (%input 4)))))
+                                     :inputs inputs :frames frames)))
+      (destructuring-bind (a b c x y) inputs
+        (flet ((plus (u v) (map '(simple-array double-float (*)) #'+ u v)))
+          (check-outputs outs (list (plus a x) (plus b y) (plus c x)) "expand-wraps"))))))
+
+(define-test expand-nested
+  (at::with-scratch-synthdef-cache (cache)
+    (let ((outs (run-unary-synthdef 'expand-nested '()
+                                    '((out 0 (chan (* (list 1 (list 2 3)) 10) 0))
+                                      (out 1 (chan (* (list 1 (list 2 3)) 10) 1))))))
+      (check-outputs outs
+                     (loop for k in '(1d0 2d0 3d0)
+                           collect (make-array 64 :element-type 'double-float
+                                                  :initial-element (* k 10d0)))
+                     "expand-nested"))))
+
+(define-test expand-ugen
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 4096)
+           (noise (noise-input frames 7))
+           (cutoffs '(500d0 1000d0 2000d0))
+           (outs (run-unary-synthdef 'expand-lpf '()
+                                     '((out 0 (lpf (%input 0) (list 500 1000 2000) 0.7d0)))
+                                     :inputs (list noise) :frames frames)))
+      ;; Each channel is a single lpf at its cutoff: by the reference, and
+      ;; by a synthdef with that one lpf.
+      (check-outputs outs
+                     (loop for f in cutoffs
+                           collect (reference-run 'lpf frames
+                                                  (lambda (i) (list (aref noise i) f 0.7d0))))
+                     "expand-ugen against the reference")
+      (loop for f in cutoffs
+            for got in outs
+            do (let ((single (first (run-unary-synthdef 'single-lpf '()
+                                                        `((out 0 (lpf (%input 0) ,f 0.7d0)))
+                                                        :inputs (list noise) :frames frames))))
+                 (check-bit-equal got single (format nil "expand-ugen against one lpf at ~F" f))))
+      (true (> (reduce #'max (first outs) :key #'abs) 0.05d0)))
+    ;; Block-rate coefficients per channel, recomputed after events.
+    (let* ((frames 4096)
+           (noise (noise-input frames 8))
+           (events '((1500 :a 700d0) (3000 :q 2d0)))
+           (outs (run-unary-synthdef 'expand-lpf-params '((a 300d0) (b 3000d0) (q 0.9d0))
+                                     '((out 0 (lpf (%input 0) (list a 1000d0 b) q)))
+                                     :inputs (list noise) :frames frames :events events)))
+      (check-outputs outs
+                     (loop for k below 3
+                           collect (reference-run
+                                    'lpf frames
+                                    (lambda (i)
+                                      (list (aref noise i)
+                                            (case k (0 (if (>= i 1500) 700d0 300d0)) (1 1000d0) (2 3000d0))
+                                            (if (>= i 3000) 2d0 0.9d0)))))
+                     "expand-ugen with parameters"))
+    ;; Oscillators: independent phases.
+    (let* ((frames 2048)
+           (outs (run-unary-synthdef 'expand-saw '() '((out 0 (saw (list 100d0 157d0))))
+                                     :frames frames)))
+      (check-outputs outs (list (reference-run 'saw frames (constantly '(100d0)))
+                                (reference-run 'saw frames (constantly '(157d0))))
+                     "expand-saw"))))
+
+(define-test mix-and-splay
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 2048)
+           (inputs (loop for seed from 11 to 16 collect (noise-input frames seed)))
+           (in-forms (loop for k below 6 collect `(%input ,k))))
+      ;; MIX: left to right.
+      (check-outputs (run-unary-synthdef 'mix-3 '() `((out 0 (mix (list ,@(subseq in-forms 0 3)))))
+                                         :inputs (subseq inputs 0 3) :frames frames)
+                     (list (at::reference-mix (subseq inputs 0 3)))
+                     "mix of 3")
+      (check-outputs (run-unary-synthdef 'mix-osc '() '((out 0 (mix (saw (list 100d0 157d0 210d0)))))
+                                         :frames frames)
+                     (list (at::reference-mix
+                            (loop for f in '(100d0 157d0 210d0)
+                                  collect (reference-run 'saw frames (constantly (list f))))))
+                     "mix of a width-3 saw")
+      ;; SPLAY of 1, 2, 5 and 6 channels, at the defaults. (With 6, position 3
+      ;; is (3 * 2) / 5 - 1, which differs from 3 * (2 / 5) - 1 in the last
+      ;; bit: the order is the one written.)
+      (dolist (n '(1 2 5 6))
+        (let ((signal (if (= n 1) (first in-forms) `(list ,@(subseq in-forms 0 n)))))
+          (check-outputs (run-unary-synthdef 'splay-n '() `((out 0 (splay ,signal)))
+                                             :inputs (subseq inputs 0 n) :frames frames)
+                         (multiple-value-list (at::reference-splay (subseq inputs 0 n)))
+                         (format nil "splay of ~D" n))))
+      ;; Every option, constant.
+      (check-outputs (run-unary-synthdef 'splay-options '()
+                                         `((out 0 (splay (list ,@in-forms) :spread 0.5d0 :level 0.8d0
+                                                                           :center 0.1d0 :level-comp nil)))
+                                         :inputs inputs :frames frames)
+                     (multiple-value-list (at::reference-splay inputs :spread 0.5d0 :level 0.8d0
+                                                                      :center 0.1d0 :level-comp nil))
+                     "splay with options")
+      ;; Options from parameters (block-rate gains), started with non-defaults.
+      (dolist (n '(1 3))
+        (check-outputs (run-unary-synthdef 'splay-params '((s 1d0) (l 1d0) (c 0d0))
+                                           `((out 0 (splay (list ,@(subseq in-forms 0 n))
+                                                           :spread s :level l :center c)))
+                                           :inputs (subseq inputs 0 n) :frames frames
+                                           :args '(:s 0.7d0 :l 0.6d0 :c -0.2d0))
+                       (multiple-value-list (at::reference-splay (subseq inputs 0 n) :spread 0.7d0
+                                                                 :level 0.6d0 :center -0.2d0))
+                       (format nil "splay of ~D with parameters" n))))))
+
+(define-test expand-nil-input
+  ;; SUM-ALL's input is :expand nil: it gets the three channels at once.
+  (unwind-protect
+       (at::with-scratch-synthdef-cache (cache)
+         (at::register-sum-all)
+         (let* ((frames 1024)
+                (inputs (loop for seed from 21 to 23 collect (noise-input frames seed)))
+                (outs (run-unary-synthdef 'sum-all-run '()
+                                          '((out 0 (sum-all (list (%input 0) (%input 1) (%input 2)))))
+                                          :inputs inputs :frames frames)))
+           (check-outputs outs (list (at::reference-mix inputs)) "sum-all")))
+    (remhash "SUM-ALL" ac::*ugens*)))

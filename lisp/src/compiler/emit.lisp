@@ -21,7 +21,10 @@
 ;;;; plan) and runs SEGMENT, one fused per-sample loop, over each piece.
 ;;;;
 ;;;; Every node's value is the local n<id>, except in UPDATE, which reads
-;;;; parameters as s.p[index] and block values as s.n<id>. A :const node is
+;;;; parameters as s.p[index] and block values as s.n<id>. A node of width N
+;;;; is N scalar computations, one per channel, its channel k named n<id>c<k>
+;;;; (loop-ir.lisp); an operand of width 1 is used on every channel, and a
+;;;; :pack or :chan operand is read as the channel of the node it names. A :const node is
 ;;;; the package-level constant $c<id>, read through a local copy, so no
 ;;;; emitted expression is an Odin constant expression: Odin would fold it at
 ;;;; compile time (and reject a division by a zero it computes).
@@ -57,19 +60,26 @@ over the operand expressions ARGS."
     ((:+ :- :* :/) (format nil "(~A ~A ~A)" (first args) (symbol-name op) (second args)))
     (t (expression-code op args))))
 
-(defun node-ugen-code (node ref)
-  "For the ugen NODE (id op . operands): (values coefficient-lines
-sample-lines), localized to the node, from the operand expressions (FUNCALL
-REF operand-id). (Its kept coefficients are in the loop IR.)"
-  (destructuring-bind (id op &rest operands) node
+(defun node-ugen-code (lir id k ref)
+  "For channel K of the ugen node ID: (values coefficient-lines sample-lines),
+localized to that channel, from the operand expressions (FUNCALL REF
+operand-id channel). An input that does not expand gets the list of the
+expressions of all its operand's channels. (Its kept coefficients are in
+the loop IR.)"
+  (destructuring-bind (op &rest operands) (rest (loop-ir-node lir id))
     (let ((ugen (find-ugen-by-op op)))
       (flet ((operands (role)
-               (mapcar (lambda (i) (funcall ref (nth i operands)))
-                       (ugen-inputs-with-role ugen role))))
+               (loop for i in (ugen-inputs-with-role ugen role)
+                     for operand = (nth i operands)
+                     collect (if (input-expands-p (nth i (ugen-inputs ugen)))
+                                 (funcall ref operand k)
+                                 (loop for j below (loop-ir-width lir operand)
+                                       collect (funcall ref operand j))))))
         (multiple-value-bind (coefficient-lines sample-lines)
             (ugen-code ugen (operands :coef) (operands :signal))
-          (values (localize id coefficient-lines)
-                  (localize id sample-lines)))))))
+          (let ((base (channel-base lir id k)))
+            (values (localize base coefficient-lines)
+                    (localize base sample-lines))))))))
 
 (defun emit-lines (stream indent lines)
   (dolist (line lines)
@@ -144,14 +154,17 @@ library."
          (num-inputs (if inputs (1+ (reduce #'max inputs :key #'third)) 0))
          (ident (odin-identifier name))
          (update-steps (loop-ir-update-steps lir))
-         (local (lambda (id) (format nil "n~D" id)))
+         ;; Channel K of node ID, as an operand.
+         (local (lambda (id k)
+                  (multiple-value-bind (id k) (resolve-channel lir id k)
+                    (channel-base lir id k))))
          ;; UPDATE reads parameters and block values from the state.
-         (update-ref (lambda (id)
-                       (let ((node (nth id ir)))
-                         (cond ((eq (second node) :param) (format nil "s.p[~D]" (third node)))
-                               ((eq (aref rates id) :block) (format nil "s.n~D" id))
-                               (t (format nil "n~D" id))))))
-         (kept (lambda (id) (aref (loop-ir-kept-coefficients lir) id)))
+         (update-ref (lambda (id k)
+                       (multiple-value-bind (id k) (resolve-channel lir id k)
+                         (let ((node (loop-ir-node lir id)))
+                           (cond ((eq (second node) :param) (format nil "s.p[~D]" (third node)))
+                                 ((eq (aref rates id) :block) (format nil "s.~A" (channel-base lir id k)))
+                                 (t (channel-base lir id k)))))))
          (load-coefficients (loop-ir-load-coefficient-fields lir))
          (update-coefficients (loop-ir-update-coefficient-fields lir))
          (ugen-state (loop-ir-ugen-state-fields lir))
@@ -168,18 +181,21 @@ library."
                  (when (eq (aref rates i) :constant)
                    (out "	n~D := $c~D~%" i i))))
              (emit-step (step ref indent)
-               ;; A LOAD or UPDATE step: its lines, with operands (FUNCALL REF id).
+               ;; A LOAD or UPDATE step: its lines on every channel, with
+               ;; operands (FUNCALL REF id channel).
                (destructuring-bind (kind id) step
                  (let ((node (nth id ir)))
-                   (ecase kind
-                     (:value
-                      (emit-lines stream indent
-                                  (list (format nil "~A ~A ~A" (funcall ref id)
-                                                (if (eq (aref rates id) :block) "=" ":=")
-                                                (node-expression (second node)
-                                                                 (mapcar ref (cddr node)))))))
-                     (:coefficients
-                      (emit-lines stream indent (nth-value 0 (node-ugen-code node ref)))))))))
+                   (dotimes (k (loop-ir-width lir id))
+                     (ecase kind
+                       (:value
+                        (emit-lines stream indent
+                                    (list (format nil "~A ~A ~A" (funcall ref id k)
+                                                  (if (eq (aref rates id) :block) "=" ":=")
+                                                  (node-expression
+                                                   (second node)
+                                                   (mapcar (lambda (o) (funcall ref o k)) (cddr node)))))))
+                       (:coefficients
+                        (emit-lines stream indent (nth-value 0 (node-ugen-code lir id k ref))))))))))
       (out "// Synthdef ~A, block size ~D, hash ~A.~%" (odin-string-literal name) block-size hash)
       (out "$BLOCK_SIZE :: ~D~%$NUM_PARAMS :: ~D~%$NUM_IN :: ~D~%$NUM_OUT :: ~D~%~%"
            block-size num-params num-inputs num-outputs)
@@ -202,7 +218,7 @@ library."
       (out "}~%~%@(rodata)~%$out_ports := [~D]abi.Port_Desc{~%" (length outs))
       (dolist (o outs)
         (out "	{channels = ~D, bus_param = -1, bus = ~D, mode = abi.PORT_SUM},~%"
-             (length (cdddr o)) (third o)))
+             (reduce #'+ (cdddr o) :key (lambda (id) (loop-ir-width lir id))) (third o)))
       (out "}~%~%")
 
       ;; State and shared data
@@ -284,13 +300,14 @@ library."
         (emit-constant-locals reads)
         (dolist (i reads)
           (when (eq (aref rates i) :init)
-            (out "	n~D := sh.n~D~%" i i))))
+            (dolist (f (node-channel-bases lir i)) (out "	~A := sh.~A~%" f f)))))
       (loop for (deps steps) in (loop-ir-update lir)
             do (out "	if changed < 0~{ || changed == ~D~} {~%" deps)
                (dolist (step steps)
                  (emit-step step update-ref 2)
                  (when (eq (first step) :coefficients)
-                   (dolist (k (funcall kept (second step))) (out "		s.~A = ~A~%" k k))))
+                   (dolist (f (loop-ir-kept-coefficient-fields lir (second step)))
+                     (out "		s.~A = ~A~%" f f))))
                (out "	}~%"))
       (out "}~%~%")
 
@@ -306,10 +323,10 @@ library."
         (let ((node (nth i ir)))
           (ecase (aref rates i)
             (:constant (out "	n~D := $c~D~%" i i))
-            (:init (out "	n~D := sh.n~D~%" i i))
+            (:init (dolist (f (node-channel-bases lir i)) (out "	~A := sh.~A~%" f f)))
             (:block (if (eq (second node) :param)
                         (out "	n~D := s.p[~D]~%" i (third node))
-                        (out "	n~D := s.n~D~%" i i)))
+                        (dolist (f (node-channel-bases lir i)) (out "	~A := s.~A~%" f f))))
             (:sample))))
       (dolist (f load-coefficients) (out "	~A := sh.~A~%" f f))
       (dolist (f update-coefficients) (out "	~A := s.~A~%" f f))
@@ -317,22 +334,25 @@ library."
       (out "	for i in from ..< to {~%")
       (dolist (id (loop-ir-segment lir))
         (destructuring-bind (op &rest operands) (rest (nth id ir))
-          (emit-lines
-           stream 2
-           (cond ((eq op :input) (list (format nil "n~D := i~D[i]" id (first operands))))
-                 ((find-ugen-by-op op)
-                  (multiple-value-bind (coefficient-lines sample-lines)
-                      (node-ugen-code (nth id ir) local)
-                    (append (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
-                              coefficient-lines)
-                            sample-lines)))
-                 (t (list (format nil "n~D := ~A" id
-                                  (node-expression op (mapcar local operands)))))))))
+          (dotimes (k (loop-ir-width lir id))
+            (emit-lines
+             stream 2
+             (cond ((eq op :input) (list (format nil "n~D := i~D[i]" id (first operands))))
+                   ((find-ugen-by-op op)
+                    (multiple-value-bind (coefficient-lines sample-lines)
+                        (node-ugen-code lir id k local)
+                      (append (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
+                                coefficient-lines)
+                              sample-lines)))
+                   (t (list (format nil "~A := ~A" (channel-base lir id k)
+                                    (node-expression op (mapcar (lambda (o) (funcall local o k))
+                                                                operands))))))))))
       (let ((channel 0))
         (dolist (o outs)
           (dolist (src (cdddr o))
-            (out "		o~D[i] = n~D~%" channel src)
-            (incf channel))))
+            (dotimes (k (loop-ir-width lir src))
+              (out "		o~D[i] = ~A~%" channel (funcall local src k))
+              (incf channel)))))
       (out "	}~%")
       (dolist (f ugen-state) (out "	s.~A = ~A~%" f f))
       (out "}~%~%")

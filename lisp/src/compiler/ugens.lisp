@@ -12,7 +12,7 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.10.0"
+(defparameter *compiler-version* "0.11.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 ;;; Odin text helpers
@@ -60,7 +60,8 @@ digits becomes _, and a leading digit gets a s_ prefix."
     ("SAMPLE-RATE" 0 :sample-rate)))
 
 (defparameter *reserved-operator-names*
-  (append '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT" "LET" "LET*" "PI")
+  (append '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT" "LET" "LET*" "PI"
+            "CHAN" "MIX" "SPLAY" "PACK")
           (mapcar #'first *expression-operators*))
   "Names a ugen cannot take (see REGISTER-UGEN).")
 
@@ -69,7 +70,7 @@ digits becomes _, and a leading digit gets a s_ prefix."
 (defstruct (ugen (:constructor %make-ugen))
   (name nil :type symbol :read-only t)
   (op nil :type keyword :read-only t)        ; the IR op: the name as a keyword
-  (inputs '() :read-only t)                  ; ((name :role r :range r :default d :units u) ...)
+  (inputs '() :read-only t)                  ; ((name :role r :range r :default d :units u :expand e) ...)
   (state '() :read-only t)                   ; state field names (symbols)
   (coefficients nil :read-only t)            ; (lambda (coef-operand ...) -> lines) or NIL
   (sample nil :read-only t)                  ; (lambda (signal-operand ...) -> lines)
@@ -99,6 +100,7 @@ they work from any package.")
 (defun input-role (input) (getf (rest input) :role))
 (defun input-range (input) (getf (rest input) :range))
 (defun input-default (input) (getf (rest input) :default))
+(defun input-expands-p (input) (getf (rest input) :expand))
 
 (defun ugen-inputs-with-role (ugen role)
   "The positions of UGEN's inputs with ROLE, in declaration order."
@@ -107,9 +109,10 @@ they work from any package.")
         when (eq (input-role input) role) collect i))
 
 (defun normalize-ugen-input (ugen-name spec)
-  "SPEC, (name &key (role :signal) range default units), checked, with every key present."
+  "SPEC, (name &key (role :signal) range default units (expand t)), checked,
+with every key present."
   (let ((spec (if (symbolp spec) (list spec) spec)))
-    (destructuring-bind (name &key (role :signal) range default units) spec
+    (destructuring-bind (name &key (role :signal) range default units (expand t)) spec
       (unless (and (symbolp name) name (not (keywordp name)))
         (error "define-ugen ~S: input name ~S is not a symbol." ugen-name name))
       (unless (member role '(:signal :coef))
@@ -121,10 +124,13 @@ they work from any package.")
                  ugen-name name range)))
       (unless (or (null default) (realp default))
         (error "define-ugen ~S: input ~S has default ~S; expected a number." ugen-name name default))
+      (unless (member expand '(t nil))
+        (error "define-ugen ~S: input ~S has :expand ~S; expected T or NIL." ugen-name name expand))
       (list name :role role
                  :range (and range (mapcar (lambda (x) (coerce x 'double-float)) range))
                  :default (and default (coerce default 'double-float))
-                 :units units))))
+                 :units units
+                 :expand expand))))
 
 (defun register-ugen (name inputs &key state coefficients sample reference (latency 0)
                                        (min-block-size 1) characteristic (max-output 1d6)
@@ -174,12 +180,18 @@ they work from any package.")
                                                 description (version 1) libm)
   "Defines ugen NAME, usable in DEFSYNTH bodies as (NAME input ...). Internal.
 
-INPUTS: each (name &key (role :signal) range default units). A :SIGNAL input
+INPUTS: each (name &key (role :signal) range default units (expand t)). A :SIGNAL input
 is read every sample; the coefficients computed from the :COEF inputs take
 the rate class of the fastest of them (loop-ir.lisp). They are computed
 once in load when every one is constant or init-rate, every sample when one
 is sample-rate, and otherwise at start and after an event for a parameter
 they depend on. RANGE is (lo hi).
+
+Multichannel expansion: a call whose inputs are width N is one node of width
+N, its code run once per channel with each input's channel (a width-1 input
+on every channel). An input declared :EXPAND NIL takes no part in that: it
+receives the whole value, and the code gets a list of the Odin expressions of
+its channels in place of one expression.
 
 STATE: names of the per-instance state fields (zero at start).
 
@@ -250,13 +262,15 @@ VERSION is part of the hash of every synthdef using the ugen."
         when (and end (search " :=" trimmed :start2 end :end2 (min (length trimmed) (+ end 3))))
           collect (string-downcase (subseq trimmed 1 end))))
 
-(defun localize (id lines)
-  "LINES with their $names made local to node ID."
+(defun localize (base lines)
+  "LINES with their $names made local to one channel of a node, whose value
+is named BASE (n<id>, or n<id>c<k> for channel k of a wider node): $out
+becomes BASE and $name BASE_name."
   (mapcar (lambda (line)
             (map-local-names line (lambda (name)
                                     (if (string= name "out")
-                                        (format nil "n~D" id)
-                                        (format nil "n~D_~A" id name)))))
+                                        base
+                                        (format nil "~A_~A" base name)))))
           lines))
 
 (defun ugen-code (ugen coef-operands signal-operands)
@@ -271,15 +285,24 @@ coefficients SAMPLE reads, in declaration order."
             (remove-if-not (lambda (name) (member name used :test #'string=))
                            (declared-local-names coefficient-lines)))))
 
+(defun ugen-placeholder-operands (ugen role)
+  "Placeholder operand expressions <i> for UGEN's inputs with ROLE (a list
+(<i>) for an input that does not expand), for code that does not depend on
+the operands."
+  (loop for i in (ugen-inputs-with-role ugen role)
+        for placeholder = (format nil "<~D>" i)
+        collect (if (input-expands-p (nth i (ugen-inputs ugen))) placeholder (list placeholder))))
+
 (defun ugen-fingerprint (ugen)
   "What identifies UGEN's compiled code, for the content hash: its name,
-version, state, libm functions and code for placeholder operands."
-  (let ((coef (loop for i in (ugen-inputs-with-role ugen :coef) collect (format nil "<~D>" i)))
-        (signal (loop for i in (ugen-inputs-with-role ugen :signal) collect (format nil "<~D>" i))))
-    (multiple-value-bind (coefficient-lines sample-lines) (ugen-code ugen coef signal)
-      (list (symbol-name (ugen-name ugen)) (ugen-version ugen)
-            (mapcar #'symbol-name (ugen-state ugen)) (ugen-libm ugen)
-            coefficient-lines sample-lines))))
+version, state, libm functions, code for placeholder operands and which
+inputs expand."
+  (multiple-value-bind (coefficient-lines sample-lines)
+      (ugen-code ugen (ugen-placeholder-operands ugen :coef) (ugen-placeholder-operands ugen :signal))
+    (list (symbol-name (ugen-name ugen)) (ugen-version ugen)
+          (mapcar #'symbol-name (ugen-state ugen)) (ugen-libm ugen)
+          coefficient-lines sample-lines
+          (mapcar #'input-expands-p (ugen-inputs ugen)))))
 
 (defun ugens-used (ir)
   "The ugens the nodes of IR use, sorted by name."
