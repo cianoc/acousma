@@ -45,10 +45,8 @@
   ;; A batched-build fallback fails the test it happens in, or, outside any
   ;; test, the check run last (see tests/test-run.lisp).
   :perform (test-op (o c)
-             (let ((failed (uiop:symbol-call
-                            :acousma/test-run :run-suites
-                            (list "acousma/tests"
-                                  (lambda () (uiop:symbol-call :parachute :test :acousma/tests))))))
+             (let ((failed (uiop:symbol-call :acousma/test-run :run-named-suites
+                                             "acousma/tests")))
                (when failed
                  (error "~{~A~^, ~} failed" failed)))))
 
@@ -99,11 +97,7 @@ generated from ugen metadata (run with one scratch synthdef cache)."
                (:file "contract-tests"))
   ;; Batched-build fallbacks are handled as in acousma/tests.
   :perform (test-op (o c)
-             (let ((failed (uiop:symbol-call
-                            :acousma/test-run :run-suites
-                            (list "acousma/measure-tests"
-                                  (lambda () (uiop:symbol-call :parachute :test :acousma/measure-tests)))
-                            (list "acousma/contract-tests"
-                                  (lambda () (uiop:symbol-call :acousma/contract-tests :run))))))
+             (let ((failed (uiop:symbol-call :acousma/test-run :run-named-suites
+                                             "acousma/measure-tests" "acousma/contract-tests")))
                (when failed
                  (error "~{~A~^, ~} failed" failed)))))

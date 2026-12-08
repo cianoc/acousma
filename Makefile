@@ -23,7 +23,7 @@ ifeq ($(OS),darwin)
 TEST_PKGS    += engine/tests/loopback
 endif
 
-.PHONY: all check-sbcl test-sbcl-guard engine miniaudio-lib ma-info fpenv client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
+.PHONY: all check-sbcl test-sbcl-guard test-suite-runner engine miniaudio-lib ma-info fpenv client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
 
 all: engine client harness
 
@@ -134,6 +134,10 @@ check-sbcl:
 test-sbcl-guard:
 	tools/test-sbcl-guard.sh
 
+# The logic of `make test`'s runner (tools/suite-runner.sh), with stub suites.
+test-suite-runner:
+	tools/test-suite-runner.sh
+
 test-lisp: check-sbcl engine client harness fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
@@ -163,7 +167,14 @@ test-loopback: check-sbcl engine client fixtures loopback-probe
 bench-build: check-sbcl engine client
 	tools/bench-build.sh build/bench-synthdefs
 
-test: test-sbcl-guard test-odin test-lisp
+# Every suite of test-sbcl-guard, test-suite-runner, test-odin (one per
+# package) and test-lisp (acousma/tests, measure, contract), each run even if
+# an earlier one failed, then a summary listing each as passed, failed or
+# skipped (its build step failed). Each build step runs once; exits nonzero
+# if any suite failed or was skipped (tools/run-tests.sh).
+test:
+	MAKE='$(MAKE)' ODIN='$(ODIN)' SBCL='$(SBCL)' COLLECTION='$(COLLECTION)' \
+	  TEST_PKGS='$(TEST_PKGS)' tools/run-tests.sh
 
 clean:
 	rm -rf build

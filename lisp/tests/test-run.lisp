@@ -16,6 +16,7 @@
   (:use #:cl #:parachute)
   (:local-nicknames (#:ac #:acousma))
   (:export #:run-suites
+           #:run-named-suites
            #:make-test-thread
            #:join-test-thread
            #:call-with-batched-build-fallbacks-recorded
@@ -129,3 +130,21 @@ printed to *ERROR-OUTPUT* and the remaining suites and the check still run."
        (if (eq :passed (status (test 'no-batched-build-fallback-outside-tests)))
            failed
            (append failed (list "no batched-build fallback outside tests")))))))
+
+(defparameter *suites*
+  (list (list "acousma/tests" (lambda () (test :acousma/tests)))
+        (list "acousma/measure-tests" (lambda () (test :acousma/measure-tests)))
+        (list "acousma/contract-tests"
+              (lambda () (uiop:symbol-call :acousma/contract-tests :run))))
+  "The suites by name: (name thunk), as RUN-SUITES takes them. The system
+holding a suite must be loaded before it runs.")
+
+(defun run-named-suites (&rest names)
+  "RUN-SUITES on the suites of *SUITES* named NAMES, in that order. The test
+systems' test-op and tools/run-tests.sh (`make test`) run their suites
+through this."
+  (apply #'run-suites
+         (mapcar (lambda (name)
+                   (or (assoc name *suites* :test #'string=)
+                       (error "No suite named ~S." name)))
+                 names)))
