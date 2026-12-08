@@ -152,7 +152,7 @@ operand id; NIL for :out."
 
 ;;; The graph under construction
 
-(defstruct (graph (:constructor make-graph ()))
+(defstruct (graph (:constructor make-graph ()) (:copier nil))   ; COPY-GRAPH is below
   (nodes (make-array 16 :adjustable t :fill-pointer 0))
   (widths (make-array 16 :adjustable t :fill-pointer 0))  ; by id (NODE-WIDTH)
   (table (make-hash-table :test 'equal))
@@ -489,21 +489,31 @@ with Y as wide as that gives (see below)."
       (let ((width
               (flet ((trial (width)
                        ;; The value's width with Y WIDTH wide, on a copy of
-                       ;; GRAPH; NIL if that is a compile error.
+                       ;; GRAPH, or (values NIL error) if that is a compile error.
                        (handler-case
                            (let ((*single-floats* *single-floats*) ; warned once, by the real compile
                                  (trial (copy-graph graph)))
                              (graph-width trial (nth-value 1 (compile-body trial width))))
-                         (synth-compile-error () nil))))
+                         (synth-compile-error (e) (values nil e)))))
                 ;; Y one channel wide gives the value's width, unless the
                 ;; body needs a wider Y (it picks Y's channel 1, say): then
-                ;; the narrowest width that compiles to itself. With none,
-                ;; 1, so the compile below reports the body's error.
-                (let ((first (trial 1)))
+                ;; the narrowest width up to 64 that compiles to itself.
+                (multiple-value-bind (first error) (trial 1)
                   (cond ((eql first 1) 1)
                         ((and first (eql (trial first) first)) first)
                         ((loop for w from 2 to 64 when (eql (trial w) w) return w))
-                        (t 1))))))
+                        ;; None. An error that Y's width does not change
+                        ;; is the body's own: report it as it is.
+                        ((and error
+                              (let ((wide (nth-value 1 (trial 64))))
+                                (and wide (string= (synth-compile-error-message error)
+                                                   (synth-compile-error-message wide)))))
+                         (error error))
+                        (t (compile-error form "FB found no width for ~S from 1 to 64 channels at ~
+                                                which its body's value has that width~@[ (with ~S ~
+                                                one channel wide: ~A)~]."
+                                          variable (and error variable)
+                                          (and error (synth-compile-error-message error)))))))))
         (multiple-value-bind (var value) (compile-body graph width)
           (unless (= (graph-width graph value) width)
             (compile-error form "The width of FB's value depends on the width of its variable."))

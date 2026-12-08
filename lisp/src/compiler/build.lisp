@@ -401,6 +401,7 @@ BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
   (check-type block-size (integer 1))
   (let* ((synthdefs (mapcar #'find-synthdef names))
          (flags-text (odin-flags-text))
+         (loop-irs (mapcar (lambda (d) (lower-to-loop-ir (%synthdef-ir d))) synthdefs))
          (hashes (mapcar (lambda (d) (sha-256-hex (synthdef-hash-input d block-size flags-text)))
                          synthdefs))
          (key (sha-256-hex (format nil "~{~A~}" hashes)))
@@ -420,15 +421,15 @@ BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
                                :test #'string=)
                               #'string<)
                       (sort (remove-duplicates
-                             (loop for d in synthdefs
-                                   append (vector-libm-functions (lower-to-loop-ir (%synthdef-ir d))))
+                             (loop for lir in loop-irs append (vector-libm-functions lir))
                              :test #'string=)
                             #'string<))
          (emit-descriptor-table
           s (loop for d in synthdefs
+                  for lir in loop-irs
                   for hash in hashes
                   for k from 0
-                  collect (emit-synthdef-body s :name hash :loop-ir (lower-to-loop-ir (%synthdef-ir d))
+                  collect (emit-synthdef-body s :name hash :loop-ir lir
                                                 :num-outputs (%synthdef-num-outputs d)
                                                 :hash hash :block-size block-size
                                                 :prefix (format nil "s~D_" k)))))))

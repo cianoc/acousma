@@ -1463,6 +1463,16 @@ non-expanding input, left to right."
   (fail (ac:defsynth fb-bad () (out 0 (fb (y)))) 'ac:synth-compile-error)
   (fail (ac:defsynth fb-bad () (out 0 (fb (:y) 1d0))) 'ac:synth-compile-error)
   (fail (ac:defsynth fb-bad () (out 0 (fb (y) (list 1d0 (list 2d0 3d0))))) 'ac:synth-compile-error)
+  ;; No width of Y up to 64 fits: an error about FB's width, not CHAN's.
+  (let ((c (compile-error-of (lambda () (ac:defsynth fb-too-wide () (out 0 (fb (y) (chan y 70))))))))
+    (true c "no synth-compile-error")
+    (when c
+      (true (search "FB found no width" (ac:synth-compile-error-message c)) "~A"
+            (ac:synth-compile-error-message c))))
+  ;; An error in the body that Y's width does not change is reported as it is.
+  (let ((c (compile-error-of (lambda () (ac:defsynth fb-unbound () (out 0 (fb (y) (+ y zz))))))))
+    (true c "no synth-compile-error")
+    (when c (is eq 'zz (ac:synth-compile-error-form c))))
   (fail (ac:defsynth z1-bad () (out 0 (z1))) 'ac:synth-compile-error)
   (fail (ac:defsynth z1-bad () (out 0 (z1 1d0 2d0))) 'ac:synth-compile-error)
   (dolist (name '(z1 fb))

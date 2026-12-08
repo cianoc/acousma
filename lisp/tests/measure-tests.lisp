@@ -1761,8 +1761,11 @@ sample from the start of the run, after START-OFFSET)."
   ;; block value changes inside the vector loop's block.
   (at::with-scratch-synthdef-cache (cache)
     (let* ((frames 200)
+           ;; Output 2 is a*b + c: a contracted multiply-add (FMA) in
+           ;; either build would differ from Lisp.
            (body '((out 0 (list (* (+ (%input 0) 0.5d0) (sin (%input 1)))
-                                (* (%input 0) g)))))
+                                (* (%input 0) g)
+                                (+ (* (%input 0) g) (%input 1))))))
            (x0 (noise-input frames 31))
            (x1 (sweep-signal frames)))
       (ac::define-synthdef 'vector-exact '((g 1d0)) body :internal t)
@@ -1783,10 +1786,12 @@ sample from the start of the run, after START-OFFSET)."
                                   (loop for (pos nil value) in events when (<= pos i) do (setf g value))
                                   g)))
                         (want0 (make-array frames :element-type 'double-float :initial-element 0d0))
-                        (want1 (make-array frames :element-type 'double-float :initial-element 0d0)))
+                        (want1 (make-array frames :element-type 'double-float :initial-element 0d0))
+                        (want2 (make-array frames :element-type 'double-float :initial-element 0d0)))
                    (loop for i from start below frames
                          do (setf (aref want0 i) (* (+ (aref x0 i) 0.5d0) (sin (aref x1 i)))
-                                  (aref want1 i) (* (aref x0 i) (funcall gain i))))
+                                  (aref want1 i) (* (aref x0 i) (funcall gain i))
+                                  (aref want2 i) (+ (* (aref x0 i) (funcall gain i)) (aref x1 i))))
                    (let ((v (am:run-synthdef vectorised :frames frames :inputs (list x0 x1)
                                                         :events events :start-offset start))
                          (s (am:run-synthdef scalar :frames frames :inputs (list x0 x1)
@@ -1794,6 +1799,37 @@ sample from the start of the run, after START-OFFSET)."
                      (loop for a in v for b in s for c from 0
                            do (check-bit-equal a b (format nil "vectorised vs scalar, start ~D, channel ~D"
                                                            start c)))
-                     (check-outputs v (list want0 want1) (format nil "vectorised vs Lisp, start ~D" start)))))
+                     (check-outputs v (list want0 want1 want2) (format nil "vectorised vs Lisp, start ~D" start)))))
             (am:close-synthdef-library vectorised)
             (am:close-synthdef-library scalar)))))))
+
+(define-test feedback-state-reset-and-reuse
+  ;; z1 and fb state is part of the initial state image: reset restores it,
+  ;; and a reset, restarted instance renders bit-equal to a fresh one.
+  (at::with-scratch-synthdef-cache (cache)
+    (ac::define-synthdef 'feedback-reuse '((g 1d0))
+                         '((out 0 (list (z1 (%input 0))
+                                        (fb (y) (+ (* 0.1d0 (* g (%input 0))) (* 0.9d0 y))))))
+                         :internal t)
+    (let ((lib (am:open-synthdef-library (ac:build-synthdef 'feedback-reuse :block-size 64)
+                                         :block-size 64))
+          (x (noise-input 1000 41))
+          (events '((70 :g 0.5d0) (300 :g 2d0))))
+      (unwind-protect
+           (am:with-synthdef-instance (inst lib)
+             (am:start-synthdef-instance inst :args '(:g 3d0) :start-offset 5)
+             (am:render-synthdef-instance inst :frames 1000 :inputs (list x)
+                                               :events '((100 :g -1d0)))
+             (false (am:state-equals-image-p inst) "rendering left the state at the image")
+             (am:reset-synthdef-instance inst)
+             (true (am:state-equals-image-p inst) "reset did not restore the image")
+             (am:start-synthdef-instance inst :start-offset 13)
+             (let ((reused (am:render-synthdef-instance inst :frames 1000 :inputs (list x)
+                                                             :events events))
+                   (fresh (am:run-synthdef lib :frames 1000 :inputs (list x) :events events
+                                               :start-offset 13)))
+               (true (> (reduce #'max (second fresh) :key #'abs) 0.01d0) "the fresh render is silent")
+               (is = 0d0 (aref (first reused) 13) "z1 did not restart at 0")
+               (loop for a in fresh for b in reused for c from 0
+                     do (check-bit-equal b a (format nil "channel ~D" c)))))
+        (am:close-synthdef-library lib)))))
