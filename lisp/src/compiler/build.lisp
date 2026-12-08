@@ -184,7 +184,8 @@ instead of signalling PRINT-NOT-READABLE."
          (list :ir (%synthdef-ir synthdef)
                :ugens (%synthdef-ugen-fingerprints synthdef)
                :compiler *compiler-version*
-               :vectorize (and *vectorize-across-time* t)
+               ;; With :simd nil nothing is vectorised, whatever *VECTORIZE-ACROSS-TIME*.
+               :vectorize (and *simd* *vectorize-across-time* t)
                :simd (and *simd* t)
                :abi +synth-abi-version+
                :odin (odin-version)

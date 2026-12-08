@@ -2187,8 +2187,24 @@ channel by channel; returns the SIMD outputs."
             do (check-bit-equal x y (format nil "by name, channel ~D" c))))
     (let ((lib (simd-library 'simd-by-name t)))
       (unwind-protect
-           (fail (am:run-synthdef lib :frames 16 :simd nil) am:harness-error)
+           (progn
+             (fail (am:run-synthdef lib :frames 16 :simd nil) am:harness-error)
+             (fail (am:run-synthdef lib :frames 16 :sample-rate 96000) am:harness-error))
         (am:close-synthdef-library lib)))
+    (fail (am:run-synthdef "simd-by-name" :frames 16) am:harness-error)
+    (fail (am:run-synthdef 42 :frames 16) am:harness-error)
+    (fail (am:run-synthdef nil :frames 16) am:harness-error)
+    ;; By name, the sample rate and block size are measure's *SAMPLE-RATE*
+    ;; and *BLOCK-SIZE* unless given.
+    (ac::define-synthdef 'simd-rate '() '((out 0 (sample-rate))) :internal t)
+    (let ((am:*sample-rate* 96000)
+          (am:*block-size* 32))
+      (is = 96000d0 (aref (first (am:run-synthdef 'simd-rate :frames 8)) 7))
+      (true (ac::cached-library (ac:synthdef-hash 'simd-rate 32)) "not built for block size 32")
+      (false (ac::cached-library (ac:synthdef-hash 'simd-rate 64)) "built for block size 64")
+      (is = 44100d0 (aref (first (am:run-synthdef 'simd-rate :frames 8 :sample-rate 44100
+                                                              :block-size 64))
+                          7)))
     (multiple-value-bind (name params simd) (am:ugen-spec '(lpf :freq 1000 :simd nil))
       (is eq 'lpf name)
       (is equal '(:freq 1000d0) params)

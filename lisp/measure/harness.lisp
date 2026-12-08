@@ -417,9 +417,17 @@ state image (compiler-built synthdefs keep it at the start of Shared)."
   (= 1 (check-status (ah-call "ah_state_equals_image" :pointer (live-instance-pointer inst) :int32)
                      "ah_state_equals_image")))
 
+(defvar *sample-rate* 48000
+  "The sample rate measurements of ugens run at unless given :SAMPLE-RATE,
+and RUN-SYNTHDEF opens a synthdef given by name at.")
+
+(defvar *block-size* 64
+  "The block size test wrappers of ugens are built and run at by
+measurements, and RUN-SYNTHDEF builds a synthdef given by name for.")
+
 (defun run-synthdef (lib &rest keys &key (def 0) frames inputs args events (start-offset 0)
                                         (block-size nil block-size-p) (ftz t)
-                                        (simd t simd-p) (sample-rate 48000 sample-rate-p))
+                                        (simd t simd-p) (sample-rate *sample-rate* sample-rate-p))
   "Runs synthdef DEF (an index) of LIB for FRAMES frames and returns its
 outputs: a list of (simple-array double-float (FRAMES)), one per output
 channel; the second value is the wall time of `ah_run` in nanoseconds (by
@@ -427,8 +435,8 @@ channel; the second value is the wall time of `ah_run` in nanoseconds (by
 
 LIB is a HARNESS-LIBRARY, or the name of a synthdef (a symbol): that one is
 built with BUILD-SYNTHDEF's :SIMD SIMD (default T: SIMD code; NIL: every
-channel scalar code) for BLOCK-SIZE (default 64), opened at SAMPLE-RATE
-(default 48000), run and closed, so SIMD or scalar code is chosen per run.
+channel scalar code) for BLOCK-SIZE (default *BLOCK-SIZE*, 64), opened at
+SAMPLE-RATE (default *SAMPLE-RATE*, 48000), run and closed, so SIMD or scalar code is chosen per run.
 With a library they are the library's: SIMD and SAMPLE-RATE are then
 refused (HARNESS-ERROR), as they were chosen when it was built and opened.
 
@@ -460,7 +468,7 @@ are still the ones `load` computed, flushing, into the initial state image.)"
         (when sample-rate-p
           (harness-error "run-synthdef: :sample-rate is chosen when a library is opened (~A)." lib))
         (apply #'%run-synthdef lib (remove-keys keys '(:simd :sample-rate))))
-      (let* ((block-size (if block-size-p block-size 64))
+      (let* ((block-size (if block-size-p block-size *block-size*))
              (opened (progn
                        (unless (and lib (symbolp lib))
                          (harness-error "run-synthdef: ~S is not a harness library or a synthdef name." lib))

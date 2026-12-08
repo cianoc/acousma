@@ -6,8 +6,8 @@
 ;;;; measurement needs, zero-padded; results record :FFT-SIZE and :PADDED.
 ;;;; Bad input signals MEASUREMENT-ERROR, whose message names the minimum.
 
-(defvar *sample-rate* 48000
-  "The sample rate measurements of ugens run at unless given :SAMPLE-RATE.")
+;;; *SAMPLE-RATE* and *BLOCK-SIZE* are defined in harness.lisp, which reads
+;;; them too (RUN-SYNTHDEF of a synthdef name).
 
 (define-condition measurement-error (error)
   ((message :initarg :message :reader measurement-error-message))
@@ -71,9 +71,6 @@ extension a + jb, by two forward transforms."
 (defvar *wrapper-paths* (make-hash-table :test 'equal)
   "(ugen name, block size, width, simd, cache directory) -> (ugen object . library path).")
 
-(defvar *block-size* 64
-  "The block size test wrappers of ugens are built and run at by measurements.")
-
 (defun ugen-wrapper-path (ugen block-size &key (width 1) (simd t))
   "The library of UGEN's test wrapper of WIDTH lanes (see
 ACOUSMA:UGEN-TEST-SYNTHDEF) for BLOCK-SIZE, built with :SIMD SIMD, once per
@@ -104,7 +101,8 @@ decimal form, so 0.707 (read as a single float) means 0.707d0, not
 doubles (a single float as the double of the same decimal). The ugen is
 matched by name. :SIMD T or NIL (default T) is not a parameter: it chooses
 how the ugen's test wrapper is built (BUILD-SYNTHDEF's :SIMD), so the
-measurements of the spec run SIMD or scalar code. Signals MEASUREMENT-ERROR
+measurements of the spec run SIMD or scalar code. The key is reserved: an
+input named SIMD cannot be given through a spec. Signals MEASUREMENT-ERROR
 if SPEC is malformed or names no ugen. Inside DEFTEST-UGEN, (lpf :freq 1000
 :q 0.707) written as a form evaluates to such a spec."
   (unless (and (consp spec) (symbolp (first spec)) (first spec)

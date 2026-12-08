@@ -1605,6 +1605,11 @@ non-expanding input, left to right."
     (true (search "f64x2" (segment t)))
     (false (search "f64x" (segment nil))))
   (ac::define-synthdef 'simd-hash-vector '() '((out 0 (* (%input 0) 2d0))) :internal t)
+  ;; With :simd nil, *VECTORIZE-ACROSS-TIME* changes no code, nor the hash.
+  (let ((ac:*simd* nil))
+    (is equal
+        (let ((ac:*vectorize-across-time* t)) (ac:synthdef-hash 'simd-hash-vector 64))
+        (let ((ac:*vectorize-across-time* nil)) (ac:synthdef-hash 'simd-hash-vector 64))))
   (let ((ac:*simd* nil))
     (false (search "f64x4" (proc-text (emitted-source 'simd-hash-vector) "segment")))))
 

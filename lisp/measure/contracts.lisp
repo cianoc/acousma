@@ -252,7 +252,7 @@ default params, and every ranged parameter moved at sample EVENT-AT."
                             "at ~D Hz, ~(~A~) = ~F Hz: ~(~A~) frequency ~,3F Hz (error ~,3F%, at most ~,1F%)"
                             sr input want kind f (* 100 err) (* 100 +sample-rate-tolerance+)))))))))))
 
-(defparameter +simd-widths+ '(2 4))
+(defparameter +simd-widths+ '(2 3 4))
 (defparameter +simd-frames+ 8192)
 (defparameter +simd-event-at+ 1000)
 
@@ -369,7 +369,7 @@ of UGENS (a list of names, or :ALL for every ugen registered when the form is
 expanded), running its contract checks in order: (1) latency, (2) bounded
 and finite output, (3) block-size independence, (4) sample-rate
 independence of the characteristic frequency, (5) SIMD vs scalar (the
-wrapper at widths 2 and 4, each lane with its own parameters and noise,
+wrapper at widths 2, 3 (one pad lane) and 4, each lane with its own parameters and noise,
 built with :simd t and :simd nil: bit-equal, and each lane bit-equal to a
 width-1 run with its parameters), (6) determinism. Parameters are drawn with SEED. Each
 failure's message names the check, the ugen, the input signal, the

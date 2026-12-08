@@ -27,13 +27,13 @@
           "no contract test for ~A" ugen)))
 
 (define-test contract-5-runs
-  ;; Check 5 (SIMD vs scalar) runs for every built-in ugen, at widths 2 and
-  ;; 4, and passes: it is not skipped.
+  ;; Check 5 (SIMD vs scalar) runs for every built-in ugen, at widths 2, 3
+  ;; (a pad lane) and 4, and passes: it is not skipped.
   (dolist (ugen *built-in-ugens*)
     (multiple-value-bind (failed passed)
         (run-quietly (find-test (intern (format nil "CONTRACT/~A" (symbol-name ugen)))))
       (is equal '() failed "~A failed: ~S" ugen failed)
-      (dolist (width '(2 4))
+      (dolist (width '(2 3 4))
         (true (some (lambda (d) (and (search "contract 5 (simd vs scalar)" d)
                                      (search (format nil "width ~D" width) d)))
                     passed)
