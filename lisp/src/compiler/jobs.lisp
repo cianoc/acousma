@@ -122,7 +122,7 @@ fallback's thread pool."
                           ((>= (length pending) 2) (list pending))))
            (failed-batches '())         ; (names . synth-build-error), each batch of two or more
            (single-failures '())        ; SYNTH-BUILD-ERROR of each failed batch of one
-           (other-error nil)            ; (names . condition), the first other error
+           (other-error nil)            ; (names . condition), a build thread's first other error
            (lock (bt2:make-lock :name "acousma batch builds")))
       (flet ((build (batch)
                (let ((batch-names (mapcar #'cdr batch)))
@@ -140,20 +140,26 @@ something affecting the hash is bound differently in build threads"
                        (if (rest batch)
                            ;; Rebuilt one by one below, which names the failing synthdefs.
                            (push (cons batch-names e) failed-batches)
-                           (push e single-failures))))
-                   (error (e)
-                     (bt2:with-lock-held (lock)
-                       (setf other-error (or other-error (cons batch-names e)))))))))
+                           (push e single-failures))))))))
         (if (rest batches)
-            (mapc #'bt2:join-thread
-                  (mapcar (lambda (batch)
-                            (bt2:make-thread
-                             (with-captured-specials (*synthdef-cache-directory*
-                                                      *extra-odin-flags* *build-flags-hook*
-                                                      *build-qos* *odin-path*)
-                               (build batch))
-                             :name "acousma synthdef batch build"))
-                          batches))
+            ;; In threads, any other error is kept and signalled below; in
+            ;; the caller's thread (one batch) it propagates as it is.
+            (let ((threads '()))
+              (unwind-protect
+                   (dolist (batch batches)
+                     (push (bt2:make-thread
+                            (with-captured-specials (*synthdef-cache-directory*
+                                                     *extra-odin-flags* *build-flags-hook*
+                                                     *build-qos* *odin-path*)
+                              (handler-case (build batch)
+                                (error (e)
+                                  (bt2:with-lock-held (lock)
+                                    (setf other-error
+                                          (or other-error (cons (mapcar #'cdr batch) e)))))))
+                            :name "acousma synthdef batch build")
+                           threads))
+                ;; Joined even if starting a later thread failed.
+                (mapc #'bt2:join-thread threads)))
             (mapc #'build batches)))
       (when other-error
         (error "Building ~:[synthdef~;the batch of~] ~{~S~^, ~} failed: ~A"

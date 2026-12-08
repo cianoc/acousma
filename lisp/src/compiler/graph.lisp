@@ -380,10 +380,11 @@ be flat."
 N channels spread across a width-2 value, as SuperCollider's Splay.ar.
 Channel i is at position (i * (2 / (N - 1)) - 1) * spread + center (center
 when N = 1), in SuperCollider's order, clipped to [-1, 1] as max then min
-(as Pan2 clips), and panned equal-power to cos((pos + 1) * pi / 4) on the
-left and sin((pos + 1) * pi / 4) on the right; each side is summed left to
-right and multiplied by level * sqrt(1 / N) with LEVEL-COMP, else by level.
-Every operation is a node, in the order given."
+(as Pan2 clips), and panned equal-power to cos(((pos + 1) * pi) / 4) on
+the left and sin(((pos + 1) * pi) / 4) on the right; each side is summed
+left to right and multiplied by level * sqrt(1 / N) with LEVEL-COMP, else
+by level. SPREAD, LEVEL and CENTER are single channels; LEVEL-COMP is the
+literal T or NIL. Every operation is a node, in the order given."
   (unless (and (proper-list-p form) (cdr form) (evenp (length (cddr form))))
     (compile-error form "SPLAY takes a value and keyword options :SPREAD :LEVEL :CENTER :LEVEL-COMP."))
   (let ((options (cddr form)))

@@ -729,12 +729,88 @@ string) of UGEN's metadata."
     (let ((e (handler-case (call-with-batched-build-fallback-as-error (lambda () (warn c)))
                (error (e) e))))
       (true (and e (search "batch_only_failure" (princ-to-string e)))))
-    ;; Other warnings pass through it.
-    (is eq :done (call-with-batched-build-fallback-as-error
-                  (lambda ()
-                    (handler-bind ((warning #'muffle-warning))
-                      (warn "something else"))
-                    :done)))))
+    ;; Other warnings pass through it: the muffling handler is outside, so
+    ;; the escalation sees the warning first and must decline it.
+    (let ((passed '()))
+      (is eq :done (handler-bind ((warning (lambda (w)
+                                             (push w passed)
+                                             (muffle-warning w))))
+                     (call-with-batched-build-fallback-as-error
+                      (lambda ()
+                        (warn "something else")
+                        :done))))
+      (is = 1 (length passed)))))
+
+;;; The fallback in split mode: each failed batch on its own.
+
+(define-test split-fallback-warns-for-its-batch-only
+  ;; Four tones at 2 jobs: batches (PAR-0 PAR-1) and (PAR-2 PAR-3). The hook
+  ;; breaks PAR-0's first call only, which is its batch's, so that batch
+  ;; fails and each of its synthdefs then builds alone; the other batch builds.
+  (let ((names (define-distinct-tones 4)))
+    (flet ((hook ()
+             (let ((calls 0) (lock (bt2:make-lock)))
+               (lambda (name)
+                 (and (eq name (first names))
+                      (= 1 (bt2:with-lock-held (lock) (incf calls)))
+                      '("-definitely-not-a-flag"))))))
+      ;; Muffled: one warning, naming that batch's synthdefs only.
+      (with-scratch-synthdef-cache (cache)
+        (let* ((ac::*build-flags-hook* (hook))
+               (warnings '())
+               (before (ac::odin-build-count))
+               (results (handler-bind ((ac:batched-build-fallback
+                                         (lambda (w) (push w warnings) (muffle-warning w))))
+                          (ac:build-synthdefs names :block-size 64 :jobs 2 :split t))))
+          ;; Two batches, then PAR-0 and PAR-1 alone.
+          (is = 4 (- (ac::odin-build-count) before))
+          (is = 1 (length warnings))
+          (when warnings
+            (is equal (subseq names 0 2) (ac:batched-build-fallback-names (first warnings))))
+          (is = 4 (length results))
+          (is equal (first (third results)) (first (fourth results)))
+          (is = 3 (length (remove-duplicates (mapcar #'first results) :test #'equal)))))
+      ;; Escalated, as under the test suite: the error names that batch only.
+      (with-scratch-synthdef-cache (cache)
+        (let* ((ac::*build-flags-hook* (hook))
+               (e (handler-case
+                      (call-with-batched-build-fallback-as-error
+                       (lambda () (ac:build-synthdefs names :block-size 64 :jobs 2 :split t) nil))
+                    (error (e) e)))
+               (text (and e (let ((*package* (find-package '#:acousma/tests)))
+                              (princ-to-string e)))))
+          (true e "no error")
+          (when e
+            (true (search "2 synthdefs (PAR-0, PAR-1)" text) "error: ~A" text)
+            (false (search "PAR-2" text) "error: ~A" text)
+            (false (search "PAR-3" text) "error: ~A" text)))))))
+
+(define-test split-fallback-failed-batch-of-one
+  ;; Three tones at 2 jobs: (PAR-0 PAR-1) and (PAR-2), and PAR-2 is broken.
+  ;; Its single build is not repeated, and there is no warning.
+  (let ((names (define-distinct-tones 3)))
+    (with-scratch-synthdef-cache (cache)
+      (let* ((ac::*build-flags-hook*
+               (lambda (name) (and (eq name (third names)) '("-definitely-not-a-flag"))))
+             (warnings '())
+             (before (ac::odin-build-count))
+             (c (handler-bind ((ac:batched-build-fallback
+                                 (lambda (w) (push w warnings) (muffle-warning w))))
+                  (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 2 :split t)
+                                       nil)
+                    (ac:synth-build-errors (e) e)))))
+        (is = 2 (- (ac::odin-build-count) before) "odin build ran ~D times"
+            (- (ac::odin-build-count) before))
+        (is = 0 (length warnings))
+        (true c "no synth-build-errors")
+        (when c
+          (is equal (list (third names))
+              (mapcar #'ac:synth-build-error-name (ac:synth-build-errors-failures c))))
+        ;; The other two are cached, in one library.
+        (let ((before (ac::odin-build-count))
+              (paths (mapcar (lambda (n) (ac:build-synthdef n :block-size 64)) (subseq names 0 2))))
+          (is = 0 (- (ac::odin-build-count) before))
+          (is equal (first paths) (second paths)))))))
 
 ;;; Fix round 1: one process-wide limit, a checked worker hash, profile values.
 
