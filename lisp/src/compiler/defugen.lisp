@@ -48,9 +48,12 @@
 ;;;;
 ;;;; A ugen's fingerprint, for the hash of the synthdefs that use it, is its
 ;;;; name, :version, inputs and body forms; the ugens it calls are recorded in
-;;;; each such synthdef with their own fingerprints.
+;;;; each such synthdef with their own fingerprints. Redefining a ugen with a
+;;;; new fingerprint recompiles its dependents (propagate.lisp).
 ;;;;
 ;;;; Identical calls (the same ugen on the same values) are inlined once.
+
+(declaim (ftype function propagate-change))  ; propagate.lisp
 
 (defstruct (state-binding (:constructor make-state-binding (name var value)))
   (name nil :read-only t)               ; the variable's symbol
@@ -433,22 +436,44 @@ the function behind DEFUGEN. Returns NAME."
                              :characteristic characteristic
                              :max-output (coerce max-output 'double-float)
                              :description description :version version)))
-      ;; Compiled now, so a broken body is an error here and not at a call
-      ;; (but see the file comment for inputs declared :expand nil).
-      ;; Single-float literals warn once, now.
-      (let ((widths (make-list (length inputs) :initial-element 1)))
-        (multiple-value-bind (template single-floats width-limited)
-            (compile-template ugen widths :check (notevery #'input-expands-p inputs))
-          (unless width-limited
-            (setf (gethash widths (ugen-templates ugen)) template))
+      (bt2:with-recursive-lock-held (*definition-lock*)
+        ;; Compiled now, so a broken body is an error here and not at a call
+        ;; (but see the file comment for inputs declared :expand nil).
+        ;; Single-float literals warn once, now.
+        (let ((single-floats (compile-ugen-checked ugen)))
           (when single-floats
-            (warn 'single-float-literal :name name :values single-floats))))
-      (bt2:with-lock-held (*ugens-lock*)
-        ;; Templates hold the ugens they call inlined: recompile them on use.
-        (loop for other being the hash-values of *ugens*
-              do (clrhash (ugen-templates other)))
-        (setf (gethash (symbol-name name) *ugens*) ugen))
+            (warn 'single-float-literal :name name :values single-floats)))
+        (let ((old (gethash (symbol-name name) *ugens*)))
+          (if (and old
+                   (not (equal (ugen-fingerprint old) (ugen-fingerprint ugen)))
+                   (eq (profile-setting :propagate) :auto))
+              ;; Installs UGEN only if every dependent compiles and builds.
+              (propagate-change ugen)
+              (install-ugens (list ugen)))))
       name)))
+
+(defun compile-ugen-checked (ugen)
+  "Compiles UGEN's body with every input one channel wide, as at its
+definition (see the file comment), with the ugens of *UGENS*; caches the
+template unless it is width-limited and records the ugens it calls (UGEN-USES).
+Signals SYNTH-COMPILE-ERROR; returns the single-float literals."
+  (let ((widths (make-list (length (ugen-inputs ugen)) :initial-element 1)))
+    (multiple-value-bind (template single-floats width-limited)
+        (compile-template ugen widths :check (notevery #'input-expands-p (ugen-inputs ugen)))
+      (unless width-limited
+        (setf (gethash widths (ugen-templates ugen)) template))
+      (setf (ugen-uses ugen) (template-ugens template))
+      single-floats)))
+
+(defun install-ugens (ugens)
+  "Puts UGENS in the registry, replacing those of their names, and empties
+every other ugen's template cache: templates hold the ugens they call
+inlined, so they are compiled again on use."
+  (bt2:with-lock-held (*ugens-lock*)
+    (loop for other being the hash-values of *ugens*
+          do (clrhash (ugen-templates other)))
+    (dolist (ugen ugens)
+      (setf (gethash (symbol-name (ugen-name ugen)) *ugens*) ugen))))
 
 (defmacro defugen (name (&rest inputs) &body options-and-body)
   "Defines ugen NAME, usable in DEFSYNTH and DEFUGEN bodies as (NAME input
@@ -477,8 +502,18 @@ value, and so does the next sample. The value of the last form is the ugen's out
 call the ugens defined before it, but not itself. The body is compiled when the DEFUGEN
 form is evaluated (an error then is a SYNTH-COMPILE-ERROR naming the ugen)
 into an IR template, inlined at each call with fresh state; a multichannel
-call is one instance per channel. Redefining a ugen does not change the
-synthdefs already defined with it.
+call is one instance per channel.
+
+Redefining a ugen with a new fingerprint (name, :VERSION, inputs or body)
+under the profile setting :PROPAGATE :AUTO (the :LIVE profile) compiles
+again every ugen and synthdef that uses it, directly or through other
+ugens, and builds the synthdefs; only if all of them succeed does it
+replace them all, with the ugen, and load them again on each server where
+any is loaded. Otherwise nothing changes and it signals
+UGEN-PROPAGATION-ERROR, naming each failure and its call sites (see
+PROPAGATE-UGEN). Under :PROPAGATE :EXPLICIT (the :INSTALLATION profile) it
+only records the new ugen; PROPAGATE-UGEN does the rest. Definitions are
+serialised: concurrent DEFUGEN and DEFSYNTH forms run one at a time.
 
 Metadata, for the test framework (acousma/measure): DESCRIPTION; VERSION,
 part of the hash of every synthdef using the ugen; LATENCY in samples;

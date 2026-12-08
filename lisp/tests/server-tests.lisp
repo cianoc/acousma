@@ -427,3 +427,56 @@
              (is = 2 (- (ac::server-next-id s) commands) "PLAY sent no LOAD")))
       (uiop:delete-file-if-exists wav)
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+;;; Propagation while playing (Task 13): redefining a ugen loads its
+;;; dependents again on the server, in one LOAD. A node started before
+;;; keeps its library (the engine keeps libraries by hash); a node started
+;;; after uses the new one. Errors about a node name it display-name@<the
+;;; first 6 characters of its library's hash>, so an out-of-range SET_PARAM
+;;; shows which library a node runs.
+
+(defun node-label-message (server node)
+  "The engine's error message for an out-of-range SET_PARAM on NODE."
+  (handler-case (progn (ac:await (ac:send-command server :set-param node -1 0 99 0d0)) nil)
+    (ac:engine-error (e) (ac:engine-error-message e))))
+
+(define-test propagate-while-playing
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache)
+         (wav (scratch-wav "propagate")))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pw-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pw-b ((level 1d0)) (out 0 (pw-inner level)))
+           (with-null-server (s)
+             (let* ((old (ac:synthdef-hash 'pw-b (ac:server-block-size s)))
+                    (n1 (ac:play 'pw-b :server s))
+                    (commands (ac::server-next-id s)))
+               (eval '(ac:defugen pw-inner ((x)) (* 0.25d0 x)))
+               (is = 1 (- (ac::server-next-id s) commands) "not one LOAD")
+               (let ((new (ac:synthdef-hash 'pw-b (ac:server-block-size s))))
+                 (isnt string= old new)
+                 (is string= new (gethash "pw-b" (ac::server-def-hashes s)))
+                 ;; N1 keeps the old library.
+                 (let ((msg (node-label-message s n1)))
+                   (true (and msg (search (format nil "pw-b@~A" (subseq old 0 6)) msg))
+                         "~S does not name the old library" msg))
+                 ;; A new node uses the new one; PLAY sends no LOAD.
+                 (let* ((commands (ac::server-next-id s))
+                        (n2 (ac:play 'pw-b :server s)))
+                   (is = 1 (- (ac::server-next-id s) commands) "PLAY sent a LOAD")
+                   (let ((msg (node-label-message s n2)))
+                     (true (and msg (search (format nil "pw-b@~A" (subseq new 0 6)) msg))
+                           "~S does not name the new library" msg)))
+                 ;; Both play: 0.5 (old) + 0.25 (new) on channel 0.
+                 (is eq t (ac:await (ac:send-command s :render 64 (uiop:native-namestring wav) :f64)
+                                    :timeout 10))
+                 (let ((samples (read-wav-f64 wav)))
+                   (is = 0.75d0 (aref samples 0))
+                   (is = 0.75d0 (aref samples 126)))))))
+      (remhash "PW-INNER" ac::*ugens*)
+      (remhash 'pw-b ac::*synthdefs*)
+      (uiop:delete-file-if-exists wav)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))

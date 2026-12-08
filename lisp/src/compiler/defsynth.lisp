@@ -7,8 +7,11 @@
   (ir '() :read-only t)
   (params '() :read-only t)             ; ((symbol default) ...) in index order
   (num-outputs 0 :read-only t)          ; channels, counted from the widths of the OUT values
-  (ugen-fingerprints '() :read-only t)) ; UGEN-FINGERPRINT of each ugen it inlines, by name,
+  (ugen-fingerprints '() :read-only t)  ; UGEN-FINGERPRINT of each ugen it inlines, by name,
                                         ; taken when it was defined
+  (ugens '() :read-only t)              ; the symbols naming those ugens, by name
+  (source '() :read-only t))            ; (params body :param-ranges r :internal i), as
+                                        ; given: what propagate.lisp compiles again
 
 (defvar *synthdefs* (make-hash-table :test 'eq)
   "Defined synthdefs by name (a symbol).")
@@ -19,17 +22,31 @@
         ((gethash name *synthdefs*))
         (errorp (error "No synthdef named ~S is defined." name))))
 
+(defun compile-synthdef (name params body &key param-ranges internal)
+  "Synthdef NAME compiled from its source with the ugens of *UGENS*, not
+registered. Signals SYNTH-COMPILE-ERROR (see BUILD-GRAPH)."
+  (multiple-value-bind (ir parsed-params num-outputs ugens)
+      (build-graph name params body :param-ranges param-ranges :internal internal)
+    (let ((ugens (mapcar (lambda (u) (gethash u *ugens*)) ugens)))
+      (%make-synthdef :name name :ir ir :params parsed-params :num-outputs num-outputs
+                      :ugen-fingerprints (mapcar #'ugen-fingerprint ugens)
+                      :ugens (mapcar #'ugen-name ugens)
+                      :source (list params body :param-ranges param-ranges :internal internal)))))
+
 (defun define-synthdef (name params body &key param-ranges internal)
   "Compiles and registers synthdef NAME; the function behind DEFSYNTH.
 PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH)."
   (check-type name (and symbol (not null)))
-  (multiple-value-bind (ir params num-outputs ugens)
-      (build-graph name params body :param-ranges param-ranges :internal internal)
+  (bt2:with-recursive-lock-held (*definition-lock*)
     (setf (gethash name *synthdefs*)
-          (%make-synthdef :name name :ir ir :params params :num-outputs num-outputs
-                          :ugen-fingerprints (mapcar (lambda (u) (ugen-fingerprint (gethash u *ugens*)))
-                                                     ugens)))
-    name))
+          (compile-synthdef name params body :param-ranges param-ranges :internal internal)))
+  name)
+
+(defun synthdef-dependencies (name)
+  "The ugens synthdef NAME uses (symbols, sorted by name): the ones it calls
+and, transitively, the ones they call, as it was last compiled. Redefining
+any of them recompiles it (see DEFUGEN)."
+  (copy-list (%synthdef-ugens (find-synthdef name))))
 
 (defmacro defsynth (name (&rest params) &body body)
   "Defines synthdef NAME. PARAMS is a list of (parameter default); parameters
@@ -68,7 +85,10 @@ signal only.
 The definition is compiled to the graph IR when the DEFSYNTH form is
 evaluated (anything else in the body is a SYNTH-COMPILE-ERROR then);
 BUILD-SYNTHDEF turns it into a library. Single-float literals are converted
-through their printed form, with a style warning. Returns NAME."
+through their printed form, with a style warning. The source is kept: when
+a ugen it uses, directly or through other ugens, is redefined, the synthdef
+is compiled again from it (see DEFUGEN and SYNTHDEF-DEPENDENCIES). Returns
+NAME."
   `(define-synthdef ',name ',params ',body))
 
 (defun synthdef-ir (name)

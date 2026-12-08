@@ -204,6 +204,37 @@ caller holds SERVER's load lock. Returns the libraries, in order."
     (load-built-synthdefs server built (mapcar #'synthdef-library-name synthdefs))
     (mapcar #'first built)))
 
+;;; Propagation (compiler/propagate.lisp)
+
+(defun servers-with-loaded (synthdefs)
+  "Each live server with the SYNTHDEFS whose display name it has loaded, as
+(server . synthdefs); servers with none are left out."
+  (loop for server in (live-servers)
+        for loaded = (bt2:with-lock-held ((server-load-lock server))
+                       (remove-if-not (lambda (d)
+                                        (nth-value 1 (gethash (synthdef-library-name d)
+                                                              (server-def-hashes server))))
+                                      synthdefs))
+        when loaded collect (cons server loaded)))
+
+(defun propagation-block-sizes (synthdefs)
+  "The block sizes to build SYNTHDEFS for before they replace the old ones:
+those of the live servers where any of them is loaded, else the default
+block size."
+  (or (remove-duplicates (mapcar (lambda (entry) (server-block-size (car entry)))
+                                 (servers-with-loaded synthdefs)))
+      (list (default-block-size))))
+
+(defun reload-propagated-synthdefs (synthdefs)
+  "Once SYNTHDEFS (built) have replaced the old ones in the registry: sends
+each live server where any of them is loaded one LOAD_SYNTHDEF with an entry
+for each of those whose hash changed (ENSURE-SYNTHDEFS-LOADED). Running
+nodes keep their libraries, which the engine keeps by hash."
+  (dolist (entry (servers-with-loaded synthdefs))
+    (let ((server (car entry)))
+      (bt2:with-lock-held ((server-load-lock server))
+        (ensure-synthdefs-loaded server (cdr entry))))))
+
 ;;; Nodes
 
 (defun allocate-node-id (server synthdef)

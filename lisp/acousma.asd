@@ -24,6 +24,7 @@
                (:file "compiler/emit")
                (:file "compiler/build")
                (:file "compiler/jobs")
+               (:file "compiler/propagate")
                (:file "compiler/wrap")
                (:file "nodes")
                (:file "render"))

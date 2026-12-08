@@ -99,7 +99,10 @@ digits becomes _, and a leading digit gets a s_ prefix."
   ;; Compiled IR templates (defugen.lisp) by the widths of the inputs that
   ;; do not expand; emptied whenever any ugen is defined, as a template
   ;; holds the ugens its body calls inlined.
-  (templates (make-hash-table :test 'equal) :read-only t))
+  (templates (make-hash-table :test 'equal) :read-only t)
+  ;; The names (strings, sorted) of the ugens its body calls, transitively,
+  ;; as compiled when it was defined (or last checked by propagate.lisp).
+  (uses '()))
 
 ;; A ugen's body compiled (defugen.lisp).
 (defstruct (template (:constructor %make-template))
@@ -117,6 +120,12 @@ they work from any package.")
 
 (defvar *ugens-lock* (bt2:make-lock :name "acousma ugen registry")
   "Held while the registry or a template cache changes.")
+
+(defvar *definition-lock* (bt2:make-recursive-lock :name "acousma definitions")
+  "Serialises definitions: DEFUGEN (with the propagation it starts),
+DEFSYNTH and PROPAGATE-UGEN each hold it from start to end, so each sees the
+registries as the one before left them. Taken before *UGENS-LOCK* and a
+server's load lock.")
 
 (defun find-ugen (symbol)
   "The ugen named by SYMBOL's name, or NIL."

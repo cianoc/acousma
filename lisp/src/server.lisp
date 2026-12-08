@@ -48,6 +48,16 @@
 
 (defvar *server* nil "The server BOOT started last (NIL after QUIT).")
 
+(defvar *servers* '()
+  "Every server BOOT started that has not shut down, newest first; guarded by
+*SERVERS-LOCK*. Propagation (propagate.lisp) loads changed synthdefs on each.")
+
+(defvar *servers-lock* (bt2:make-lock :name "acousma servers"))
+
+(defun live-servers ()
+  "The servers of *SERVERS* that are alive."
+  (remove-if-not #'server-alive-p (bt2:with-lock-held (*servers-lock*) (copy-list *servers*))))
+
 (defun default-notification-hook (notification)
   (format *error-output* "~&acousma: ~S~%" notification)
   (force-output *error-output*))
@@ -383,6 +393,7 @@ naming the valid ones."
                (setf ok t)))
         (unless ok
           (shutdown server)))
+      (bt2:with-lock-held (*servers-lock*) (push server *servers*))
       (setf *server* server))))
 
 ;;; Quit
@@ -414,6 +425,7 @@ stops the receiver, releases everything and closes the streams. Idempotent."
     (let ((drain (server-stderr-thread server)))
       (when drain (ignore-errors (bt2:join-thread drain))))
     (ignore-errors (uiop:close-streams process))
+    (bt2:with-lock-held (*servers-lock*) (setf *servers* (remove server *servers*)))
     nil))
 
 (defun quit (&optional (server *server*))

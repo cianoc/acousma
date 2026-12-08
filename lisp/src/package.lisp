@@ -68,6 +68,9 @@
    ;; wrappers (compiler/wrap.lisp)
    #:defugen
    #:ugen-metadata
+   ;; Propagation (compiler/propagate.lisp)
+   #:synthdef-dependencies
+   #:propagate-ugen
    #:ugen-test-synthdef
    ;; Nodes and times (nodes.lisp), offline rendering (render.lisp)
    #:play
@@ -93,6 +96,9 @@
    #:synth-compile-error-form
    #:synth-compile-error-message
    #:single-float-literal
+   #:ugen-propagation-error
+   #:ugen-propagation-error-ugen
+   #:ugen-propagation-error-failures
    #:synth-build-error
    #:synth-build-error-name
    #:synth-build-error-command

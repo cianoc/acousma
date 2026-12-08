@@ -1749,7 +1749,10 @@ non-expanding input, left to right."
         (ac::canonical-forms (list g h g)))))
 
 (define-test defugen-fingerprint-in-hash
+  ;; Under :propagate :explicit, so that redefining PROBE-GAIN does not
+  ;; compile PROBE-GAIN-SYNTH again (propagation is tested in PROPAGATE-*).
   (with-scratch-ugens (probe-gain)
+   (let ((ac:*profile-overrides* '(:propagate :explicit)))
     (eval '(ac:defugen probe-gain ((x)) (* 0.5d0 x)))
     (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
     (let ((ir (ac:synthdef-ir 'probe-gain-synth))
@@ -1766,7 +1769,7 @@ non-expanding input, left to right."
         ;; A different template changes it too.
         (eval '(ac:defugen probe-gain ((x)) :version 2 (* 0.25d0 x)))
         (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
-        (isnt string= b (ac:synthdef-hash 'probe-gain-synth 64))))))
+        (isnt string= b (ac:synthdef-hash 'probe-gain-synth 64)))))))
 
 (define-test defugen-expand-nil-width-errors
   ;; A non-expanding input takes its width from the call: PICK3 needs three
@@ -1928,3 +1931,147 @@ non-expanding input, left to right."
         (true (< (search "_prev = " load) (search "update(&sh.image" load))))
       (dolist (proc '("start" "update" "prepare" "reset"))
         (is = 0 (count-of "_prev" (proc-text source proc)) "~A assigns state" proc)))))
+
+;;; Propagation (Task 13): redefining a ugen rebuilds every synthdef that
+;;; uses it, directly or through other ugens, all or nothing (spec,
+;;; "Updating ugens and synthdefs while running"). Each test removes its
+;;; ugens and synthdefs, so no later redefinition of these names sees them.
+
+(defmacro with-propagation-scratch ((&key ugens synthdefs) &body body)
+  `(unwind-protect (with-scratch-ugens ,ugens ,@body)
+     (dolist (name ',synthdefs) (remhash name ac::*synthdefs*))))
+
+(defun define-inner-outer ()
+  "INNER, 0.5 x, and OUTER, which calls it: INNER(x) + 1."
+  (eval '(ac:defugen inner ((x)) (* 0.5d0 x)))
+  (eval '(ac:defugen outer ((x)) (+ (inner x) 1d0))))
+
+(defun built-names (thunk)
+  "Calls THUNK; returns the synthdef names built meanwhile (each library
+build, alone or in a batch, asks *BUILD-FLAGS-HOOK* once per synthdef) and
+the number of `odin build` runs."
+  (let* ((names '())
+         (lock (bt2:make-lock))
+         (before (ac::odin-build-count))
+         (ac::*build-flags-hook* (lambda (name)
+                                   (bt2:with-lock-held (lock) (push name names))
+                                   '())))
+    (funcall thunk)
+    (values (sort names #'string< :key #'symbol-name)
+            (- (ac::odin-build-count) before))))
+
+(define-test propagate-rebuilds-dependents
+  (with-propagation-scratch (:ugens (inner outer) :synthdefs (prop-a prop-b prop-c))
+    (with-scratch-synthdef-cache (cache)
+      (define-inner-outer)
+      (ac::define-synthdef 'prop-a '() '((out 0 (outer (%input 0)))) :internal t)
+      (ac::define-synthdef 'prop-b '() '((out 0 (inner (%input 0)))) :internal t)
+      (ac::define-synthdef 'prop-c '() '((out 0 (* 2d0 (%input 0)))) :internal t)
+      ;; The ugens each uses, transitively.
+      (is equal '("INNER" "OUTER") (mapcar #'symbol-name (ac:synthdef-dependencies 'prop-a)))
+      (is equal '("INNER") (mapcar #'symbol-name (ac:synthdef-dependencies 'prop-b)))
+      (is equal '() (ac:synthdef-dependencies 'prop-c))
+      (let ((a (ac:synthdef-hash 'prop-a 64))
+            (b (ac:synthdef-hash 'prop-b 64))
+            (c (ac:synthdef-hash 'prop-c 64)))
+        ;; The same definition again: nothing to rebuild.
+        (multiple-value-bind (names runs)
+            (built-names (lambda () (eval '(ac:defugen inner ((x)) (* 0.5d0 x)))))
+          (is equal '() names)
+          (is = 0 runs))
+        (is string= a (ac:synthdef-hash 'prop-a 64))
+        ;; A new body: A (through OUTER) and B are rebuilt, exactly those
+        ;; two, in one batch; C is not.
+        (multiple-value-bind (names runs)
+            (built-names (lambda () (eval '(ac:defugen inner ((x)) (* 0.25d0 x)))))
+          (is equal '("PROP-A" "PROP-B") (mapcar #'symbol-name names))
+          (is = 1 runs "not one batched build"))
+        (isnt string= a (ac:synthdef-hash 'prop-a 64))
+        (isnt string= b (ac:synthdef-hash 'prop-b 64))
+        (is string= c (ac:synthdef-hash 'prop-c 64))
+        ;; Rebuilt from their source with the new INNER, and cached.
+        (true (find 0.25d0 (ir-ops (ac:synthdef-ir 'prop-a) :const) :key #'third))
+        (true (ac::cached-library (ac:synthdef-hash 'prop-a 64)))
+        (true (ac::cached-library (ac:synthdef-hash 'prop-b 64)))
+        (is equal '("INNER" "OUTER") (mapcar #'symbol-name (ac:synthdef-dependencies 'prop-a)))))))
+
+(define-test propagate-all-or-nothing
+  (with-propagation-scratch (:ugens (inner outer) :synthdefs (prop2-a prop2-b))
+    (with-scratch-synthdef-cache (cache)
+      (define-inner-outer)
+      (ac::define-synthdef 'prop2-a '() '((out 0 (outer (%input 0)))) :internal t)
+      (ac::define-synthdef 'prop2-b '() '((out 0 (inner (%input 0)))) :internal t)
+      (let ((a (ac:synthdef-hash 'prop2-a 64))
+            (b (ac:synthdef-hash 'prop2-b 64))
+            (builds (ac::odin-build-count))
+            (c (handler-case (progn (eval '(ac:defugen inner ((x) (y)) (* x y))) nil)
+                 (ac:ugen-propagation-error (e) e))))
+        (true c "no ugen-propagation-error")
+        (when c
+          (is equal "INNER" (symbol-name (ac:ugen-propagation-error-ugen c)))
+          ;; Every failing synthdef, with its error and its call site.
+          (let ((failures (remove :ugen (ac:ugen-propagation-error-failures c)
+                                  :key (lambda (f) (getf f :kind)))))
+            (is equal '("PROP2-A" "PROP2-B")
+                (mapcar (lambda (f) (symbol-name (getf f :name))) failures))
+            (is equal '((outer (%input 0))) (getf (first failures) :forms))
+            (is equal '((inner (%input 0))) (getf (second failures) :forms))
+            (dolist (f failures)
+              (true (typep (getf f :error) 'ac:synth-compile-error))))
+          ;; OUTER, which calls INNER, is broken too.
+          (let ((ugen (find :ugen (ac:ugen-propagation-error-failures c)
+                            :key (lambda (f) (getf f :kind)))))
+            (true ugen "OUTER is not listed")
+            (when ugen
+              (is equal "OUTER" (symbol-name (getf ugen :name)))
+              (is equal '((inner x)) (getf ugen :forms))))
+          ;; The message names each synthdef and form.
+          (let ((text (princ-to-string c)))
+            (dolist (part '("INNER" "PROP2-A" "PROP2-B" "(OUTER (%INPUT 0))" "(INNER (%INPUT 0))"))
+              (true (search part text) "~S not in ~A" part text))))
+        ;; Nothing changed: no build, the old hashes, the old INNER.
+        (is = builds (ac::odin-build-count))
+        (is string= a (ac:synthdef-hash 'prop2-a 64))
+        (is string= b (ac:synthdef-hash 'prop2-b 64))
+        (is = 1 (length (getf (ac:ugen-metadata 'inner) :inputs)))
+        (is equal '((* 0.5d0 x)) (ac::ugen-body (ac::find-ugen 'inner)))
+        ;; OUTER still compiles with the old INNER.
+        (ac::define-synthdef 'prop2-a '() '((out 0 (outer (%input 0)))) :internal t)
+        (is string= a (ac:synthdef-hash 'prop2-a 64))))))
+
+(define-test propagate-explicit
+  (is eq :auto (getf (ac::profile-settings :live) :propagate))
+  (is eq :explicit (getf (ac::profile-settings :installation) :propagate))
+  (fail (ac::check-profile-overrides :live '(:propagate :sometimes)))
+  (with-propagation-scratch (:ugens (inner outer) :synthdefs (prop3-a prop3-b prop3-c))
+    (with-scratch-synthdef-cache (cache)
+      (let ((ac:*profile-overrides* '(:propagate :explicit)))
+        (define-inner-outer)
+        (ac::define-synthdef 'prop3-a '() '((out 0 (outer (%input 0)))) :internal t)
+        (ac::define-synthdef 'prop3-b '() '((out 0 (inner (%input 0)))) :internal t)
+        (ac::define-synthdef 'prop3-c '() '((out 0 (* 2d0 (%input 0)))) :internal t)
+        (let ((a (ac:synthdef-hash 'prop3-a 64))
+              (b (ac:synthdef-hash 'prop3-b 64))
+              (c (ac:synthdef-hash 'prop3-c 64)))
+          ;; Redefinition records the new ugen only.
+          (multiple-value-bind (names runs)
+              (built-names (lambda () (eval '(ac:defugen inner ((x)) (* 0.25d0 x)))))
+            (is equal '() names)
+            (is = 0 runs))
+          (is equal '((* 0.25d0 x)) (ac::ugen-body (ac::find-ugen 'inner)))
+          (is string= a (ac:synthdef-hash 'prop3-a 64))
+          (is string= b (ac:synthdef-hash 'prop3-b 64))
+          ;; PROPAGATE-UGEN does the rest.
+          (multiple-value-bind (names runs)
+              (built-names (lambda () (ac:propagate-ugen 'inner)))
+            (is equal '("PROP3-A" "PROP3-B") (mapcar #'symbol-name names))
+            (is = 1 runs))
+          (isnt string= a (ac:synthdef-hash 'prop3-a 64))
+          (isnt string= b (ac:synthdef-hash 'prop3-b 64))
+          (is string= c (ac:synthdef-hash 'prop3-c 64))
+          ;; A broken change is reported by PROPAGATE-UGEN; the synthdefs keep
+          ;; their hashes.
+          (let ((a (ac:synthdef-hash 'prop3-a 64)))
+            (eval '(ac:defugen inner ((x) (y)) (* x y)))
+            (fail (ac:propagate-ugen 'inner) 'ac:ugen-propagation-error)
+            (is string= a (ac:synthdef-hash 'prop3-a 64))))))))

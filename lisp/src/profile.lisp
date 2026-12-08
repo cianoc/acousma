@@ -10,8 +10,8 @@
          (ftype function server-profile server-profile-overrides server-alive-p))
 
 (defvar *server-profiles*
-  '(:live         (:compile-jobs :auto)
-    :installation (:compile-jobs :auto))
+  '(:live         (:compile-jobs :auto :propagate :auto)
+    :installation (:compile-jobs :auto :propagate :explicit))
   "A plist from profile name to that profile's settings (a plist). Every
 profile defines every setting.")
 
@@ -22,7 +22,10 @@ profile defines every setting.")
   "A plist of settings overriding *DEFAULT-PROFILE* when no server is running.")
 
 (defvar *profile-setting-types*
-  '(:compile-jobs (or (member :auto) (integer 1)))
+  '(:compile-jobs (or (member :auto) (integer 1))
+    ;; Redefining a ugen rebuilds its dependents (:auto), or only records
+    ;; the ugen until PROPAGATE-UGEN (:explicit); see propagate.lisp.
+    :propagate (member :auto :explicit))
   "A plist from setting to the type of its values.")
 
 (defun profile-names ()
