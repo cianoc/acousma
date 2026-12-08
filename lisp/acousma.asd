@@ -41,10 +41,15 @@
                (:file "e2e-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and the
   ;; Makefile's test-lisp, which exits nonzero on an error) sees the failure.
+  ;; A BATCHED-BUILD-FALLBACK warning is an error here (see
+  ;; CALL-WITH-BATCHED-BUILD-FALLBACK-AS-ERROR).
   :perform (test-op (o c)
-             (let ((report (uiop:symbol-call :parachute :test :acousma/tests)))
-               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
-                 (error "acousma/tests failed")))))
+             (uiop:symbol-call
+              :acousma/tests :call-with-batched-build-fallback-as-error
+              (lambda ()
+                (let ((report (uiop:symbol-call :parachute :test :acousma/tests)))
+                  (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                    (error "acousma/tests failed")))))))
 
 (defsystem "acousma/realtime-tests"
   :description "Real-time smoke tests for Acousma. They open the audio device
@@ -91,10 +96,14 @@ generated from ugen metadata (run with one scratch synthdef cache)."
   :serial t
   :components ((:file "measure-tests")
                (:file "contract-tests"))
+  ;; A BATCHED-BUILD-FALLBACK warning is an error here, as in acousma/tests.
   :perform (test-op (o c)
-             (let ((measure (uiop:symbol-call :parachute :test :acousma/measure-tests))
-                   (contract (uiop:symbol-call :acousma/contract-tests :run)))
-               (unless (eq (uiop:symbol-call :parachute :status measure) :passed)
-                 (error "acousma/measure-tests failed"))
-               (unless (eq (uiop:symbol-call :parachute :status contract) :passed)
-                 (error "acousma/contract-tests failed")))))
+             (uiop:symbol-call
+              :acousma/tests :call-with-batched-build-fallback-as-error
+              (lambda ()
+                (let ((measure (uiop:symbol-call :parachute :test :acousma/measure-tests))
+                      (contract (uiop:symbol-call :acousma/contract-tests :run)))
+                  (unless (eq (uiop:symbol-call :parachute :status measure) :passed)
+                    (error "acousma/measure-tests failed"))
+                  (unless (eq (uiop:symbol-call :parachute :status contract) :passed)
+                    (error "acousma/contract-tests failed")))))))

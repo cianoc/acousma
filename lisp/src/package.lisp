@@ -58,6 +58,9 @@
    #:resolve-compile-jobs
    #:synth-build-errors
    #:synth-build-errors-failures
+   #:batched-build-fallback
+   #:batched-build-fallback-names
+   #:batched-build-fallback-error
    ;; Ugens (compiler/ugens.lisp) and their test wrappers (compiler/wrap.lisp)
    #:ugen-metadata
    #:ugen-test-synthdef

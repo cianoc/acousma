@@ -4,9 +4,9 @@
 # for 20 distinct synthdefs at 1 job and at the :auto job count (on macOS, at
 # both the utility and background QoS clamps), each synthdef in its own
 # library; then the batched variants: one library holding the same 20
-# synthdefs, the 20 split evenly into K batches built in parallel (K the
-# :auto job count), and a single evaluation built plain and as a batch of
-# one. Fails if SBCL does.
+# synthdefs, the 20 split into K batches built in parallel by
+# build-synthdefs :split t (K the :auto job count), and a single evaluation
+# built plain and as a batch of one. Fails if SBCL does.
 # Usage: tools/bench-build.sh [cache-dir]   (default build/bench-synthdefs)
 set -e
 cd "$(dirname "$0")/.."
@@ -76,28 +76,17 @@ status=0
                              internal-time-units-per-second)))
               (setf best (if best (min best ms) ms)))))
         (format t "rebuild 20, batched: ~D ms~%" best))
-      ;; The 20 split evenly into AUTO batches, built at once.
-      (let ((best nil)
-            (groups (loop for k below auto
-                          collect (loop for name in names
-                                        for i from 0
-                                        when (= k (mod i auto)) collect name))))
+      ;; The 20 split into AUTO batches, built at once (BUILD-SYNTHDEFS :SPLIT T).
+      (let ((best nil))
         (dotimes (i 3)
           (uiop:delete-directory-tree ac:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
           (ensure-directories-exist ac:*synthdef-cache-directory*)
-          (let* ((start (get-internal-real-time))
-                 (cache ac:*synthdef-cache-directory*)
-                 (threads (mapcar (lambda (group)
-                                    (bt2:make-thread
-                                     (lambda ()
-                                       (let ((ac:*synthdef-cache-directory* cache))
-                                         (ac::%build-batch group :block-size 64 :limit auto)))))
-                                  (remove nil groups))))
-            (mapc (function bt2:join-thread) threads)
+          (let ((start (get-internal-real-time)))
+            (ac:build-synthdefs names :block-size 64 :jobs auto :split t)
             (let ((ms (round (* 1000 (- (get-internal-real-time) start))
                              internal-time-units-per-second)))
               (setf best (if best (min best ms) ms)))))
-        (format t "rebuild 20, batched in ~D parallel batches: ~D ms~%" auto best))
+        (format t "rebuild 20, batched in ~D parallel batches: ~D ms~%" (min auto 20) best))
       (let ((ac::*build-qos* :utility))
         (run auto (format nil "20 synthdefs, ~D jobs~A" auto #+darwin " (utility)" #-darwin "")))
       #+darwin

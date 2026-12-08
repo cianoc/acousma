@@ -14,6 +14,20 @@
                (dolist (f failures)
                  (format s "~%~%~A" f))))))
 
+(define-condition batched-build-fallback (warning)
+  ((names :initarg :names :reader batched-build-fallback-names
+          :documentation "The batch's synthdef names, in order.")
+   (error :initarg :error :reader batched-build-fallback-error
+          :documentation "The batch's SYNTH-BUILD-ERROR."))
+  (:documentation "Signalled (with WARN) by BUILD-SYNTHDEFS when a batched
+build failed but each of its synthdefs then built on its own, so they are
+kept, each in its own library.")
+  (:report (lambda (c s)
+             (let ((names (batched-build-fallback-names c)))
+               (format s "A batched build of ~D synthdefs (~{~S~^, ~}) failed, but each built ~
+on its own; they are now in separate libraries. The batch's error:~%~A"
+                       (length names) names (batched-build-fallback-error c))))))
+
 ;;; How many jobs
 
 (defvar *cpu-count* nil "Cached by AVAILABLE-CPU-COUNT.")
@@ -68,35 +82,114 @@ their values in this one."
          (let ,(mapcar #'list vars temps)
            ,@body)))))
 
+(defun deal-into-batches (items count)
+  "ITEMS split into COUNT contiguous runs, in order, whose lengths differ by
+at most one (the longer ones first)."
+  (multiple-value-bind (size extra) (floor (length items) count)
+    (loop for k below count
+          for n = (+ size (if (< k extra) 1 0))
+          collect (subseq items 0 n)
+          do (setf items (nthcdr n items)))))
+
 (defun build-synthdefs (names &key (block-size (default-block-size))
-                                (jobs (resolve-compile-jobs (profile-setting :compile-jobs))))
+                                (jobs (resolve-compile-jobs (profile-setting :compile-jobs)))
+                                split)
   "Builds the synthdefs NAMES for BLOCK-SIZE and returns a list of (library
-hash) in the order of NAMES. Names with one hash share one build. When two
-or more hashes are not cached they are built together, in one batched
-library (%BUILD-BATCH), each under its own hash, so they share its path. If
-that build fails, they are built one by one in parallel instead (see
-BUILD-SYNTHDEFS-SEPARATELY): the ones that build are cached and the failures
-are signalled together as SYNTH-BUILD-ERRORS, each with its own error. JOBS
-(default: the :COMPILE-JOBS setting) is the limit on `odin build` runs in
-the whole process, and the size of the fallback's thread pool."
+hash) in the order of NAMES. Names with one hash share one build. By
+default, when two or more hashes are not cached they are built together, in
+one batched library (%BUILD-BATCH), each under its own hash, so they share
+its path. With SPLIT true, the uncached ones are instead dealt into (min
+JOBS <their count>) batches, contiguous runs in the order of NAMES whose
+sizes differ by at most one, built in parallel; a batch of one is a normal
+single build. If a batch fails, its synthdefs are built one by one in
+parallel instead (see BUILD-SYNTHDEFS-SEPARATELY): the ones that build are
+cached and the failures are signalled together as SYNTH-BUILD-ERRORS, each
+with its own error. A failed batch whose synthdefs all build on their own
+is reported with the warning BATCHED-BUILD-FALLBACK. JOBS (default: the
+:COMPILE-JOBS setting) is the limit on `odin build` runs in the whole
+process, the number of batches SPLIT makes at most, and the size of the
+fallback's thread pool."
   (check-type block-size (integer 1))
   (check-type jobs (integer 1))
-  (let ((pending '())                   ; (hash . name) of each uncached hash
-        (batch-error nil))
+  (let ((pending '()))                  ; (hash . name) of each uncached hash
     (dolist (name names)
       (let ((hash (synthdef-hash name block-size)))
         (unless (or (find hash pending :key #'car :test #'string=)
                     (cached-library hash))
           (push (cons hash name) pending))))
-    (when (>= (length pending) 2)
-      (handler-case (%build-batch (mapcar #'cdr (reverse pending)) :block-size block-size :limit jobs)
-        ;; Rebuilt one by one below, which names the failing synthdefs.
-        (synth-build-error (e) (setf batch-error e))))
-    ;; After a batch every hash is cached, so this builds nothing.
-    (prog1 (build-synthdefs-separately names :block-size block-size :jobs jobs)
-      (when batch-error
-        (warn "A batched build failed, but each of its synthdefs built on its own:~%~A"
-              batch-error)))))
+    (setf pending (nreverse pending))
+    (let* ((batches (cond ((and split pending) (deal-into-batches pending (min jobs (length pending))))
+                          ((>= (length pending) 2) (list pending))))
+           (failed-batches '())         ; (names . synth-build-error), each batch of two or more
+           (single-failures '())        ; SYNTH-BUILD-ERROR of each failed batch of one
+           (other-error nil)            ; (names . condition), the first other error
+           (lock (bt2:make-lock :name "acousma batch builds")))
+      (flet ((build (batch)
+               (let ((batch-names (mapcar #'cdr batch)))
+                 (handler-case
+                     (if (rest batch)
+                         (%build-batch batch-names :block-size block-size :limit jobs)
+                         (let ((hash (nth-value 1 (build-synthdef-1 (first batch-names)
+                                                                    block-size jobs))))
+                           (unless (string= hash (car (first batch)))
+                             (error "the build thread's hash ~A differs from the caller's ~A; ~
+something affecting the hash is bound differently in build threads"
+                                    hash (car (first batch))))))
+                   (synth-build-error (e)
+                     (bt2:with-lock-held (lock)
+                       (if (rest batch)
+                           ;; Rebuilt one by one below, which names the failing synthdefs.
+                           (push (cons batch-names e) failed-batches)
+                           (push e single-failures))))
+                   (error (e)
+                     (bt2:with-lock-held (lock)
+                       (setf other-error (or other-error (cons batch-names e)))))))))
+        (if (rest batches)
+            (mapc #'bt2:join-thread
+                  (mapcar (lambda (batch)
+                            (bt2:make-thread
+                             (with-captured-specials (*synthdef-cache-directory*
+                                                      *extra-odin-flags* *build-flags-hook*
+                                                      *build-qos* *odin-path*)
+                               (build batch))
+                             :name "acousma synthdef batch build"))
+                          batches))
+            (mapc #'build batches)))
+      (when other-error
+        (error "Building ~:[synthdef~;the batch of~] ~{~S~^, ~} failed: ~A"
+               (rest (car other-error)) (car other-error) (cdr other-error)))
+      ;; After the batches every other hash is cached, so this builds only
+      ;; the synthdefs of failed batches. A failed batch of one is not rebuilt.
+      (flet ((name-of (name) (%synthdef-name (find-synthdef name))))
+        (let* ((failed-hashes (loop for batch in batches
+                                    when (and (null (rest batch))
+                                              (member (name-of (cdr (first batch))) single-failures
+                                                      :key #'synth-build-error-name))
+                                      collect (car (first batch))))
+               (rest-names (remove-if (lambda (name)
+                                        (member (synthdef-hash name block-size) failed-hashes
+                                                :test #'string=))
+                                      names))
+               (failures single-failures)
+               (results (handler-case
+                            (build-synthdefs-separately rest-names :block-size block-size :jobs jobs)
+                          (synth-build-errors (e)
+                            (setf failures (append (synth-build-errors-failures e) failures))
+                            nil)))
+               (symbols (mapcar #'name-of names)))
+          (dolist (batch (sort failed-batches #'<
+                               :key (lambda (b) (position (first (car b)) names))))
+            (unless (some (lambda (f)
+                            (member (synth-build-error-name f) (mapcar #'name-of (car batch))))
+                          failures)
+              (warn 'batched-build-fallback
+                    :names (mapcar #'name-of (car batch)) :error (cdr batch))))
+          (when failures
+            (error 'synth-build-errors
+                   :failures (sort failures #'<
+                                   :key (lambda (f)
+                                          (or (position (synth-build-error-name f) symbols) 0)))))
+          results)))))
 
 (defun build-synthdefs-separately (names &key (block-size (default-block-size))
                                            (jobs (resolve-compile-jobs (profile-setting :compile-jobs))))

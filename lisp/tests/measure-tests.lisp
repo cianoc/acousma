@@ -940,6 +940,33 @@ LIB holds no descriptor HASH."
      (unwind-protect (progn ,@body)
        (am:close-synthdef-library ,var))))
 
+(defun check-renders-like-singles (names results cache frames)
+  "Checks that each (library hash) of RESULTS, BUILD-SYNTHDEFS's for NAMES,
+holds NAMES's hash and renders FRAMES frames bit for bit like a single build
+of it in a cache of its own (under CACHE), and not silently."
+  (let ((singles (let ((ac:*synthdef-cache-directory* (merge-pathnames "singles/" cache)))
+                   (mapcar (lambda (name) (ac:build-synthdef name :block-size 64)) names))))
+    (loop for name in names
+          for (library hash) in results
+          for single in singles
+          do (is string= (ac::synthdef-hash name 64) hash)
+             (with-harness-library (batch library)
+               (with-harness-library (one single)
+                 (let ((want (render-batch-def one hash name frames))
+                       (got (render-batch-def batch hash name frames)))
+                   (true got "~A: the batch library holds no descriptor ~A" name hash)
+                   (true want "~A: the single library holds no descriptor ~A" name hash)
+                   (when (and got want)
+                     (is = (length want) (length got))
+                     (loop for w in want
+                           for g in got
+                           for mismatches = (loop for i below frames
+                                                  count (/= (ac::double-bits (aref w i))
+                                                            (ac::double-bits (aref g i))))
+                           do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
+                              (true (> (reduce #'max g :key #'abs) 0.01d0)
+                                    "~A output is silent" name)))))))))
+
 (define-test batch-build-five
   (at::with-scratch-synthdef-cache (cache)
     (let* ((names (define-batch-five))
@@ -951,29 +978,32 @@ LIB holds no descriptor HASH."
       (is = 5 (length results))
       (is = 1 (length (remove-duplicates (mapcar #'first results) :test #'equal))
           "the five do not share one library")
-      ;; Single builds, in a cache of their own, to compare with.
-      (let ((singles (let ((ac:*synthdef-cache-directory* (merge-pathnames "singles/" cache)))
-                       (mapcar (lambda (name) (ac:build-synthdef name :block-size 64)) names))))
-        (loop for name in names
-              for (library hash) in results
-              for single in singles
-              do (is string= (ac::synthdef-hash name 64) hash)
-                 (with-harness-library (batch library)
-                   (with-harness-library (one single)
-                     (let ((want (render-batch-def one hash name frames))
-                           (got (render-batch-def batch hash name frames)))
-                       (true got "~A: the batch library holds no descriptor ~A" name hash)
-                       (true want "~A: the single library holds no descriptor ~A" name hash)
-                       (when (and got want)
-                         (is = (length want) (length got))
-                         (loop for w in want
-                               for g in got
-                               for mismatches = (loop for i below frames
-                                                      count (/= (ac::double-bits (aref w i))
-                                                                (ac::double-bits (aref g i))))
-                               do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
-                                  (true (> (reduce #'max g :key #'abs) 0.01d0)
-                                        "~A output is silent" name)))))))))))
+      (check-renders-like-singles names results cache frames))))
+
+(define-test batch-build-split
+  ;; :SPLIT T at 2 jobs: four uncached synthdefs in two batches of two.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (subseq (define-batch-five) 1))
+           (before (getf (ac:build-statistics) :builds))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 2 :split t))
+           (libraries (remove-duplicates (mapcar #'first results) :test #'equal)))
+      (is = 2 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (ac:build-statistics) :builds) before))
+      (is = 4 (length results))
+      (is = 2 (length libraries) "~D libraries" (length libraries))
+      (dolist (library libraries)
+        (is = 2 (count library results :key #'first :test #'equal)))
+      ;; Contiguous runs, in the order of NAMES.
+      (is equal (first (first results)) (first (second results)))
+      (is equal (first (third results)) (first (fourth results)))
+      (check-renders-like-singles names results cache 48000))))
+
+(define-test batch-build-default-is-one-batch
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (subseq (define-batch-five) 1))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 2)))
+      (is = 4 (length results))
+      (is = 1 (length (remove-duplicates (mapcar #'first results) :test #'equal))))))
 
 (define-test batch-cache-hit
   (at::with-scratch-synthdef-cache (cache)

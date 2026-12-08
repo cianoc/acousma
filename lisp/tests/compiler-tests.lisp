@@ -652,6 +652,90 @@ string) of UGEN's metadata."
           (true (probe-file (ac:build-synthdef (third names) :block-size 64)))
           (is = 0 (- (ac::odin-build-count) before)))))))
 
+(define-test split-batches-of-three-at-two-jobs
+  ;; :SPLIT T deals three into two contiguous batches: PAR-0 and PAR-1 in
+  ;; one library, PAR-2 alone, built as a normal single build.
+  (let ((names (define-distinct-tones 3)))
+    (with-scratch-synthdef-cache (cache)
+      (let* ((before (ac::odin-build-count))
+             (results (ac:build-synthdefs names :block-size 64 :jobs 2 :split t)))
+        (is = 2 (- (ac::odin-build-count) before) "odin build ran ~D times"
+            (- (ac::odin-build-count) before))
+        (is = 3 (length results))
+        (is equal (first (first results)) (first (second results)))
+        (false (equal (first (first results)) (first (third results))))
+        (true (search (second (third results)) (namestring (first (third results))))
+              "~A is not PAR-2's own library" (first (third results)))
+        (true (every (lambda (r) (probe-file (first r))) results))))))
+
+;;; A batch that fails although each of its synthdefs builds on its own:
+;;; BATCHED-BUILD-FALLBACK, a warning, which the test runner makes an error.
+
+(defun make-batched-build-fallback ()
+  (make-condition 'ac:batched-build-fallback
+                  :names '(foo bar baz)
+                  :error (make-condition 'ac:synth-build-error
+                                         :name "batch of FOO BAR BAZ"
+                                         :command '("odin" "build")
+                                         :output "batch_only_failure: undeclared name")))
+
+(define-test batched-build-fallback-report
+  (let* ((c (make-batched-build-fallback))
+         (report (let ((*package* (find-package '#:acousma/tests)))
+                   (princ-to-string c))))
+    (true (typep c 'warning))
+    (is equal '(foo bar baz) (ac:batched-build-fallback-names c))
+    (true (typep (ac:batched-build-fallback-error c) 'ac:synth-build-error))
+    (true (search "A batched build of 3 synthdefs (FOO, BAR, BAZ) failed, but each built on its own; they are now in separate libraries. The batch's error:"
+                  report)
+          "report: ~A" report)
+    (true (search "batch_only_failure: undeclared name" report) "report: ~A" report)))
+
+(define-test batched-build-fallback-from-build-synthdefs
+  ;; The flags hook breaks only its first two calls, the batch's (one per
+  ;; synthdef), so the batch fails and each then builds on its own.
+  (let ((names (define-distinct-tones 2)))
+    (with-scratch-synthdef-cache (cache)
+      (let* ((calls 0)
+             (lock (bt2:make-lock))
+             (ac::*build-flags-hook*
+               (lambda (name)
+                 (declare (ignore name))
+                 (and (<= (bt2:with-lock-held (lock) (incf calls)) 2)
+                      '("-definitely-not-a-flag"))))
+             (warnings '())
+             (results (handler-bind ((ac:batched-build-fallback
+                                       (lambda (w)
+                                         (push w warnings)
+                                         (muffle-warning w))))
+                        (ac:build-synthdefs names :block-size 64 :jobs 2))))
+        (is = 1 (length warnings))
+        (when warnings
+          (is equal names (ac:batched-build-fallback-names (first warnings)))
+          (true (search "definitely-not-a-flag"
+                        (ac:synth-build-error-output
+                         (ac:batched-build-fallback-error (first warnings))))))
+        (is = 2 (length results))
+        (is = 2 (length (remove-duplicates (mapcar #'first results) :test #'equal))
+            "not in separate libraries")
+        (true (every (lambda (r) (probe-file (first r))) results))))))
+
+(define-test batched-build-fallback-is-an-error-under-the-tests
+  (let ((c (make-batched-build-fallback)))
+    ;; Without the runner's escalation it is an ordinary warning.
+    (is eq nil (handler-bind ((ac:batched-build-fallback #'muffle-warning))
+                 (warn c)))
+    (fail (call-with-batched-build-fallback-as-error (lambda () (warn c))) error)
+    (let ((e (handler-case (call-with-batched-build-fallback-as-error (lambda () (warn c)))
+               (error (e) e))))
+      (true (and e (search "batch_only_failure" (princ-to-string e)))))
+    ;; Other warnings pass through it.
+    (is eq :done (call-with-batched-build-fallback-as-error
+                  (lambda ()
+                    (handler-bind ((warning #'muffle-warning))
+                      (warn "something else"))
+                    :done)))))
+
 ;;; Fix round 1: one process-wide limit, a checked worker hash, profile values.
 
 (define-test builds-share-one-process-wide-limit
