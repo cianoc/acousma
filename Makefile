@@ -171,9 +171,13 @@ bench-build: check-sbcl engine client
 # package) and test-lisp (acousma/tests, measure, contract), each run even if
 # an earlier one failed, then a summary listing each as passed, failed or
 # skipped (its build step failed). Each build step runs once; exits nonzero
-# if any suite failed or was skipped (tools/run-tests.sh).
+# if any suite failed or was skipped (tools/run-tests.sh). The recipe names
+# make through SUBMAKE, not $(MAKE): a recipe that mentions $(MAKE) runs even
+# under `make -n`, which would run every suite; this way `make -n test` only
+# prints it. (So `make -j test` does not pass its job slots to the sub-makes.)
+SUBMAKE := $(MAKE)
 test:
-	MAKE='$(MAKE)' ODIN='$(ODIN)' SBCL='$(SBCL)' COLLECTION='$(COLLECTION)' \
+	MAKE='$(SUBMAKE)' ODIN='$(ODIN)' SBCL='$(SBCL)' COLLECTION='$(COLLECTION)' \
 	  TEST_PKGS='$(TEST_PKGS)' tools/run-tests.sh
 
 clean:

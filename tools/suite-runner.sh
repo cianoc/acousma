@@ -19,40 +19,47 @@ _summary_line() {
 "
 }
 
+# Their variables are prefixed _rs_ (POSIX sh has no local), so that a suite
+# command written as a shell function does not overwrite them by accident.
+
 build_step() {
-	name=$1
+	_rs_name=$1
 	shift
-	echo "== build $name"
+	echo "== build $_rs_name"
 	if "$@"; then
 		:
 	else
-		echo "== build $name failed" >&2
-		_failed_steps="$_failed_steps $name"
+		echo "== build $_rs_name failed" >&2
+		_failed_steps="$_failed_steps $_rs_name"
 		_status=1
 	fi
 }
 
 run_suite() {
-	name=$1
-	deps=$2
+	_rs_name=$1
+	_rs_deps=$2
 	shift 2
-	missing=''
-	for d in $deps; do
+	_rs_missing=''
+	for _rs_d in $_rs_deps; do
 		case " $_failed_steps " in
-		*" $d "*) missing="$missing $d" ;;
+		*" $_rs_d "*) _rs_missing="$_rs_missing $_rs_d" ;;
 		esac
 	done
-	if [ -n "$missing" ]; then
-		echo "== skip $name: build step${missing# } failed"
-		_summary_line "skipped  $name (build step failed:$missing)"
+	if [ -n "$_rs_missing" ]; then
+		case "$_rs_missing" in
+		' '*' '*) _rs_steps='build steps' ;;
+		*) _rs_steps='build step' ;;
+		esac
+		echo "== skip $_rs_name: $_rs_steps failed:$_rs_missing"
+		_summary_line "skipped  $_rs_name ($_rs_steps failed:$_rs_missing)"
 		_status=1
 		return 0
 	fi
-	echo "== suite $name"
+	echo "== suite $_rs_name"
 	if "$@"; then
-		_summary_line "passed   $name"
+		_summary_line "passed   $_rs_name"
 	else
-		_summary_line "failed   $name"
+		_summary_line "failed   $_rs_name"
 		_status=1
 	fi
 }

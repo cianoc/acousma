@@ -3,7 +3,9 @@
 # earlier one failed, and ends with a summary (see tools/suite-runner.sh).
 # A suite whose build step failed is skipped and marked so. Exits nonzero if
 # any suite failed or was skipped. The Makefile passes MAKE, ODIN, SBCL,
-# COLLECTION and TEST_PKGS.
+# COLLECTION and TEST_PKGS. ODIN and SBCL are split into words, as make
+# splits $(ODIN) and $(SBCL), so they may carry arguments (SBCL='sbcl
+# --dynamic-space-size 8Gb').
 cd "$(dirname "$0")/.." || exit 1
 . tools/suite-runner.sh
 : "${MAKE:=make}" "${ODIN:=odin}" "${SBCL:=sbcl}" "${COLLECTION:=-collection:engine=engine}"
@@ -15,7 +17,8 @@ LISP_DEPS='check-sbcl engine client harness fixtures'
 # systems' test-op do) after loading SYSTEM; fails if it or the check run
 # after it did not pass, or on any error.
 lisp_suite() {
-	"$SBCL" --noinform --non-interactive \
+	# $SBCL unquoted on purpose: split into the command and its arguments.
+	$SBCL --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval "(handler-case (asdf:load-system \"$1\") (error (e) (format *error-output* \"~&run-tests: ~A~%\" e) (uiop:quit 1)))" \
 	  --eval "(uiop:quit (handler-case (if (uiop:symbol-call :acousma/test-run :run-named-suites \"$2\") 1 0) (error (e) (format *error-output* \"~&run-tests: ~A~%\" e) 1)))"
@@ -30,7 +33,8 @@ for step in fpenv engine client harness fixtures; do
 done
 
 for p in $TEST_PKGS; do
-	run_suite "odin $p" "$ODIN_DEPS" "$ODIN" test "$p" $COLLECTION
+	# $ODIN unquoted on purpose, like $SBCL above.
+	run_suite "odin $p" "$ODIN_DEPS" $ODIN test "$p" $COLLECTION
 done
 
 run_suite 'lisp acousma/tests' "$LISP_DEPS" lisp_suite acousma/tests acousma/tests

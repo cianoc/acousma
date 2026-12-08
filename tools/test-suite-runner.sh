@@ -19,7 +19,7 @@ out=$( (
 ) 2>&1 )
 status=$?
 [ "$status" -ne 0 ] || fail "exit code 0 with a failed suite and a failed build"
-for want in second-ran needs-good-ran \
+for want in second-ran needs-good-ran '== skip needs-bad: build step failed: bad' \
 	'failed   first' 'passed   second' 'skipped  needs-bad (build step failed: bad)' 'passed   needs-good'; do
 	case "$out" in
 	*"$want"*) ;;
@@ -44,14 +44,38 @@ out=$( (
 [ $? -ne 0 ] || fail "exit code 0 with a failed suite"
 case "$out" in *second-ran*) ;; *) fail "the second suite did not run:" ;; esac
 
-# Only a failed build: its suite skipped, nonzero.
+# Only a failed build, with no suite: nonzero from the build step itself.
 out=$( (
 	. tools/suite-runner.sh
 	build_step bad false
+	suite_summary
+) 2>&1 )
+[ $? -ne 0 ] || fail "exit code 0 after a failed build step"
+
+# Only a skip (its step marked failed without build_step): nonzero from the
+# skip itself.
+out=$( (
+	. tools/suite-runner.sh
+	_failed_steps=' bad'
 	run_suite needs-bad 'bad' true
 	suite_summary
 ) 2>&1 )
-[ $? -ne 0 ] || fail "exit code 0 with a suite skipped by a failed build"
+[ $? -ne 0 ] || fail "exit code 0 with a skipped suite"
+
+# Two failed steps: plural, every step named, in the skip and the summary.
+out=$( (
+	. tools/suite-runner.sh
+	build_step a false
+	build_step b false
+	run_suite x 'a b' true
+	suite_summary
+) 2>&1 )
+for want in '== skip x: build steps failed: a b' 'skipped  x (build steps failed: a b)'; do
+	case "$out" in
+	*"$want"*) ;;
+	*) fail "output does not contain '$want':" ;;
+	esac
+done
 
 # Everything passes: zero.
 out=$( (
