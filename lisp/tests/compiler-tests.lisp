@@ -130,7 +130,7 @@
     (let* ((go (bt2:make-semaphore :name "test start"))
            (threads
              (loop repeat 6
-                   collect (bt2:make-thread
+                   collect (acousma/test-run:make-test-thread
                             (lambda ()
                               (let ((ac:*synthdef-cache-directory* cache))
                                 (bt2:wait-on-semaphore go)
@@ -138,7 +138,7 @@
                                   (error (e) e))))
                             :name "test build")))
            (results (progn (bt2:signal-semaphore go :count 6)
-                           (mapcar #'bt2:join-thread threads))))
+                           (mapcar #'acousma/test-run:join-test-thread threads))))
       (true (every #'pathnamep results) "a build failed: ~{~A~^; ~}"
             (remove-if #'pathnamep results))
       (when (every #'pathnamep results)
@@ -796,12 +796,14 @@ added to the test running it or that test's report."
       (is eq :passed (status report)))))
 
 (define-test run-suites-reports-fallbacks-and-goes-on
-  ;; Two suites: the probe (a fallback inside a test), then a fallback
-  ;; outside any test followed by a passing suite. Every suite runs; the
-  ;; probe's suite and the check run last fail.
+  ;; Three suites: the probe (a fallback inside a test), one that signals an
+  ;; error, then a fallback outside any test followed by a passing suite.
+  ;; Every suite runs; the probe's suite, the broken one and the check run
+  ;; last fail.
   (let ((ran '()))
     (let ((failed (let ((*parent* nil) (*context* nil)
-                        (*standard-output* (make-broadcast-stream)))
+                        (*standard-output* (make-broadcast-stream))
+                        (*error-output* (make-broadcast-stream)))
                     (acousma/test-run:run-suites
                      (list "probe"
                            (lambda ()
@@ -809,13 +811,49 @@ added to the test running it or that test's report."
                              (test (find-test 'fallback-probe
                                               (find-package '#:acousma/test-run-probes))
                                    :report 'quiet)))
+                     (list "broken"
+                           (lambda ()
+                             (push :broken ran)
+                             (error "a suite that cannot start")))
                      (list "outside"
                            (lambda ()
                              (push :outside ran)
                              (warn (make-batched-build-fallback))
                              (test 'batched-build-fallback-report :report 'quiet)))))))
-      (is equal '(:outside :probe) ran)
-      (is equal '("probe" "no batched-build fallback outside tests") failed))))
+      (is equal '(:outside :broken :probe) ran)
+      (is equal '("probe" "broken" "no batched-build fallback outside tests") failed))))
+
+(define-test fallback-thread-probe
+  :home (find-package '#:acousma/test-run-probes)
+  ;; A fallback in a test thread, which the join signals again here.
+  (is eq :thread-done
+      (acousma/test-run:join-test-thread
+       (acousma/test-run:make-test-thread
+        (lambda ()
+          (warn (make-batched-build-fallback))
+          :thread-done)))))
+
+(define-test fallback-in-a-test-thread-fails-the-test
+  (destructuring-bind (report records)
+      (acousma/test-run:call-with-batched-build-fallbacks-recorded
+       (lambda ()
+         (list (run-inner-test (find-test 'fallback-thread-probe
+                                          (find-package '#:acousma/test-run-probes)))
+               acousma/test-run:*batched-build-fallbacks*)))
+    (is eq :failed (status report))
+    (let ((failed (failed-descriptions report)))
+      (is = 1 (length failed) "failed results: ~S" failed)
+      (when failed
+        (dolist (part '("FOO" "BAR" "BAZ" "batch_only_failure: undeclared name"))
+          (true (search part (first failed)) "~S not in ~A" part (first failed)))))
+    ;; The thread's value came back: the IS in the probe passed.
+    (is = 1 (count-if (lambda (r) (and (not (typep r 'test-result))
+                                       (eq :passed (status r))))
+                      (results report)))
+    (is = 1 (length records))
+    (when records
+      (is equal '(foo bar baz) (first (first records)))
+      (is eq 'fallback-thread-probe (third (first records))))))
 
 (define-test other-warnings-pass-the-fallback-handler
   ;; The muffling handler is outside, so the runner's handler sees the
@@ -912,12 +950,12 @@ added to the test running it or that test's report."
       (ac:reset-build-statistics)
       (let* ((cache-dir ac:*synthdef-cache-directory*)
              (threads (mapcar (lambda (names)
-                                (bt2:make-thread
+                                (acousma/test-run:make-test-thread
                                  (lambda ()
                                    (let ((ac:*synthdef-cache-directory* cache-dir))
                                      (ac::build-synthdefs-separately names :block-size 64 :jobs 2)))))
                               (list a b)))
-             (results (mapcar #'bt2:join-thread threads))
+             (results (mapcar #'acousma/test-run:join-test-thread threads))
              (max (getf (ac:build-statistics) :max-concurrent)))
         (is = 4 (length (first results)))
         (is = 4 (length (second results)))
@@ -940,12 +978,12 @@ added to the test running it or that test's report."
       (let* ((cache-dir ac:*synthdef-cache-directory*)
              (before (getf (ac:build-statistics) :builds))
              (threads (mapcar (lambda (names)
-                                (bt2:make-thread
+                                (acousma/test-run:make-test-thread
                                  (lambda ()
                                    (let ((ac:*synthdef-cache-directory* cache-dir))
                                      (ac:build-synthdefs names :block-size 64 :jobs 2)))))
                               groups))
-             (results (mapcar #'bt2:join-thread threads))
+             (results (mapcar #'acousma/test-run:join-test-thread threads))
              (stats (ac:build-statistics)))
         (is = 3 (- (getf stats :builds) before) "odin build ran ~D times"
             (- (getf stats :builds) before))
