@@ -12,8 +12,15 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.13.0"
+(defparameter *compiler-version* "0.14.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
+
+(defvar *vectorize-across-time* t
+  "True (the default) to emit each stateless (:vector) region of a synthdef
+as a #simd[4]f64 loop across time, between scalar prologue and epilogue
+loops; NIL to emit every region as one scalar loop. Part of the synthdef
+hash, so the two builds are cached apart; read when the hash is computed
+and the source emitted, in the same thread.")
 
 ;;; Odin text helpers
 
@@ -61,7 +68,7 @@ digits becomes _, and a leading digit gets a s_ prefix."
 
 (defparameter *reserved-operator-names*
   (append '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT" "LET" "LET*" "PI"
-            "CHAN" "MIX" "SPLAY" "PACK")
+            "CHAN" "MIX" "SPLAY" "PACK" "Z1" "FB" "FB-VAR")
           (mapcar #'first *expression-operators*))
   "Names a ugen cannot take (see REGISTER-UGEN).")
 

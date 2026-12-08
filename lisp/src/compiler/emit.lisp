@@ -18,7 +18,14 @@
 ;;;; UPDATE recomputes the block values and block-rate coefficients, kept in
 ;;;; the state, after an event for a parameter they depend on; PROCESS splits
 ;;;; the block at each parameter event (the event's frac is ignored in this
-;;;; plan) and runs SEGMENT, one fused per-sample loop, over each piece.
+;;;; plan) and runs SEGMENT over each piece [from, to): one fused loop per
+;;;; region (loop-ir.lisp), its state loaded before the loop and stored after
+;;;; it. A :per-sample region is a scalar loop. A :vector region, when
+;;;; *VECTORIZE-ACROSS-TIME*, is a scalar prologue up to the next multiple of
+;;;; 4 from the block start, a #simd[4]f64 loop (four samples of a channel at
+;;;; a time, every operation the scalar code's, in its order, lane by lane;
+;;;; libm functions are called on each lane), and a scalar epilogue; else
+;;;; one scalar loop like a :per-sample one.
 ;;;;
 ;;;; Every node's value is the local n<id>, except in UPDATE, which reads
 ;;;; parameters as s.p[index] and block values as s.n<id>. A node of width N
@@ -61,13 +68,29 @@ expressions ARGS. (The libm functions are declared by EMIT-HEADER as m_<name>.)"
       ;; Where c is not 0 (NaN is not 0); both a and b are already computed.
       (:if (format nil "(~A if ~A != 0 else ~A)" (second args) (first args) (third args))))))
 
-(defun node-expression (op args)
+(defun vector-expression-code (op args)
+  "The Odin expression of OP over the f64x4 (#simd[4]f64) operand
+expressions ARGS, lane by lane the same operations as EXPRESSION-CODE's.
+(The helpers are declared by EMIT-HEADER.)"
+  (flet ((compare (lanes)
+           (format nil "intrinsics.simd_select(intrinsics.simd_lanes_~A(~A, ~A), f64x4(1), f64x4(0))"
+                   lanes (first args) (second args))))
+    (ecase op
+      ((:min :max) (format nil "ieee_~(~A~)4(~A, ~A)" op (first args) (second args)))
+      (:abs (format nil "intrinsics.simd_abs(~A)" (first args)))
+      ((:floor :sqrt :sin :cos :tan :exp :log) (format nil "m_~(~A~)4(~A)" op (first args)))
+      (:< (compare "lt")) (:<= (compare "le")) (:> (compare "gt")) (:>= (compare "ge"))
+      (:= (compare "eq")) (:/= (compare "ne"))
+      (:if (format nil "intrinsics.simd_select(intrinsics.simd_lanes_ne(~A, f64x4(0)), ~A, ~A)"
+                   (first args) (second args) (third args))))))
+
+(defun node-expression (op args &key vector)
   "The Odin expression of the arithmetic or expression-language IR op OP
-over the operand expressions ARGS."
+over the operand expressions ARGS: f64, or f64x4 when VECTOR."
   (case op
     (:neg (format nil "(-~A)" (first args)))
     ((:+ :- :* :/) (format nil "(~A ~A ~A)" (first args) (symbol-name op) (second args)))
-    (t (expression-code op args))))
+    (t (if vector (vector-expression-code op args) (expression-code op args)))))
 
 (defun node-ugen-code (lir id k ref)
   "For channel K of the ugen node ID: (values coefficient-lines sample-lines),
@@ -90,6 +113,40 @@ the loop IR.)"
             (values (localize base coefficient-lines)
                     (localize base sample-lines))))))))
 
+(defun scalar-node-lines (lir id k ref)
+  "The per-sample lines of channel K of the :sample node ID, one sample at
+index i, with operands (FUNCALL REF operand-id channel)."
+  (destructuring-bind (op &rest operands) (rest (loop-ir-node lir id))
+    (let ((base (channel-base lir id k)))
+      (cond ((eq op :input) (list (format nil "~A := i~D[i]" base (first operands))))
+            ((find-ugen-by-op op)
+             (multiple-value-bind (coefficient-lines sample-lines) (node-ugen-code lir id k ref)
+               (append (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
+                         coefficient-lines)
+                       sample-lines)))
+            ;; z1: the value kept from the last sample, then keep this one's.
+            ((eq op :z1) (list (format nil "~A := ~A_prev" base base)
+                               (format nil "~A_prev = ~A" base (funcall ref (first operands) k))))
+            ;; fb: the variable is its form's value kept from the last
+            ;; sample; the form stores its value there after every reader.
+            ((eq op :fb-var) (list (format nil "~A := ~A_prev" base base)))
+            ((eq op :fb) (list (format nil "~A := ~A" base (funcall ref (second operands) k))
+                               (format nil "~A_prev = ~A" (channel-base lir (first operands) k) base)))
+            (t (list (format nil "~A := ~A" base
+                             (node-expression op (mapcar (lambda (o) (funcall ref o k)) operands)))))))))
+
+(defun vector-node-lines (lir id k ref)
+  "The lines of channel K of the node ID of a :vector region on four
+samples, from index i: f64x4 values, operands (FUNCALL REF operand-id
+channel)."
+  (destructuring-bind (op &rest operands) (rest (loop-ir-node lir id))
+    (let ((base (channel-base lir id k)))
+      (if (eq op :input)
+          (list (format nil "~A := intrinsics.unaligned_load((^f64x4)(&i~D[i]))" base (first operands)))
+          (list (format nil "~A := ~A" base
+                        (node-expression op (mapcar (lambda (o) (funcall ref o k)) operands)
+                                         :vector t)))))))
+
 (defun emit-lines (stream indent lines)
   (dolist (line lines)
     (dotimes (i indent) (write-char #\Tab stream))
@@ -102,9 +159,23 @@ written $name in the templates of EMIT-SYNTHDEF-BODY."
     (loop for ch across template
           do (if (char= ch #\$) (write-string prefix s) (write-char ch s)))))
 
-(defun emit-header (stream libm-functions)
+(defun vector-libm-functions (lir)
+  "The names of the libm functions the vectorised regions of the loop IR LIR
+call (none unless *VECTORIZE-ACROSS-TIME*), sorted."
+  (and *vectorize-across-time*
+       (sort (remove-duplicates
+              (loop for region in (loop-ir-regions lir)
+                    when (eq (region-kind region) :vector)
+                      append (loop for id in (region-nodes region)
+                                   for f = (libm-function-of-op (second (loop-ir-node lir id)))
+                                   when f collect (string-downcase (symbol-name f))))
+              :test #'string=)
+             #'string<)))
+
+(defun emit-header (stream libm-functions &optional vector-libm-functions)
   "The package clause, the import and the libm declarations of LIBM-FUNCTIONS
-(names, as LIBM-FUNCTIONS-USED gives them)."
+(names, as LIBM-FUNCTIONS-USED gives them), and the four-lane versions of
+VECTOR-LIBM-FUNCTIONS (as VECTOR-LIBM-FUNCTIONS gives them)."
   (format stream "// Generated by the Acousma Lisp compiler ~A. Do not edit.~%" *compiler-version*)
   (format stream "package synth~%~%")
   (format stream "import \"engine:abi\"~%import \"base:intrinsics\"~%~%")
@@ -127,12 +198,28 @@ written $name in the templates of EMIT-SYNTHDEF-BODY."
   ;; comment).
   (format stream "opaque :: #force_inline proc \"contextless\" (x: f64) -> f64 {~%")
   (format stream "	y := x~%	return intrinsics.volatile_load(&y)~%}~%~%")
+  ;; Four samples of a channel, for :vector regions (see the file comment),
+  ;; and ieee_min and ieee_max on them: the same selects, lane by lane.
+  (format stream "f64x4 :: #simd[4]f64~%~%")
+  (dolist (op '("min" "max"))
+    (format stream "ieee_~A4 :: #force_inline proc \"contextless\" (a, b: f64x4) -> f64x4 {~%" op)
+    (format stream "	ties := intrinsics.simd_select(intrinsics.simd_lanes_eq(a, b), transmute(f64x4)(transmute(#simd[4]u64)a ~A transmute(#simd[4]u64)b), a + b)~%"
+            (if (string= op "min") "|" "&"))
+    (format stream "	return intrinsics.simd_select(intrinsics.simd_lanes_~A(a, b), a, intrinsics.simd_select(intrinsics.simd_lanes_~A(b, a), b, ties))~%}~%~%"
+            (if (string= op "min") "lt" "gt") (if (string= op "min") "lt" "gt")))
   (when libm-functions
     (format stream "foreign import libm \"system:m\"~%~%")
     (format stream "@(default_calling_convention = \"c\")~%foreign libm {~%")
     (dolist (f libm-functions)
       (format stream "	@(link_name = \"~A\") m_~A :: proc(x: f64) -> f64 ---~%" f f))
-    (format stream "}~%~%")))
+    (format stream "}~%~%")
+    ;; A libm function on four lanes: the scalar function on each lane, so
+    ;; every lane gets exactly the scalar code's result.
+    (dolist (f vector-libm-functions)
+      (format stream "m_~A4 :: #force_inline proc \"contextless\" (x: f64x4) -> f64x4 {~%	y := x~%" f)
+      (dotimes (lane 4)
+        (format stream "	y = intrinsics.simd_replace(y, ~D, m_~A(intrinsics.simd_extract(x, ~D)))~%" lane f lane))
+      (format stream "	return y~%}~%~%"))))
 
 (defun emit-descriptor-table (stream descriptor-variables)
   "The exported synth_descriptors listing DESCRIPTOR-VARIABLES (names)."
@@ -146,7 +233,7 @@ written $name in the templates of EMIT-SYNTHDEF-BODY."
   "Writes the Odin source of a library holding synthdef NAME (a string),
 whose LOOP-IR is LOWER-TO-LOOP-IR's, to STREAM. HASH is the 64-digit hex
 content hash."
-  (emit-header stream (libm-functions-used (loop-ir-ir loop-ir)))
+  (emit-header stream (libm-functions-used (loop-ir-ir loop-ir)) (vector-libm-functions loop-ir))
   (let ((descriptor (emit-synthdef-body stream :name name :loop-ir loop-ir :num-outputs num-outputs
                                                :hash hash :block-size block-size)))
     (emit-descriptor-table stream (list descriptor))))
@@ -181,7 +268,6 @@ library."
                                  (t (channel-base lir id k)))))))
          (load-coefficients (loop-ir-load-coefficient-fields lir))
          (update-coefficients (loop-ir-update-coefficient-fields lir))
-         (ugen-state (loop-ir-ugen-state-fields lir))
          (initial-values (loop-ir-state-initial-values lir))
          (shared-fields (loop-ir-shared-fields lir))
          (state-fields (loop-ir-state-fields lir)))
@@ -327,14 +413,14 @@ library."
                (out "	}~%"))
       (out "}~%~%")
 
-      ;; SEGMENT: the fused per-sample loop over [from, to).
+      ;; SEGMENT: one fused loop per region over [from, to).
       (out "$segment :: #force_inline proc \"contextless\" (s: ^$State, sh: ^$Shared, ctx: ^abi.Process_Ctx, from, to: int) {~%")
       (out "	sr := sh.sample_rate~%")
       (loop for c below num-outputs
             do (out "	o~D := ctx.outputs[~D]~%" c c))
       (dolist (k (sort (mapcar #'third inputs) #'<))
         (out "	i~D := ctx.inputs[~D]~%" k k))
-      ;; Values from the slower phases, read by the loop.
+      ;; Values from the slower phases, read by the loops.
       (dolist (i (sort (loop-ir-segment-reads lir) #'<))
         (let ((node (loop-ir-node lir i)))
           (ecase (aref rates i)
@@ -346,31 +432,71 @@ library."
             (:sample))))
       (dolist (f load-coefficients) (out "	~A := sh.~A~%" f f))
       (dolist (f update-coefficients) (out "	~A := s.~A~%" f f))
-      (dolist (f ugen-state) (out "	~A := s.~A~%" f f))
-      (out "	for i in from ..< to {~%")
-      (dolist (id (loop-ir-segment lir))
-        (destructuring-bind (op &rest operands) (rest (loop-ir-node lir id))
-          (dotimes (k (loop-ir-width lir id))
-            (emit-lines
-             stream 2
-             (cond ((eq op :input) (list (format nil "n~D := i~D[i]" id (first operands))))
-                   ((find-ugen-by-op op)
-                    (multiple-value-bind (coefficient-lines sample-lines)
-                        (node-ugen-code lir id k local)
-                      (append (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
-                                coefficient-lines)
-                              sample-lines)))
-                   (t (list (format nil "~A := ~A" (channel-base lir id k)
-                                    (node-expression op (mapcar (lambda (o) (funcall local o k))
-                                                                operands))))))))))
-      (let ((channel 0))
-        (dolist (o outs)
-          (dolist (src (cdddr o))
-            (dotimes (k (loop-ir-width lir src))
-              (out "		o~D[i] = ~A~%" channel (funcall local src k))
-              (incf channel)))))
-      (out "	}~%")
-      (dolist (f ugen-state) (out "	s.~A = ~A~%" f f))
+      (let* ((regions (loop-ir-regions lir))
+             ;; Each output channel as (channel node-id node-channel), the
+             ;; node the one a phase computes (through :pack and :chan).
+             (out-channels (let ((channel -1))
+                             (loop for o in outs
+                                   append (loop for src in (cdddr o)
+                                                append (loop for k below (loop-ir-width lir src)
+                                                             collect (multiple-value-bind (id k)
+                                                                         (resolve-channel lir src k)
+                                                                       (list (incf channel) id k)))))))
+             (region-of (make-hash-table)))
+        (loop for region in regions
+              do (dolist (id (region-nodes region)) (setf (gethash id region-of) region)))
+        (labels ((region-outputs (region)
+                   (remove-if-not (lambda (oc) (eq (gethash (second oc) region-of) region)) out-channels))
+                 (emit-scalar-loop (region indent header)
+                   ;; HEADER, then REGION's nodes and outputs, one sample at a time.
+                   (emit-lines stream indent (list header))
+                   (dolist (id (region-nodes region))
+                     (dotimes (k (loop-ir-width lir id))
+                       (emit-lines stream (1+ indent) (scalar-node-lines lir id k local))))
+                   (loop for (c id k) in (region-outputs region)
+                         do (emit-lines stream (1+ indent)
+                                        (list (format nil "o~D[i] = ~A" c (channel-base lir id k)))))
+                   (emit-lines stream indent (list "}"))))
+          (dolist (region regions)
+            (let ((state (loop for id in (region-nodes region) append (node-state-fields lir id))))
+              (if (and *vectorize-across-time* (eq (region-kind region) :vector))
+                  ;; Prologue, four samples at a time from a multiple of 4, epilogue.
+                  (let* ((outer '())
+                         (vref (lambda (id k)
+                                 (multiple-value-bind (id k) (resolve-channel lir id k)
+                                   (let ((base (channel-base lir id k)))
+                                     (if (eq (aref rates id) :sample)
+                                         base
+                                         (progn (pushnew base outer :test #'string=)
+                                                (format nil "b_~A" base)))))))
+                         (vector-lines
+                           (append (loop for id in (region-nodes region)
+                                         append (loop for k below (loop-ir-width lir id)
+                                                      append (vector-node-lines lir id k vref)))
+                                   (loop for (c id k) in (region-outputs region)
+                                         collect (format nil "intrinsics.unaligned_store((^f64x4)(&o~D[i]), ~A)"
+                                                         c (channel-base lir id k))))))
+                    (out "	{~%")
+                    (dolist (base (reverse outer)) (out "		b_~A := f64x4(~A)~%" base base))
+                    (out "		i := from~%")
+                    (out "		head := min(to, (from + 3) &~~ 3)~%")
+                    (emit-scalar-loop region 2 "for ; i < head; i += 1 {")
+                    (out "		for ; i + 4 <= to; i += 4 {~%")
+                    (emit-lines stream 3 vector-lines)
+                    (out "		}~%")
+                    (emit-scalar-loop region 2 "for ; i < to; i += 1 {")
+                    (out "	}~%"))
+                  (progn
+                    (dolist (f state) (out "	~A := s.~A~%" f f))
+                    (emit-scalar-loop region 1 "for i in from ..< to {")
+                    (dolist (f state) (out "	s.~A = ~A~%" f f))))))
+          ;; Outputs of values computed outside SEGMENT.
+          (let ((rest (remove-if (lambda (oc) (gethash (second oc) region-of)) out-channels)))
+            (when rest
+              (out "	for i in from ..< to {~%")
+              (loop for (c id k) in rest
+                    do (out "		o~D[i] = ~A~%" c (funcall local id k)))
+              (out "	}~%")))))
       (out "}~%~%")
 
       ;; PROCESS: segments between parameter events.

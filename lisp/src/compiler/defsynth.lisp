@@ -43,6 +43,12 @@ SuperCollider, so stateful ugens in either branch keep advancing); pi and
 (sample-rate); and (let ((name value) ...) body ...) and let*, which name
 signals (no nodes are created for the names; a name shadows a parameter).
 
+Feedback of one sample: (z1 x) is x's value one sample earlier (0 at the
+node's first sample), and (fb (y) expr) is expr's value, in which y names
+that value one sample earlier (0 at the first sample; y is bound only
+inside the form). Both keep their state per channel and make the code
+around them run one sample at a time (see SYNTHDEF-REGIONS).
+
 Multichannel expansion follows SuperCollider: (list a b ...) of
 one-channel signals is a signal of that many channels; a list holding a
 wider signal is nested. A call with a multichannel argument is computed on

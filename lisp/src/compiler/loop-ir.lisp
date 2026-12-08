@@ -10,8 +10,8 @@
 ;;;;              :const node: computed once per synthdef, in LOAD
 ;;;;   :block     depends on a parameter and on nothing :sample: constant
 ;;;;              between parameter events, computed in UPDATE
-;;;;   :sample    depends on an audio input or on ugen state: computed every
-;;;;              sample, in SEGMENT
+;;;;   :sample    depends on an audio input or on state (a ugen's, z1's or
+;;;;              fb's): computed every sample, in SEGMENT
 ;;;;
 ;;;; (:out nodes have none.) :pack and :chan nodes compute nothing (they name
 ;;;; channels of other nodes): they get the fastest class of their operands,
@@ -42,6 +42,11 @@ its operands alone (no state)."
       (and (find op *expression-operators* :key #'third)
            (not (eq op :sample-rate)))))
 
+(defun feedback-op-p (op)
+  "True for the IR ops with one sample of state of their own: :z1, :fb-var
+and :fb (graph.lisp)."
+  (member op '(:z1 :fb-var :fb)))
+
 (defun alias-op-p (op)
   "True for the ops that compute nothing but name channels of other nodes."
   (member op '(:pack :chan)))
@@ -50,7 +55,7 @@ its operands alone (no state)."
   "The node ids NODE (id op . operands) reads: its operands but literals."
   (destructuring-bind (op &rest operands) (rest node)
     (case op
-      ((:const :param :input :sample-rate) '())
+      ((:const :param :input :sample-rate :fb-var) '())
       (:chan (list (first operands)))
       (:out (rest operands))
       (t operands))))
@@ -72,6 +77,7 @@ its operands alone (no state)."
                       ((alias-op-p op)
                        (reduce (lambda (a b) (if (slower-rate-p a b) b a)) (input-rates)))
                       ((find-ugen-by-op op) :sample)
+                      ((feedback-op-p op) :sample)
                       ((expression-op-p op) (combined-rate (input-rates)))
                       (t (error "Unknown IR op ~S." op)))))))))
 
@@ -120,7 +126,8 @@ its operands alone (no state)."
   (segment '() :read-only t)            ; ids of the :sample nodes, in IR order
   ;; The layout, set by LOWER-TO-LOOP-IR:
   (shared-values '())                   ; ids of the init values kept in Shared (read outside LOAD)
-  (ugen-state-fields '())               ; the state variables of the ugens in SEGMENT, in order
+  (ugen-state-fields '())               ; the state of the nodes in SEGMENT (NODE-STATE-FIELDS), in order
+  (regions '())                         ; LOOP-IR-REGIONS's
   (load-coefficient-fields '())         ; kept init-rate coefficients, in Shared
   (update-coefficient-fields '())       ; kept block-rate coefficients, in the state
   (block-value-fields '())              ; the block values, in the state, in UPDATE order
@@ -184,7 +191,8 @@ the nodes IDS reads, through :pack and :chan."
   (let ((node (loop-ir-node lir id)))
     (resolved-reads
      lir
-     (cond ((eq (second node) :input) '())
+     ;; (An :fb node reads its variable: it stores its value there.)
+     (cond ((member (second node) '(:input :fb-var)) '())
            ((find-ugen-by-op (second node))
             (append (ugen-role-operands node :signal)
                     (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
@@ -201,6 +209,16 @@ the nodes IDS reads, through :pack and :chan."
   (remove-duplicates (append (loop for id in (loop-ir-segment lir)
                                    append (segment-node-reads lir id))
                              (loop-ir-output-reads lir))))
+
+(defun node-state-fields (lir id)
+  "The state fields of the :sample node ID, on every channel: a ugen's state
+variables, the previous value (prev) of a :z1 or :fb-var node, else none.
+(An :fb node's state is its variable's.)"
+  (let* ((op (second (loop-ir-node lir id)))
+         (ugen (find-ugen-by-op op)))
+    (cond (ugen (channel-fields lir id (mapcar (lambda (f) (string-downcase (symbol-name f)))
+                                               (ugen-state ugen))))
+          ((member op '(:z1 :fb-var)) (channel-fields lir id '("prev"))))))
 
 (defun loop-ir-update-steps (lir)
   (loop for (nil steps) in (loop-ir-update lir) append steps))
@@ -304,14 +322,11 @@ are computed with it)."
                                                     append (step-reads lir step))
                                               (loop-ir-segment-reads lir))))
                       #'<))
+          (setf (loop-ir-regions lir) (find-regions lir))
           ;; The layout.
           (let ((update-steps (loop-ir-update-steps lir)))
             (setf (loop-ir-ugen-state-fields lir)
-                  (loop for id in (loop-ir-segment lir)
-                        for u = (find-ugen-by-op (second (aref nodes id)))
-                        when u append (channel-fields lir id
-                                                      (mapcar (lambda (f) (string-downcase (symbol-name f)))
-                                                              (ugen-state u))))
+                  (loop for id in (loop-ir-segment lir) append (node-state-fields lir id))
                   (loop-ir-load-coefficient-fields lir)
                   (loop for id in (steps-coefficient-ugens (loop-ir-load lir))
                         append (loop-ir-kept-coefficient-fields lir id))
@@ -322,3 +337,64 @@ are computed with it)."
                   (loop for (kind id) in update-steps
                         when (eq kind :value) append (node-channel-bases lir id))))
           lir)))))
+
+;;; Regions (spec, compiler stage 4). The :sample nodes form regions: the
+;;; connected components of the graph of :sample nodes and the :sample
+;;; nodes they read (through :pack and :chan). Constant, init and block
+;;; values a region reads are its inputs, not part of it. Each region is one
+;;; fused loop, its state loaded before the loop and stored after it. As
+;;; every read between :sample nodes is inside one region, no value crosses
+;;; from one region to another: each writes its own outputs.
+;;;
+;;; A region is :per-sample when it holds a node with state (a ugen, :z1,
+;;; :fb-var or :fb): its samples depend on the one before. Otherwise it is
+;;; :vector (arithmetic, expression operators, libm calls and audio inputs
+;;; only), and can be computed several samples at a time.
+
+(defun find-regions (lir)
+  "The regions of the loop IR LIR, ordered by their first node: each a plist
+(:kind k :nodes (id ...) :width w), nodes in IR order, w the widest node's
+width."
+  (let* ((segment (loop-ir-segment lir))
+         (parent (make-hash-table)))
+    (labels ((root (id)
+               (let ((p (gethash id parent id)))
+                 (if (= p id) id (setf (gethash id parent) (root p)))))
+             (join (a b)
+               (let ((ra (root a)) (rb (root b)))
+                 (unless (= ra rb)
+                   (setf (gethash (max ra rb) parent) (min ra rb))))))
+      (dolist (id segment)
+        (setf (gethash id parent) id))
+      (dolist (id segment)
+        (dolist (r (segment-node-reads lir id))
+          (when (eq (loop-ir-rate lir r) :sample)
+            (join id r))))
+      (let ((groups '()))                 ; ((root id ...) ...), newest first, ids reversed
+        (dolist (id segment)
+          (let ((group (assoc (root id) groups)))
+            (if group
+                (push id (cdr group))
+                (push (list (root id) id) groups))))
+        (loop for (nil . ids) in (sort groups #'< :key #'first)
+              for nodes = (reverse ids)
+              collect (list :kind (if (some (lambda (id)
+                                              (let ((op (second (loop-ir-node lir id))))
+                                                (or (find-ugen-by-op op) (feedback-op-p op))))
+                                            nodes)
+                                      :per-sample
+                                      :vector)
+                            :nodes nodes
+                            :width (reduce #'max nodes :key (lambda (id) (loop-ir-width lir id)))))))))
+
+(defun region-kind (region) (getf region :kind))
+(defun region-nodes (region) (getf region :nodes))
+
+(defun synthdef-regions (name)
+  "The regions of synthdef NAME: a list of (:kind k :nodes (id ...) :width
+w), one per connected component of its :sample nodes (graph IR ids, in IR
+order), ordered by first node. K is :per-sample when the region holds a
+node with state (a ugen, z1 or fb), else :vector; W is its widest node's
+width. Each region is emitted as one fused loop; a :vector region is
+vectorised across time (see *VECTORIZE-ACROSS-TIME*)."
+  (loop-ir-regions (lower-to-loop-ir (synthdef-ir name))))

@@ -27,6 +27,16 @@
 ;;;;   (id :chan a k)                   channel K (a literal) of the node A, of width > 1
 ;;;;   (id :out bus value ...)          BUS is a literal integer; the values are node ids,
 ;;;;                                    each writing as many consecutive channels as its width
+;;;;   (id :z1 x)                       the previous sample's value of X, 0 before the node's
+;;;;                                    first sample (state, per channel)
+;;;;   (id :fb-var w)                   the variable of an fb form, W channels (a literal): the
+;;;;                                    form's value one sample earlier, 0 at the first sample
+;;;;                                    (state, per channel); never interned, so each fb form
+;;;;                                    has its own
+;;;;   (id :fb var expr)                the value of EXPR, which is also stored into VAR (an
+;;;;                                    :fb-var node of EXPR's width) for the next sample.
+;;;;                                    Every node reading VAR is part of EXPR, so comes
+;;;;                                    between VAR and this node
 ;;;;
 ;;;; Multichannel expansion (spec, compiler stage 1; SuperCollider's rules).
 ;;;; Every node has a type, a VALUE-TYPE: its width (channel count) and a
@@ -122,6 +132,7 @@ operand id; NIL for :out."
   (case op
     ((:const :param :input :sample-rate :chan) 1)
     (:pack (length operands))
+    (:fb-var (first operands))
     (:out nil)
     (t (let ((ugen (find-ugen-by-op op)))
          (reduce #'max (if ugen
@@ -261,6 +272,21 @@ elements of a nested value summed left to right, expanding."
       (reduce (lambda (a b) (apply-op graph :+ (list a b))) value)
       (reduce (lambda (a b) (add-node graph :+ (list a b))) (value-channels graph value))))
 
+(defun copy-graph (graph)
+  "A copy of GRAPH that can be added to without changing GRAPH."
+  (flet ((copy-vector (v)
+           (let ((new (make-array (array-dimension v 0) :adjustable t :fill-pointer (fill-pointer v))))
+             (replace new v)
+             new)))
+    (let ((table (make-hash-table :test 'equal)))
+      (maphash (lambda (k v) (setf (gethash k table) v)) (graph-table graph))
+      (let ((new (make-graph)))
+        (setf (graph-nodes new) (copy-vector (graph-nodes graph))
+              (graph-widths new) (copy-vector (graph-widths graph))
+              (graph-table new) table
+              (graph-params new) (graph-params graph))
+        new))))
+
 (defun proper-list-p (x)
   (handler-case (list-length x) (error () nil)))
 
@@ -334,6 +360,12 @@ value (a list of values; see the file comment)."
           (mix-value graph (compile-expression graph (first args))))
          ((string= name "SPLAY")
           (compile-splay graph form))
+         ((string= name "Z1")
+          (unless (= (length args) 1)
+            (compile-error form "Z1 takes 1 argument, got ~D." (length args)))
+          (apply-op graph :z1 (list (compile-expression graph (first args)))))
+         ((string= name "FB")
+          (compile-fb graph form))
          ((string= name "OUT")
           (compile-error form "OUT is only valid as a top-level form of the body."))
          (t
@@ -428,6 +460,54 @@ literal T or NIL. Every operation is a node, in the order given."
                             (op :* level (op :sqrt (op :/ (const 1) (const n))))
                             level)))
             (op :* (list-value graph (list left right)) scale)))))))
+
+(defun compile-fb (graph form)
+  "(fb (y) body...): the value of the last BODY form, in which Y names that
+value one sample earlier (0 at the first sample), on each channel. Y is
+bound only inside the form. The value must be flat; Y has its width, found
+by compiling the body on a copy of GRAPH: with Y one channel wide, then
+with Y as wide as that gives (see below)."
+  (unless (and (proper-list-p form) (>= (length form) 3)
+               (proper-list-p (second form)) (= (length (second form)) 1))
+    (compile-error form "FB takes a list of one variable and a body: (FB (y) expr)."))
+  (let ((variable (first (second form)))
+        (body (cddr form)))
+    (unless (and (symbolp variable) variable (not (eq variable t)) (not (keywordp variable)))
+      (compile-error form "The variable of FB must be a symbol, not ~S." variable))
+    (labels ((compile-body (graph width)
+               ;; (values var-id value) with Y bound to a new :fb-var of WIDTH.
+               (let ((var (add-node graph :fb-var (list width) :intern nil))
+                     (outer (graph-params graph))
+                     (value nil))
+                 (push (cons variable var) (graph-params graph))
+                 (unwind-protect
+                      (dolist (f body) (setf value (compile-expression graph f)))
+                   (setf (graph-params graph) outer))
+                 (when (consp value)
+                   (compile-error form "FB needs a flat value, not a nested one; pick one with CHAN."))
+                 (values var value))))
+      (let ((width
+              (flet ((trial (width)
+                       ;; The value's width with Y WIDTH wide, on a copy of
+                       ;; GRAPH; NIL if that is a compile error.
+                       (handler-case
+                           (let ((*single-floats* *single-floats*) ; warned once, by the real compile
+                                 (trial (copy-graph graph)))
+                             (graph-width trial (nth-value 1 (compile-body trial width))))
+                         (synth-compile-error () nil))))
+                ;; Y one channel wide gives the value's width, unless the
+                ;; body needs a wider Y (it picks Y's channel 1, say): then
+                ;; the narrowest width that compiles to itself. With none,
+                ;; 1, so the compile below reports the body's error.
+                (let ((first (trial 1)))
+                  (cond ((eql first 1) 1)
+                        ((and first (eql (trial first) first)) first)
+                        ((loop for w from 2 to 64 when (eql (trial w) w) return w))
+                        (t 1))))))
+        (multiple-value-bind (var value) (compile-body graph width)
+          (unless (= (graph-width graph value) width)
+            (compile-error form "The width of FB's value depends on the width of its variable."))
+          (add-node graph :fb (list var value)))))))
 
 (defun compile-let (graph form sequential)
   "Compiles (let ((name value) ...) body...), or let* when SEQUENTIAL; returns

@@ -1067,11 +1067,12 @@ of it in a cache of its own (under CACHE), and not silently."
 
 ;;; Unary minus and reciprocal: sign flip and 1 / x, bit for bit.
 
-(defun run-unary-synthdef (name params body &key inputs args events (frames 64))
+(defun run-unary-synthdef (name params body &key inputs args events (frames 64) (start-offset 0))
   "Defines the internal synthdef NAME, builds it and runs it in the harness."
   (ac::define-synthdef name params body :internal t)
   (let ((lib (am:open-synthdef-library (ac:build-synthdef name :block-size 64) :block-size 64)))
-    (unwind-protect (am:run-synthdef lib :frames frames :inputs inputs :args args :events events)
+    (unwind-protect (am:run-synthdef lib :frames frames :inputs inputs :args args :events events
+                                         :start-offset start-offset)
       (am:close-synthdef-library lib))))
 
 (define-test unary-minus-and-reciprocal
@@ -1691,3 +1692,108 @@ sample from the start of the run, after START-OFFSET)."
                                           :inputs inputs :frames frames)))
            (check-outputs outs (list (at::reference-mix inputs)) "sum-all")))
     (remhash "SUM-ALL" ac::*ugens*)))
+
+;;; Per-sample regions (z1, fb) and stateless regions vectorised across time,
+;;; against the Lisp references (tests/reference.lisp), bit for bit.
+
+(defun counting-ramp (frames)
+  "1, 2, 3, ...: no sample is 0, so a delayed 0 is visible."
+  (let ((x (make-array frames :element-type 'double-float)))
+    (dotimes (i frames x) (setf (aref x i) (float (1+ i) 1d0)))))
+
+(define-test z1-delays
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 200)                 ; three blocks of 64 and a part
+           (x (counting-ramp frames))
+           (minus-x (map '(simple-array double-float (*)) #'- x)))
+      ;; Across block boundaries, per channel: (z1 (list x (- x))).
+      (dolist (start '(0 13))
+        (let ((outs (run-unary-synthdef 'z1-delays '()
+                                        '((out 0 (z1 (list (%input 0) (- (%input 0))))))
+                                        :inputs (list x) :frames frames :start-offset start)))
+          (check-outputs outs (list (at::reference-z1 x :start start)
+                                    (at::reference-z1 minus-x :start start))
+                         (format nil "z1, start ~D" start))
+          ;; The first output frame is 0, the next is the input one frame late.
+          (is = 0d0 (aref (first outs) start))
+          (is = (aref x start) (aref (first outs) (1+ start)))
+          (is = (aref x 63) (aref (first outs) 64) "across the block boundary"))))))
+
+(define-test fb-onepole
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 512)
+           (x0 (noise-input frames 21))
+           (x1 (noise-input frames 22))
+           (events '((100 :g 0.5d0) (130 :g 2d0) (131 :g -1d0) (300 :g 0.25d0)))
+           (gain (lambda (i)
+                   (let ((g 1d0))
+                     (loop for (pos nil value) in events when (<= pos i) do (setf g value))
+                     g))))
+      (dolist (start '(0 13))
+        (let ((outs (run-unary-synthdef 'fb-onepole '((g 1d0))
+                                        '((out 0 (fb (y) (+ (* 0.1d0 (* g (list (%input 0) (%input 1))))
+                                                            (* 0.9d0 y)))))
+                                        :inputs (list x0 x1) :frames frames
+                                        :events events :start-offset start)))
+          (true (> (reduce #'max (first outs) :key #'abs) 0.01d0) "the output is silent")
+          (check-outputs outs (list (at::reference-fb-onepole x0 gain :start start)
+                                    (at::reference-fb-onepole x1 gain :start start))
+                         (format nil "fb, start ~D" start))))
+      ;; Cross-coupled: each channel feeds back the other's last value.
+      (let ((outs (run-unary-synthdef 'fb-cross '()
+                                      '((out 0 (fb (y) (list (+ (%input 0) (* 0.5d0 (chan y 1)))
+                                                             (+ (%input 1) (* 0.5d0 (chan y 0)))))))
+                                      :inputs (list x0 x1) :frames frames))
+            (want0 (make-array frames :element-type 'double-float))
+            (want1 (make-array frames :element-type 'double-float))
+            (y0 0d0) (y1 0d0))
+        (dotimes (i frames)
+          (let ((v0 (+ (aref x0 i) (* 0.5d0 y1)))
+                (v1 (+ (aref x1 i) (* 0.5d0 y0))))
+            (setf y0 v0 y1 v1 (aref want0 i) v0 (aref want1 i) v1)))
+        (check-outputs outs (list want0 want1) "cross-coupled fb")))))
+
+(define-test vector-region-exact
+  ;; A :vector synthdef, built vectorised and not, started at every offset
+  ;; 0 to 7, with parameter events 1, 2, 3 and 5 samples after the start
+  ;; (each splits the segment off the vector alignment): both builds and
+  ;; the Lisp evaluation agree bit for bit. Output 1 reads a parameter, so a
+  ;; block value changes inside the vector loop's block.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 200)
+           (body '((out 0 (list (* (+ (%input 0) 0.5d0) (sin (%input 1)))
+                                (* (%input 0) g)))))
+           (x0 (noise-input frames 31))
+           (x1 (sweep-signal frames)))
+      (ac::define-synthdef 'vector-exact '((g 1d0)) body :internal t)
+      (is equal '(:vector) (at::region-kinds 'vector-exact))
+      (flet ((library (vectorize)
+               (let ((ac:*vectorize-across-time* vectorize))
+                 (am:open-synthdef-library (ac:build-synthdef 'vector-exact :block-size 64)
+                                           :block-size 64))))
+        (let ((vectorised (library t))
+              (scalar (library nil)))
+          (unwind-protect
+               (dotimes (start 8)
+                 (let* ((events (loop for offset in '(1 2 3 5)
+                                      for value in '(0.5d0 -2d0 3d0 0.125d0)
+                                      collect (list (+ start offset) :g value)))
+                        (gain (lambda (i)
+                                (let ((g 1d0))
+                                  (loop for (pos nil value) in events when (<= pos i) do (setf g value))
+                                  g)))
+                        (want0 (make-array frames :element-type 'double-float :initial-element 0d0))
+                        (want1 (make-array frames :element-type 'double-float :initial-element 0d0)))
+                   (loop for i from start below frames
+                         do (setf (aref want0 i) (* (+ (aref x0 i) 0.5d0) (sin (aref x1 i)))
+                                  (aref want1 i) (* (aref x0 i) (funcall gain i))))
+                   (let ((v (am:run-synthdef vectorised :frames frames :inputs (list x0 x1)
+                                                        :events events :start-offset start))
+                         (s (am:run-synthdef scalar :frames frames :inputs (list x0 x1)
+                                                    :events events :start-offset start)))
+                     (loop for a in v for b in s for c from 0
+                           do (check-bit-equal a b (format nil "vectorised vs scalar, start ~D, channel ~D"
+                                                           start c)))
+                     (check-outputs v (list want0 want1) (format nil "vectorised vs Lisp, start ~D" start)))))
+            (am:close-synthdef-library vectorised)
+            (am:close-synthdef-library scalar)))))))

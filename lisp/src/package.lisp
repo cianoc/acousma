@@ -48,6 +48,8 @@
    #:*synthdef-cache-directory*
    #:defsynth
    #:synthdef-ir
+   #:synthdef-regions
+   #:*vectorize-across-time*
    #:synthdef-params
    #:synthdef-num-outputs
    #:synthdef-hash

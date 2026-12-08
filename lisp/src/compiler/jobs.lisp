@@ -150,7 +150,8 @@ something affecting the hash is bound differently in build threads"
                      (push (bt2:make-thread
                             (with-captured-specials (*synthdef-cache-directory*
                                                      *extra-odin-flags* *build-flags-hook*
-                                                     *build-qos* *odin-path*)
+                                                     *build-qos* *odin-path*
+                                                     *vectorize-across-time*)
                               (handler-case (build batch)
                                 (error (e)
                                   (bt2:with-lock-held (lock)
@@ -243,7 +244,8 @@ something affecting the hash is bound differently in build threads" hash (car jo
                           collect (bt2:make-thread
                                    (with-captured-specials (*synthdef-cache-directory*
                                                             *extra-odin-flags* *build-flags-hook*
-                                                            *build-qos* *odin-path*)
+                                                            *build-qos* *odin-path*
+                                                            *vectorize-across-time*)
                                      (work))
                                    :name "acousma synthdef build"))))
               (mapc #'bt2:join-thread threads)))))

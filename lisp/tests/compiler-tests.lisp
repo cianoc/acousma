@@ -1356,3 +1356,131 @@ non-expanding input, left to right."
          (fail (eval '(ac:defsynth sum-all-nested () (out 0 (sum-all (list 1 (list 2 3))))))
              'ac:synth-compile-error))
     (remhash "SUM-ALL" ac::*ugens*)))
+
+;;; Per-sample regions (spec, compiler stage 4): z1, fb, and the regions the
+;;; :sample nodes form.
+
+(defun region-kinds (name)
+  (mapcar (lambda (r) (getf r :kind)) (ac:synthdef-regions name)))
+
+(define-test regions
+  ;; Two independent chains: the lpf one (stateful) and arithmetic on an
+  ;; input (stateless). 0.7 and 0.5 are single floats here: quiet.
+  (handler-bind ((ac:single-float-literal #'muffle-warning))
+    (ac::define-synthdef 'regions-two '()
+                         '((out 0 (list (lpf (saw 100) 1000 0.7) (* (%input 0) 0.5))))
+                         :internal t)
+    (ac::define-synthdef 'regions-joined '()
+                         '((out 0 (+ (lpf (saw 100) 1000 0.7) (* (%input 0) 0.5))))
+                         :internal t))
+  (let* ((ir (ac:synthdef-ir 'regions-two))
+         (regions (ac:synthdef-regions 'regions-two))
+         (id-of (lambda (op) (first (first (ir-ops ir op))))))
+    (is = 2 (length regions))
+    (is equal '(:per-sample :vector) (sort (region-kinds 'regions-two) #'string<))
+    (let ((per-sample (find :per-sample regions :key (lambda (r) (getf r :kind))))
+          (vector (find :vector regions :key (lambda (r) (getf r :kind)))))
+      (is equal (list (funcall id-of :saw) (funcall id-of :lpf)) (getf per-sample :nodes))
+      (is equal (list (funcall id-of :input) (funcall id-of :*)) (getf vector :nodes))
+      (is = 1 (getf per-sample :width))
+      (is = 1 (getf vector :width))))
+  ;; Joined by +: one region, per-sample (it holds the lpf).
+  (let* ((ir (ac:synthdef-ir 'regions-joined))
+         (regions (ac:synthdef-regions 'regions-joined)))
+    (is = 1 (length regions))
+    (is eq :per-sample (getf (first regions) :kind))
+    (is equal (loop for node in ir
+                    when (member (second node) '(:saw :lpf :input :* :+)) collect (first node))
+        (getf (first regions) :nodes)))
+  ;; z1 and fb make their region per-sample; a :pack joins its operands to
+  ;; its reader; the width is the widest node's.
+  (ac::define-synthdef 'regions-z1 '()
+                       '((out 0 (* (list (%input 0) (%input 1)) (z1 (%input 0)))))
+                       :internal t)
+  (let ((regions (ac:synthdef-regions 'regions-z1)))
+    (is = 1 (length regions))
+    (is eq :per-sample (getf (first regions) :kind))
+    (is = 2 (getf (first regions) :width)))
+  (ac::define-synthdef 'regions-fb '() '((out 0 (fb (y) (+ (%input 0) (* 0.5d0 y))))) :internal t)
+  (is equal '(:per-sample) (region-kinds 'regions-fb))
+  ;; Constants, init and block values are inputs to a region, not in it.
+  (ac::define-synthdef 'regions-inputs '((g 1d0))
+                       '((out 0 (* (+ (%input 0) (sin 2d0)) g)))
+                       :internal t)
+  (let ((regions (ac:synthdef-regions 'regions-inputs))
+        (ir (ac:synthdef-ir 'regions-inputs)))
+    (is equal '(:vector) (region-kinds 'regions-inputs))
+    (is equal (loop for node in ir
+                    when (or (eq (second node) :input)
+                             (eq :sample (aref (ac::node-rate-classes ir) (first node))))
+                      collect (first node))
+        (getf (first regions) :nodes))
+    (is = 3 (length (getf (first regions) :nodes))))
+  ;; No :sample node, no region.
+  (ac:defsynth regions-none ((g 1d0)) (out 0 (* g 2d0)))
+  (is equal '() (ac:synthdef-regions 'regions-none)))
+
+(define-test z1-and-fb-ir
+  (ac::define-synthdef 'z1-ir '() '((out 0 (z1 (list (%input 0) (%input 1))))) :internal t)
+  (let* ((ir (ac:synthdef-ir 'z1-ir))
+         (z1 (first (ir-ops ir :z1))))
+    (is = 1 (length (ir-ops ir :z1)))
+    (is = 2 (node-width ir (first z1)))
+    (is eq :sample (aref (ac::node-rate-classes ir) (first z1))))
+  ;; fb's variable takes the width of the body's value.
+  (ac::define-synthdef 'fb-ir '()
+                       '((out 0 (fb (y) (+ (* 0.1d0 (list (%input 0) (%input 1))) (* 0.9d0 y)))))
+                       :internal t)
+  (let* ((ir (ac:synthdef-ir 'fb-ir))
+         (fb (first (ir-ops ir :fb))))
+    (is = 1 (length (ir-ops ir :fb)))
+    (is = 2 (node-width ir (first fb)))
+    (is = 2 (node-width ir (third fb)))
+    (is = 2 (ac:synthdef-num-outputs 'fb-ir)))
+  ;; A body that picks a channel of its variable (cross-coupled feedback).
+  (ac::define-synthdef 'fb-cross '()
+                       '((out 0 (fb (y) (list (+ (%input 0) (* 0.5d0 (chan y 1)))
+                                              (+ (%input 1) (* 0.5d0 (chan y 0)))))))
+                       :internal t)
+  (is = 2 (node-width (ac:synthdef-ir 'fb-cross)
+                      (first (first (ir-ops (ac:synthdef-ir 'fb-cross) :fb)))))
+  ;; Two fb forms with the same body are two feedback loops, not one.
+  (ac::define-synthdef 'fb-two '()
+                       '((out 0 (list (fb (y) (+ (%input 0) (* 0.5d0 y)))
+                                      (fb (y) (+ (%input 0) (* 0.5d0 y))))))
+                       :internal t)
+  (is = 2 (length (ir-ops (ac:synthdef-ir 'fb-two) :fb))))
+
+(define-test fb-variable-scope
+  ;; An fb variable used outside its form is a compile error.
+  (let ((c (compile-error-of (lambda ()
+                               (ac:defsynth fb-outside ()
+                                 (out 0 (+ (fb (y) (* 0.5d0 y)) y)))))))
+    (true c "no synth-compile-error")
+    (when c (is eq 'y (ac:synth-compile-error-form c))))
+  (fail (ac:defsynth fb-bad () (out 0 (fb y (* 0.5d0 y)))) 'ac:synth-compile-error)
+  (fail (ac:defsynth fb-bad () (out 0 (fb (y z) (* 0.5d0 y)))) 'ac:synth-compile-error)
+  (fail (ac:defsynth fb-bad () (out 0 (fb (y)))) 'ac:synth-compile-error)
+  (fail (ac:defsynth fb-bad () (out 0 (fb (:y) 1d0))) 'ac:synth-compile-error)
+  (fail (ac:defsynth fb-bad () (out 0 (fb (y) (list 1d0 (list 2d0 3d0))))) 'ac:synth-compile-error)
+  (fail (ac:defsynth z1-bad () (out 0 (z1))) 'ac:synth-compile-error)
+  (fail (ac:defsynth z1-bad () (out 0 (z1 1d0 2d0))) 'ac:synth-compile-error)
+  (dolist (name '(z1 fb))
+    (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))
+        'error)))
+
+(define-test vectorize-is-part-of-the-hash
+  (ac::define-synthdef 'vector-hash '() '((out 0 (* (%input 0) 2d0))) :internal t)
+  (let ((on (let ((ac:*vectorize-across-time* t)) (ac:synthdef-hash 'vector-hash 64)))
+        (off (let ((ac:*vectorize-across-time* nil)) (ac:synthdef-hash 'vector-hash 64))))
+    (isnt equal on off))
+  ;; The emitted segment: a loop over four samples at a time, of f64x4
+  ;; (#simd[4]f64) values, only when vectorising.
+  (flet ((segment (vectorize)
+           (let ((ac:*vectorize-across-time* vectorize))
+             (proc-text (emitted-source 'vector-hash) "segment"))))
+    (true (search "f64x4 :: #simd[4]f64" (emitted-source 'vector-hash)))
+    (true (search "i += 4" (segment t)))
+    (true (search "f64x4" (segment t)))
+    (false (search "i += 4" (segment nil)))
+    (false (search "f64x4" (segment nil)))))

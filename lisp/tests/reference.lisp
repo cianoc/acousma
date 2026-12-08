@@ -116,3 +116,31 @@ sqrt(1 / N) with LEVEL-COMP, else level."
         (setf (aref left j) (* l scale)
               (aref right j) (* r scale))))
     (values left right)))
+
+;;; Per-sample regions (Task 10): z1 and fb, in the order the compiler emits.
+
+(defun reference-z1 (x &key (start 0))
+  "(z1 x) of a node started at frame START: 0 before START, 0 at it, then
+X one sample late."
+  (let ((y (make-array (length x) :element-type 'double-float :initial-element 0d0))
+        (previous 0d0))
+    (declare (type double-float previous))
+    (loop for i from start below (length x)
+          do (setf (aref y i) previous
+                   previous (aref x i)))
+    y))
+
+(defun reference-fb-onepole (x gain &key (start 0))
+  "(fb (y) (+ (* 0.1 (* g x)) (* 0.9 y))) of a node started at frame START,
+the parameter g at frame i being (FUNCALL GAIN i): 0 before START, then the
+recursion v = 0.1 * (g * x) + 0.9 * y, y = v, from y = 0."
+  (let ((out (make-array (length x) :element-type 'double-float :initial-element 0d0))
+        (y 0d0))
+    (declare (type double-float y))
+    (loop for i from start below (length x)
+          do (let* ((g (funcall gain i))
+                    (v (+ (* 0.1d0 (* g (aref x i))) (* 0.9d0 y))))
+               (declare (type double-float g v))
+               (setf y v
+                     (aref out i) v)))
+    out))
