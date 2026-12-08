@@ -151,7 +151,7 @@ something affecting the hash is bound differently in build threads"
                             (with-captured-specials (*synthdef-cache-directory*
                                                      *extra-odin-flags* *build-flags-hook* *synthdef-source-hook*
                                                      *build-qos* *odin-path*
-                                                     *vectorize-across-time*)
+                                                     *vectorize-across-time* *simd*)
                               (handler-case (build batch)
                                 (error (e)
                                   (bt2:with-lock-held (lock)
@@ -245,7 +245,7 @@ something affecting the hash is bound differently in build threads" hash (car jo
                                    (with-captured-specials (*synthdef-cache-directory*
                                                             *extra-odin-flags* *build-flags-hook* *synthdef-source-hook*
                                                             *build-qos* *odin-path*
-                                                            *vectorize-across-time*)
+                                                            *vectorize-across-time* *simd*)
                                      (work))
                                    :name "acousma synthdef build"))))
               (mapc #'bt2:join-thread threads)))))
@@ -257,13 +257,19 @@ something affecting the hash is bound differently in build threads" hash (car jo
                              :key (lambda (f) (or (position (synth-build-error-name f) names) 0)))))
     (mapcar (lambda (hash) (list (gethash hash results) hash)) hashes)))
 
-(defun build-synthdef (name &key (block-size (default-block-size)))
+(defun build-synthdef (name &key (block-size (default-block-size)) (simd *simd*))
   "Builds synthdef NAME for BLOCK-SIZE and returns the library's path,
 <cache>/<hash>/synth.<ext> (or, if the hash was built in a batch, that
 batch's library), and the hash as a second value. A cache hit
 returns without building, so identical bodies under different names share
 one build. It is one job of the build queue (see BUILD-SYNTHDEFS) and runs in
 the calling thread, at low priority and on one thread; a failure signals
-SYNTH-BUILD-ERROR with Odin's output."
+SYNTH-BUILD-ERROR with Odin's output. SIMD (default *SIMD*, which is T)
+true emits SIMD code: a per-sample region of N >= 2 channels computes them
+in #simd[W]f64 lanes, and stateless regions are vectorised across time
+(when *VECTORIZE-ACROSS-TIME*); NIL emits every channel as scalar code. It
+is part of the hash, so the two builds are cached apart; the output is the
+same, bit for bit."
   (check-type block-size (integer 1))
-  (build-synthdef-1 name block-size (resolve-compile-jobs (profile-setting :compile-jobs))))
+  (let ((*simd* (and simd t)))
+    (build-synthdef-1 name block-size (resolve-compile-jobs (profile-setting :compile-jobs)))))

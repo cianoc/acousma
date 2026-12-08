@@ -21,12 +21,30 @@
 ;;;; the block at each parameter event (the event's frac is ignored in this
 ;;;; plan) and runs SEGMENT over each piece [from, to): one fused loop per
 ;;;; region (loop-ir.lisp), its state loaded before the loop and stored after
-;;;; it. A :per-sample region is a scalar loop. A :vector region, when
-;;;; *VECTORIZE-ACROSS-TIME*, is a scalar prologue up to the next multiple of
-;;;; 4 from the block start, a #simd[4]f64 loop (four samples of a channel at
-;;;; a time, every operation the scalar code's, in its order, lane by lane;
-;;;; libm functions are called on each lane), and a scalar epilogue; else
-;;;; one scalar loop like a :per-sample one.
+;;;; it. A :vector region, when *SIMD* and *VECTORIZE-ACROSS-TIME*, is a
+;;;; scalar prologue up to the next multiple of 4 from the block start, a
+;;;; #simd[4]f64 loop (four samples of a channel at a time, every operation
+;;;; the scalar code's, in its order, lane by lane; libm functions are called
+;;;; on each lane), and a scalar epilogue; else one scalar loop like a
+;;;; :per-sample one.
+;;;;
+;;;; A :per-sample region of width N >= 2 is, when *SIMD*, a loop over
+;;;; samples in which each of its nodes of width N is computed across its
+;;;; channels (spec, "SIMD across channels"): channels in groups (LANE-GROUPS:
+;;;; one #simd[2]f64 for N = 2, one #simd[4]f64 for N = 3 or 4, then groups
+;;;; of 4, 2 and 1 for N > 4), group g of node ID the local n<id>g<g> (a lone
+;;;; channel stays the scalar n<id>c<k>), its state n<id>g<g>_prev, loaded
+;;;; from the state's per-channel fields before the loop and stored back
+;;;; after it (the state layout does not change). Lanes past the last channel
+;;;; (pad lanes: the fourth of three) start at 0, are computed like the
+;;;; others and never read: outputs, mix and the region's narrower nodes,
+;;;; which stay scalar code, read real lanes only (simd_extract). An operand
+;;;; that is not one of the region's vectors on the same channels (an input,
+;;;; a parameter, a width-1 value, another node's channels in another order)
+;;;; is packed into a vector, its pad lanes 0; one that does not change
+;;;; within the loop is packed once before it. Every lane is the scalar
+;;;; code's operations, in its order, so the result is bit-equal to the
+;;;; :simd nil build's (the contract tests check it).
 ;;;;
 ;;;; Every node's value is the local n<id>, except in UPDATE, which reads
 ;;;; parameters as s.p[index] and block values as s.n<id>. A node of width N
@@ -69,29 +87,35 @@ expressions ARGS. (The libm functions are declared by EMIT-HEADER as m_<name>.)"
       ;; Where c is not 0 (NaN is not 0); both a and b are already computed.
       (:if (format nil "(~A if ~A != 0 else ~A)" (second args) (first args) (third args))))))
 
-(defun vector-expression-code (op args)
-  "The Odin expression of OP over the f64x4 (#simd[4]f64) operand
-expressions ARGS, lane by lane the same operations as EXPRESSION-CODE's.
-(The helpers are declared by EMIT-HEADER.)"
-  (flet ((compare (lanes)
-           (format nil "intrinsics.simd_select(intrinsics.simd_lanes_~A(~A, ~A), f64x4(1), f64x4(0))"
-                   lanes (first args) (second args))))
-    (ecase op
-      ((:min :max) (format nil "ieee_~(~A~)4(~A, ~A)" op (first args) (second args)))
-      (:abs (format nil "intrinsics.simd_abs(~A)" (first args)))
-      ((:floor :sqrt :sin :cos :tan :exp :log) (format nil "m_~(~A~)4(~A)" op (first args)))
-      (:< (compare "lt")) (:<= (compare "le")) (:> (compare "gt")) (:>= (compare "ge"))
-      (:= (compare "eq")) (:/= (compare "ne"))
-      (:if (format nil "intrinsics.simd_select(intrinsics.simd_lanes_ne(~A, f64x4(0)), ~A, ~A)"
-                   (first args) (second args) (third args))))))
+(defun lane-type (lanes)
+  "The Odin type of LANES (2 or 4) f64 lanes, declared by EMIT-HEADER."
+  (format nil "f64x~D" lanes))
 
-(defun node-expression (op args &key vector)
+(defun vector-expression-code (op args lanes)
+  "The Odin expression of OP over the operand expressions ARGS, vectors of
+LANES (2 or 4) f64 lanes, lane by lane the same operations as
+EXPRESSION-CODE's. (The helpers are declared by EMIT-HEADER.)"
+  (let ((type (lane-type lanes)))
+    (flet ((compare (cmp)
+             (format nil "intrinsics.simd_select(intrinsics.simd_lanes_~A(~A, ~A), ~A(1), ~A(0))"
+                     cmp (first args) (second args) type type)))
+      (ecase op
+        ((:min :max) (format nil "ieee_~(~A~)~D(~A, ~A)" op lanes (first args) (second args)))
+        (:abs (format nil "intrinsics.simd_abs(~A)" (first args)))
+        ((:floor :sqrt :sin :cos :tan :exp :log) (format nil "m_~(~A~)~D(~A)" op lanes (first args)))
+        (:< (compare "lt")) (:<= (compare "le")) (:> (compare "gt")) (:>= (compare "ge"))
+        (:= (compare "eq")) (:/= (compare "ne"))
+        (:if (format nil "intrinsics.simd_select(intrinsics.simd_lanes_ne(~A, ~A(0)), ~A, ~A)"
+                     (first args) type (second args) (third args)))))))
+
+(defun node-expression (op args &key lanes)
   "The Odin expression of the arithmetic or expression-language IR op OP
-over the operand expressions ARGS: f64, or f64x4 when VECTOR."
+over the operand expressions ARGS: f64, or vectors of LANES f64 lanes when
+LANES (2 or 4)."
   (case op
     (:neg (format nil "(-~A)" (first args)))
     ((:+ :- :* :/) (format nil "(~A ~A ~A)" (first args) (symbol-name op) (second args)))
-    (t (if vector (vector-expression-code op args) (expression-code op args)))))
+    (t (if lanes (vector-expression-code op args lanes) (expression-code op args)))))
 
 (defun scalar-node-lines (lir id k ref)
   "The per-sample lines of channel K of the :sample node ID, one sample at
@@ -120,7 +144,39 @@ channel)."
           (list (format nil "~A := intrinsics.unaligned_load((^f64x4)(&i~D[i]))" base (first operands)))
           (list (format nil "~A := ~A" base
                         (node-expression op (mapcar (lambda (o) (funcall ref o k)) operands)
-                                         :vector t)))))))
+                                         :lanes 4)))))))
+
+;;; SIMD across channels (see the file comment).
+
+(defun lane-groups (n)
+  "The groups of channels of a width-N value (N >= 2) in a SIMD region, as
+(start size lanes): channels START to START + SIZE - 1 in a vector of LANES
+lanes, the last LANES - SIZE of them pad lanes; a group of 1 lane is scalar
+code. One group of 2 lanes for N = 2, of 4 for N = 3 or 4; above, groups of
+4, then 2, then 1 (5 = 4 + 1, 6 = 4 + 2, 7 = 4 + 2 + 1)."
+  (check-type n (integer 2))
+  (if (<= n 4)
+      (list (list 0 n (if (= n 2) 2 4)))
+      (loop with start = 0
+            while (< start n)
+            collect (let* ((left (- n start))
+                           (size (cond ((>= left 4) 4) ((>= left 2) 2) (t 1))))
+                      (prog1 (list start size size) (incf start size))))))
+
+(defun vectorize-across-time-p ()
+  "True when :vector regions are emitted vectorised across time."
+  (and *simd* *vectorize-across-time* t))
+
+(defun simd-region-p (region)
+  "True when REGION is emitted with SIMD across channels."
+  (and *simd* (eq (region-kind region) :per-sample) (>= (getf region :width) 2)))
+
+(defun simd-node-p (lir region id)
+  "True when node ID of the SIMD region REGION is computed in vectors: it
+has the region's width (an :input is one channel)."
+  (and (= (loop-ir-width lir id) (getf region :width))
+       (not (eq (second (loop-ir-node lir id)) :input))))
+
 
 (defun emit-lines (stream indent lines)
   (dolist (line lines)
@@ -134,23 +190,37 @@ written $name in the templates of EMIT-SYNTHDEF-BODY."
     (loop for ch across template
           do (if (char= ch #\$) (write-string prefix s) (write-char ch s)))))
 
+(defun merge-vector-libm-functions (lists)
+  "The union of the VECTOR-LIBM-FUNCTIONS results LISTS, sorted as they are."
+  (sort (remove-duplicates (reduce #'append lists) :test #'equal)
+        (lambda (a b)
+          (or (string< (first a) (first b))
+              (and (string= (first a) (first b)) (< (second a) (second b)))))))
+
 (defun vector-libm-functions (lir)
-  "The names of the libm functions the vectorised regions of the loop IR LIR
-call (none unless *VECTORIZE-ACROSS-TIME*), sorted."
-  (and *vectorize-across-time*
-       (sort (remove-duplicates
-              (loop for region in (loop-ir-regions lir)
-                    when (eq (region-kind region) :vector)
-                      append (loop for id in (region-nodes region)
-                                   for f = (libm-function-of-op (second (loop-ir-node lir id)))
-                                   when f collect (string-downcase (symbol-name f))))
-              :test #'string=)
-             #'string<)))
+  "The libm functions the vectorised regions of the loop IR LIR call, on
+vectors of how many lanes: ((name lanes) ...), sorted (see
+MERGE-VECTOR-LIBM-FUNCTIONS). Four lanes in :vector regions when
+vectorising across time, and the groups' lane counts in SIMD regions."
+  (merge-vector-libm-functions
+   (loop for region in (loop-ir-regions lir)
+         collect (flet ((libm (id)
+                          (let ((f (libm-function-of-op (second (loop-ir-node lir id)))))
+                            (and f (string-downcase (symbol-name f))))))
+                   (cond ((and (vectorize-across-time-p) (eq (region-kind region) :vector))
+                          (loop for id in (region-nodes region)
+                                when (libm id) collect (list (libm id) 4)))
+                         ((simd-region-p region)
+                          (loop for id in (region-nodes region)
+                                when (and (libm id) (simd-node-p lir region id))
+                                  append (loop for (nil nil lanes) in (lane-groups (getf region :width))
+                                               when (> lanes 1) collect (list (libm id) lanes)))))))))
 
 (defun emit-header (stream libm-functions &optional vector-libm-functions)
   "The package clause, the import and the libm declarations of LIBM-FUNCTIONS
-(names, as LIBM-FUNCTIONS-USED gives them), and the four-lane versions of
-VECTOR-LIBM-FUNCTIONS (as VECTOR-LIBM-FUNCTIONS gives them)."
+(names, as LIBM-FUNCTIONS-USED gives them), and the vector versions of
+VECTOR-LIBM-FUNCTIONS (((name lanes) ...), as VECTOR-LIBM-FUNCTIONS gives
+them)."
   (format stream "// Generated by the Acousma Lisp compiler ~A. Do not edit.~%" *compiler-version*)
   (format stream "package synth~%~%")
   (format stream "import \"engine:abi\"~%import \"base:intrinsics\"~%~%")
@@ -173,28 +243,146 @@ VECTOR-LIBM-FUNCTIONS (as VECTOR-LIBM-FUNCTIONS gives them)."
   ;; comment).
   (format stream "opaque :: #force_inline proc \"contextless\" (x: f64) -> f64 {~%")
   (format stream "	y := x~%	return intrinsics.volatile_load(&y)~%}~%~%")
-  ;; Four samples of a channel, for :vector regions (see the file comment),
-  ;; and ieee_min and ieee_max on them: the same selects, lane by lane.
-  (format stream "f64x4 :: #simd[4]f64~%~%")
-  (dolist (op '("min" "max"))
-    (format stream "ieee_~A4 :: #force_inline proc \"contextless\" (a, b: f64x4) -> f64x4 {~%" op)
-    (format stream "	ties := intrinsics.simd_select(intrinsics.simd_lanes_eq(a, b), transmute(f64x4)(transmute(#simd[4]u64)a ~A transmute(#simd[4]u64)b), a + b)~%"
-            (if (string= op "min") "|" "&"))
-    (format stream "	return intrinsics.simd_select(intrinsics.simd_lanes_~A(a, b), a, intrinsics.simd_select(intrinsics.simd_lanes_~A(b, a), b, ties))~%}~%~%"
-            (if (string= op "min") "lt" "gt") (if (string= op "min") "lt" "gt")))
+  ;; Four samples of a channel, for :vector regions, and two or four
+  ;; channels, for SIMD regions (see the file comment); ieee_min and
+  ;; ieee_max on them: the same selects, lane by lane.
+  (dolist (lanes '(4 2))
+    (format stream "~A :: #simd[~D]f64~%~%" (lane-type lanes) lanes)
+    (dolist (op '("min" "max"))
+      (format stream "ieee_~A~D :: #force_inline proc \"contextless\" (a, b: ~A) -> ~A {~%"
+              op lanes (lane-type lanes) (lane-type lanes))
+      (format stream "	ties := intrinsics.simd_select(intrinsics.simd_lanes_eq(a, b), transmute(~A)(transmute(#simd[~D]u64)a ~A transmute(#simd[~D]u64)b), a + b)~%"
+              (lane-type lanes) lanes (if (string= op "min") "|" "&") lanes)
+      (format stream "	return intrinsics.simd_select(intrinsics.simd_lanes_~A(a, b), a, intrinsics.simd_select(intrinsics.simd_lanes_~A(b, a), b, ties))~%}~%~%"
+              (if (string= op "min") "lt" "gt") (if (string= op "min") "lt" "gt"))))
   (when libm-functions
     (format stream "foreign import libm \"system:m\"~%~%")
     (format stream "@(default_calling_convention = \"c\")~%foreign libm {~%")
     (dolist (f libm-functions)
       (format stream "	@(link_name = \"~A\") m_~A :: proc(x: f64) -> f64 ---~%" f f))
     (format stream "}~%~%")
-    ;; A libm function on four lanes: the scalar function on each lane, so
-    ;; every lane gets exactly the scalar code's result.
-    (dolist (f vector-libm-functions)
-      (format stream "m_~A4 :: #force_inline proc \"contextless\" (x: f64x4) -> f64x4 {~%	y := x~%" f)
-      (dotimes (lane 4)
-        (format stream "	y = intrinsics.simd_replace(y, ~D, m_~A(intrinsics.simd_extract(x, ~D)))~%" lane f lane))
-      (format stream "	return y~%}~%~%"))))
+    ;; A libm function on 2 or 4 lanes: the scalar function on each lane,
+    ;; so every lane gets exactly the scalar code's result.
+    (loop for (f lanes) in vector-libm-functions
+          do (format stream "m_~A~D :: #force_inline proc \"contextless\" (x: ~A) -> ~A {~%	y := x~%"
+                     f lanes (lane-type lanes) (lane-type lanes))
+             (dotimes (lane lanes)
+               (format stream "	y = intrinsics.simd_replace(y, ~D, m_~A(intrinsics.simd_extract(x, ~D)))~%" lane f lane))
+             (format stream "	return y~%}~%~%"))))
+
+(defun emit-simd-region (stream lir region outputs local)
+  "Writes the SIMD region REGION (see the file comment) to STREAM, inside a
+block of SEGMENT: vectors packed once, the state loaded, the loop over
+[from, to) and the state stored. OUTPUTS are its output channels, (channel
+node-id node-channel); (FUNCALL LOCAL id k) is the scalar name of channel K
+of node ID outside the region."
+  (let* ((width (getf region :width))
+         (groups (lane-groups width))
+         (nodes (region-nodes region))
+         (simd (make-hash-table))       ; id -> T for the region's vector nodes
+         (hoisted '())                  ; (name . literal), newest first
+         (hoisted-names (make-hash-table :test 'equal)))
+    (dolist (id nodes)
+      (when (simd-node-p lir region id)
+        (setf (gethash id simd) t)))
+    (labels ((group-of (k)
+               ;; (values group-index lane) of channel K of a vector node.
+               (loop for (start size) in groups
+                     for g from 0
+                     when (< (- k start) size) return (values g (- k start))))
+             (lanes (g) (third (nth g groups)))
+             (vname (id g) (format nil "n~Dg~D" id g))
+             (sref (id k)
+               ;; Channel K of node ID as a scalar expression.
+               (multiple-value-bind (id k) (resolve-channel lir id k)
+                 (if (gethash id simd)
+                     (multiple-value-bind (g lane) (group-of k)
+                       (if (= (lanes g) 1)
+                           (channel-base lir id k)
+                           (format nil "intrinsics.simd_extract(~A, ~D)" (vname id g) lane)))
+                     (funcall local id k))))
+             (vref (id g)
+               ;; Group G of the operand ID (width 1 or the region's) as a
+               ;; vector: a vector node's own group, else packed, pad lanes 0.
+               (destructuring-bind (start size lanes) (nth g groups)
+                 (let ((channels (loop for l below size
+                                       collect (multiple-value-list (resolve-channel lir id (+ start l))))))
+                   (if (loop for (rid rk) in channels
+                             for l from 0
+                             always (and (eql rid (first (first channels)))
+                                         (gethash rid simd)
+                                         (= rk (+ start l))))
+                       (vname (first (first channels)) g)
+                       (let ((literal (format nil "~A{~{~A~^, ~}}" (lane-type lanes)
+                                              (append (loop for (rid rk) in channels collect (sref rid rk))
+                                                      (make-list (- lanes size) :initial-element "0")))))
+                         (if (some (lambda (c) (eq (loop-ir-rate lir (first c)) :sample)) channels)
+                             literal
+                             ;; Constant within the loop: packed once before it.
+                             (or (gethash literal hoisted-names)
+                                 (let ((name (format nil "v~D" (hash-table-count hoisted-names))))
+                                   (push (cons name literal) hoisted)
+                                   (setf (gethash literal hoisted-names) name)))))))))
+             (vector-lines (id g)
+               ;; Group G of the vector node ID, one sample.
+               (destructuring-bind (op &rest operands) (rest (loop-ir-node lir id))
+                 (let ((v (vname id g)))
+                   (case op
+                     (:z1 (list (format nil "~A := ~A_prev" v v)
+                                (format nil "~A_prev = ~A" v (vref (first operands) g))))
+                     (:fb-var (list (format nil "~A := ~A_prev" v v)))
+                     (:fb (assert (gethash (first operands) simd))
+                      (list (format nil "~A := ~A" v (vref (second operands) g))
+                            (format nil "~A_prev = ~A" (vname (first operands) g) v)))
+                     (t (list (format nil "~A := ~A" v
+                                      (node-expression op (mapcar (lambda (o) (vref o g)) operands)
+                                                       :lanes (lanes g))))))))))
+      (let* ((body (append
+                    (loop for id in nodes
+                          append (if (gethash id simd)
+                                     (loop for (start size lanes) in groups
+                                           for g from 0
+                                           append (if (= lanes 1)
+                                                      (scalar-node-lines lir id start #'sref)
+                                                      (vector-lines id g)))
+                                     (loop for k below (loop-ir-width lir id)
+                                           append (scalar-node-lines lir id k #'sref))))
+                    (loop for (c id k) in outputs
+                          collect (format nil "o~D[i] = ~A" c (sref id k)))))
+             ;; The state: (load-line . store-lines) per variable.
+             (state
+               (loop for id in nodes
+                     when (member (second (loop-ir-node lir id)) '(:z1 :fb-var))
+                       append (if (gethash id simd)
+                                  (loop for (start size lanes) in groups
+                                        for g from 0
+                                        collect (if (= lanes 1)
+                                                    (let ((f (format nil "~A_prev" (channel-base lir id start))))
+                                                      (list (format nil "~A := s.~A" f f)
+                                                            (format nil "s.~A = ~A" f f)))
+                                                    (let ((v (format nil "~A_prev" (vname id g)))
+                                                          (fields (loop for l below size
+                                                                        collect (format nil "~A_prev"
+                                                                                        (channel-base lir id (+ start l))))))
+                                                      (cons (format nil "~A := ~A{~{s.~A~^, ~}~{, ~A~}}"
+                                                                    v (lane-type lanes) fields
+                                                                    (make-list (- lanes size) :initial-element "0"))
+                                                            (loop for f in fields
+                                                                  for l from 0
+                                                                  collect (format nil "s.~A = intrinsics.simd_extract(~A, ~D)"
+                                                                                  f v l))))))
+                                  (loop for f in (node-state-fields lir id)
+                                        collect (list (format nil "~A := s.~A" f f)
+                                                      (format nil "s.~A = ~A" f f)))))))
+        (emit-lines stream 1 (list "{"))
+        (emit-lines stream 2 (loop for (name . literal) in (reverse hoisted)
+                                   collect (format nil "~A := ~A" name literal)))
+        (emit-lines stream 2 (mapcar #'first state))
+        (emit-lines stream 2 (list "for i in from ..< to {"))
+        (emit-lines stream 3 body)
+        (emit-lines stream 2 (list "}"))
+        (emit-lines stream 2 (loop for entry in state append (rest entry)))
+        (emit-lines stream 1 (list "}"))))))
 
 (defun emit-descriptor-table (stream descriptor-variables)
   "The exported synth_descriptors listing DESCRIPTOR-VARIABLES (names)."
@@ -423,7 +611,10 @@ library."
                    (emit-lines stream indent (list "}"))))
           (dolist (region regions)
             (let ((state (loop for id in (region-nodes region) append (node-state-fields lir id))))
-              (if (and *vectorize-across-time* (eq (region-kind region) :vector))
+              (cond
+                ((simd-region-p region)
+                 (emit-simd-region stream lir region (region-outputs region) local))
+                ((and (vectorize-across-time-p) (eq (region-kind region) :vector))
                   ;; Prologue, four samples at a time from a multiple of 4, epilogue.
                   (let* ((outer '())
                          (vref (lambda (id k)
@@ -449,11 +640,11 @@ library."
                     (emit-lines stream 3 vector-lines)
                     (out "		}~%")
                     (emit-scalar-loop region 2 "for ; i < to; i += 1 {")
-                    (out "	}~%"))
-                  (progn
-                    (dolist (f state) (out "	~A := s.~A~%" f f))
-                    (emit-scalar-loop region 1 "for i in from ..< to {")
-                    (dolist (f state) (out "	s.~A = ~A~%" f f))))))
+                    (out "	}~%")))
+                (t
+                 (dolist (f state) (out "	~A := s.~A~%" f f))
+                 (emit-scalar-loop region 1 "for i in from ..< to {")
+                 (dolist (f state) (out "	s.~A = ~A~%" f f))))))
           ;; Outputs of values computed outside SEGMENT.
           (let ((rest (remove-if (lambda (oc) (gethash (second oc) region-of)) out-channels)))
             (when rest

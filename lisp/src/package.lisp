@@ -50,6 +50,7 @@
    #:synthdef-ir
    #:synthdef-regions
    #:*vectorize-across-time*
+   #:*simd*
    #:synthdef-params
    #:synthdef-num-outputs
    #:synthdef-hash

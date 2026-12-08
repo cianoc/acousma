@@ -417,12 +417,20 @@ state image (compiler-built synthdefs keep it at the start of Shared)."
   (= 1 (check-status (ah-call "ah_state_equals_image" :pointer (live-instance-pointer inst) :int32)
                      "ah_state_equals_image")))
 
-(defun run-synthdef (lib &key (def 0) frames inputs args events (start-offset 0)
-                           (block-size (library-block-size lib)) (ftz t))
+(defun run-synthdef (lib &rest keys &key (def 0) frames inputs args events (start-offset 0)
+                                        (block-size nil block-size-p) (ftz t)
+                                        (simd t simd-p) (sample-rate 48000 sample-rate-p))
   "Runs synthdef DEF (an index) of LIB for FRAMES frames and returns its
 outputs: a list of (simple-array double-float (FRAMES)), one per output
 channel; the second value is the wall time of `ah_run` in nanoseconds (by
 `ah_now_ns`). A new instance is made, prepared and started for each call.
+
+LIB is a HARNESS-LIBRARY, or the name of a synthdef (a symbol): that one is
+built with BUILD-SYNTHDEF's :SIMD SIMD (default T: SIMD code; NIL: every
+channel scalar code) for BLOCK-SIZE (default 64), opened at SAMPLE-RATE
+(default 48000), run and closed, so SIMD or scalar code is chosen per run.
+With a library they are the library's: SIMD and SAMPLE-RATE are then
+refused (HARNESS-ERROR), as they were chosen when it was built and opened.
 
 INPUTS is a list of vectors, one per input channel, at least FRAMES long
 (NIL: silence). ARGS is a plist of parameter names (keywords) and values,
@@ -443,6 +451,33 @@ flush-to-zero off for those calls, whatever the caller's mode, so subnormal
 values appear. (The synthdef's `load` and `prepare` always run flushing, as
 the engine's do, so with FTZ NIL the block values no start argument changes
 are still the ones `load` computed, flushing, into the initial state image.)"
+  (declare (ignore def frames inputs args events start-offset ftz))
+  (if (typep lib 'harness-library)
+      (progn
+        (when simd-p
+          (harness-error "run-synthdef: :simd is chosen when a library is built; give a synthdef name to build it with :simd ~S."
+                         simd))
+        (when sample-rate-p
+          (harness-error "run-synthdef: :sample-rate is chosen when a library is opened (~A)." lib))
+        (apply #'%run-synthdef lib (remove-keys keys '(:simd :sample-rate))))
+      (let* ((block-size (if block-size-p block-size 64))
+             (opened (progn
+                       (unless (and lib (symbolp lib))
+                         (harness-error "run-synthdef: ~S is not a harness library or a synthdef name." lib))
+                       (open-synthdef-library (ac:build-synthdef lib :block-size block-size :simd simd)
+                                              :sample-rate sample-rate :block-size block-size))))
+        (unwind-protect
+             (apply #'%run-synthdef opened (remove-keys keys '(:simd :sample-rate)))
+          (close-synthdef-library opened)))))
+
+(defun remove-keys (plist keys)
+  "PLIST without the properties KEYS."
+  (loop for (k v) on plist by #'cddr
+        unless (member k keys) append (list k v)))
+
+(defun %run-synthdef (lib &key (def 0) frames inputs args events (start-offset 0)
+                            (block-size (library-block-size lib)) (ftz t))
+  "RUN-SYNTHDEF on the harness library LIB."
   (let ((info (library-def-info lib def "run-synthdef")))
     ;; Every check before any foreign call.
     (multiple-value-bind (in-vectors event-list)

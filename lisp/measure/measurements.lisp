@@ -69,22 +69,25 @@ extension a + jb, by two forward transforms."
 ;;; Running ugens through their test wrappers
 
 (defvar *wrapper-paths* (make-hash-table :test 'equal)
-  "(ugen name, block size, cache directory) -> (ugen object . library path).")
+  "(ugen name, block size, width, simd, cache directory) -> (ugen object . library path).")
 
 (defvar *block-size* 64
   "The block size test wrappers of ugens are built and run at by measurements.")
 
-(defun ugen-wrapper-path (ugen block-size)
-  "The library of UGEN's test wrapper for BLOCK-SIZE, built once per ugen
-definition, block size and synthdef cache directory. The sample rate is not
-part of the build; it is given when the library is opened."
+(defun ugen-wrapper-path (ugen block-size &key (width 1) (simd t))
+  "The library of UGEN's test wrapper of WIDTH lanes (see
+ACOUSMA:UGEN-TEST-SYNTHDEF) for BLOCK-SIZE, built with :SIMD SIMD, once per
+ugen definition, block size, width, SIMD and synthdef cache directory. The
+sample rate is not part of the build; it is given when the library is
+opened."
   (let* ((object (ac::find-ugen ugen))
-         (key (list (symbol-name ugen) block-size
+         (key (list (symbol-name ugen) block-size width (and simd t)
                     (namestring (ac::synthdef-cache-directory))))
          (entry (gethash key *wrapper-paths*)))
     (if (and entry (eq (car entry) object) (probe-file (cdr entry)))
         (cdr entry)
-        (let ((path (nth-value 1 (ac:ugen-test-synthdef ugen :block-size block-size))))
+        (let ((path (nth-value 1 (ac:ugen-test-synthdef ugen :block-size block-size
+                                                             :width width :simd simd))))
           (setf (gethash key *wrapper-paths*) (cons object path))
           path))))
 
@@ -97,36 +100,45 @@ decimal form, so 0.707 (read as a single float) means 0.707d0, not
 
 (defun ugen-spec (spec &optional (who 'ugen-spec))
   "Parses the ugen spec SPEC, (ugen-name :param value ...), e.g. (lpf :freq
-1000 :q 0.707): returns (values ugen-name plist), the values as doubles (a
-single float as the double of the same decimal). The ugen is matched by
-name. Signals MEASUREMENT-ERROR if SPEC is malformed or names no ugen. Inside
-DEFTEST-UGEN, (lpf :freq 1000 :q 0.707) written as a form evaluates to such
-a spec."
+1000 :q 0.707): returns (values ugen-name plist simd), the values as
+doubles (a single float as the double of the same decimal). The ugen is
+matched by name. :SIMD T or NIL (default T) is not a parameter: it chooses
+how the ugen's test wrapper is built (BUILD-SYNTHDEF's :SIMD), so the
+measurements of the spec run SIMD or scalar code. Signals MEASUREMENT-ERROR
+if SPEC is malformed or names no ugen. Inside DEFTEST-UGEN, (lpf :freq 1000
+:q 0.707) written as a form evaluates to such a spec."
   (unless (and (consp spec) (symbolp (first spec)) (first spec)
                (listp (rest spec)) (evenp (length (rest spec))))
     (measurement-error "~(~A~): ~S is not a ugen spec (ugen-name :param value ...)." who spec))
   (unless (ac:ugen-metadata (first spec))
     (measurement-error "~(~A~): no ugen named ~S." who (first spec)))
-  (values (first spec)
-          (loop for (key value) on (rest spec) by #'cddr
-                do (unless (and (symbolp key) key (realp value))
-                     (measurement-error "~(~A~): ~S: ~S ~S is not a parameter name and a number."
-                                        who spec key value))
-                append (list key (spec-double value)))))
+  (let ((simd t))
+    (values (first spec)
+            (loop for (key value) on (rest spec) by #'cddr
+                  if (eq key :simd)
+                    do (unless (member value '(t nil))
+                         (measurement-error "~(~A~): ~S: :simd ~S is not T or NIL." who spec value))
+                       (setf simd value)
+                  else
+                    do (unless (and (symbolp key) key (realp value))
+                         (measurement-error "~(~A~): ~S: ~S ~S is not a parameter name and a number."
+                                            who spec key value))
+                    and append (list key (spec-double value)))
+            simd)))
 
 (defun parse-ugen-spec (spec who)
-  "(ugen-name . param-plist) -> (values ugen-name plist), by UGEN-SPEC."
+  "(ugen-name . param-plist) -> (values ugen-name plist simd), by UGEN-SPEC."
   (ugen-spec spec who))
 
 (defun call-with-ugen-run (spec sample-rate frames input-fn who fn)
   "Runs SPEC's test wrapper at SAMPLE-RATE for FRAMES frames, input channel
 I reading (FUNCALL INPUT-FN I), and calls FN with (values output elapsed-ns)
 of RUN-SYNTHDEF's channel 0."
-  (multiple-value-bind (ugen args) (parse-ugen-spec spec who)
+  (multiple-value-bind (ugen args simd) (parse-ugen-spec spec who)
     (unless (typep frames '(integer 1))
       (measurement-error "~(~A~): ~S frames: at least 1 is needed." who frames))
     (let* ((sr (positive-rate sample-rate who))
-           (lib (open-synthdef-library (ugen-wrapper-path ugen *block-size*)
+           (lib (open-synthdef-library (ugen-wrapper-path ugen *block-size* :simd simd)
                                        :sample-rate sr :block-size *block-size*)))
       (unwind-protect
            (let ((num-in (synthdef-info-num-in (aref (library-defs lib) 0))))

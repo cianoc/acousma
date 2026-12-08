@@ -26,6 +26,47 @@
     (true (find-test (intern (format nil "CONTRACT/~A" (symbol-name ugen))))
           "no contract test for ~A" ugen)))
 
+(define-test contract-5-runs
+  ;; Check 5 (SIMD vs scalar) runs for every built-in ugen, at widths 2 and
+  ;; 4, and passes: it is not skipped.
+  (dolist (ugen *built-in-ugens*)
+    (multiple-value-bind (failed passed)
+        (run-quietly (find-test (intern (format nil "CONTRACT/~A" (symbol-name ugen)))))
+      (is equal '() failed "~A failed: ~S" ugen failed)
+      (dolist (width '(2 4))
+        (true (some (lambda (d) (and (search "contract 5 (simd vs scalar)" d)
+                                     (search (format nil "width ~D" width) d)))
+                    passed)
+              "~A: no passed contract 5 result at width ~D" ugen width)))))
+
+(define-test contract-5-catches-a-simd-difference
+  ;; With two-lane vector additions made one ulp off (b * (1 + 2^-52)), in a
+  ;; cache of their own, onepole fails check 5 at width 2, and only there:
+  ;; each failure names the width, the lane, the parameters, the seed and
+  ;; the first differing sample.
+  (let ((cache (merge-pathnames (format nil "build/test-lisp-synthdefs-~D-simd-mutant/"
+                                        (cffi:foreign-funcall "getpid" :int))
+                                (ac:repository-root)))
+        (original (fdefinition 'ac::node-expression)))
+    (unwind-protect
+         (let ((ac:*synthdef-cache-directory* cache))
+           (setf (fdefinition 'ac::node-expression)
+                 (lambda (op args &key lanes)
+                   (if (and (eql lanes 2) (eq op :+))
+                       (format nil "(~A + ~A * 1.0000000000000002)" (first args) (second args))
+                       (funcall original op args :lanes lanes))))
+           (let ((failed (run-quietly (find-test 'contract/onepole))))
+             (is = 2 (length failed) "failures: ~S" failed)
+             (loop for d in failed
+                   for lane from 0
+                   do (true (search "contract 5 (simd vs scalar) onepole: width 2" d) "not check 5 at width 2: ~A" d)
+                      (true (search (format nil "lane ~D" lane) d) "no lane: ~A" d)
+                      (true (search "params (:freq " d) "no parameters: ~A" d)
+                      (true (search "seed 1" d) "no seed: ~A" d)
+                      (true (search "SIMD and scalar first differ at sample " d) "no sample: ~A" d))))
+      (setf (fdefinition 'ac::node-expression) original)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
 ;;; The spec's example (docs/spec.md, Testing and measuring ugens).
 
 (deftest-ugen lpf-basics

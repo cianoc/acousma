@@ -1582,6 +1582,32 @@ non-expanding input, left to right."
     (false (search "i += 4" (segment nil)))
     (false (search "f64x4" (segment nil)))))
 
+(define-test simd-is-part-of-the-hash
+  ;; :simd (Task 12) is a build option: part of the hash, so the SIMD and
+  ;; the scalar build are cached apart. *SIMD* is its default.
+  (ac::define-synthdef 'simd-hash '() '((out 0 (z1 (list (%input 0) (%input 1))))) :internal t)
+  (is eq t ac:*simd*)
+  (let ((on (let ((ac:*simd* t)) (ac:synthdef-hash 'simd-hash 64)))
+        (off (let ((ac:*simd* nil)) (ac:synthdef-hash 'simd-hash 64))))
+    (isnt equal on off)
+    (with-scratch-synthdef-cache (cache)
+      (multiple-value-bind (path-on hash-on) (ac:build-synthdef 'simd-hash :block-size 64)
+        (multiple-value-bind (path-off hash-off) (ac:build-synthdef 'simd-hash :block-size 64 :simd nil)
+          (is equal on hash-on)
+          (is equal off hash-off)
+          (isnt equal (namestring path-on) (namestring path-off))))))
+  ;; The width-2 per-sample region is one #simd[2]f64 vector per value with
+  ;; :simd t, and scalar code per channel with :simd nil (which also emits
+  ;; :vector regions as scalar loops).
+  (flet ((segment (simd)
+           (let ((ac:*simd* simd))
+             (proc-text (emitted-source 'simd-hash) "segment"))))
+    (true (search "f64x2" (segment t)))
+    (false (search "f64x" (segment nil))))
+  (ac::define-synthdef 'simd-hash-vector '() '((out 0 (* (%input 0) 2d0))) :internal t)
+  (let ((ac:*simd* nil))
+    (false (search "f64x4" (proc-text (emitted-source 'simd-hash-vector) "segment")))))
+
 ;;; DEFUGEN (Task 11): ugens written in the language, compiled once into an
 ;;; IR template and inlined at each call (the bit-exact checks through the
 ;;; harness are in measure-tests.lisp). Scratch ugens are removed after each

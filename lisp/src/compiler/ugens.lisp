@@ -13,7 +13,7 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.16.0"
+(defparameter *compiler-version* "0.17.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 (defvar *vectorize-across-time* t
@@ -22,6 +22,15 @@ as a #simd[4]f64 loop across time, between scalar prologue and epilogue
 loops; NIL to emit every region as one scalar loop. Part of the synthdef
 hash, so the two builds are cached apart; read when the hash is computed
 and the source emitted, in the same thread.")
+
+(defvar *simd* t
+  "The default of BUILD-SYNTHDEF's :SIMD option, read when the hash is
+computed and the source emitted, in the same thread. True (the default):
+a :per-sample region of width N >= 2 computes its values and state in
+#simd[W]f64 lanes (SIMD across channels; see EMIT-SYNTHDEF-BODY), and
+:vector regions are vectorised across time when *VECTORIZE-ACROSS-TIME*.
+NIL: no SIMD at all; every channel is scalar code. Part of the synthdef
+hash.")
 
 ;;; Odin text helpers
 

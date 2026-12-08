@@ -121,10 +121,11 @@ that is live."
 ;;; The loop IR. A step is (:value id), computing the value of node ID on
 ;;; each of its channels. Later stages extend it (per-sample regions).
 ;;;
-;;; A node of width N is computed as N scalar computations for now, one per
-;;; channel (Task 12 packs them into SIMD lanes). Channel k of node ID is
-;;; named n<id> when the node is width 1, else n<id>c<k>; its state is that
-;;; name, _, prev.
+;;; A node of width N is N scalar computations, one per channel, except in
+;;; a :per-sample region of width N >= 2, where EMIT-SYNTHDEF-BODY packs the
+;;; channels into SIMD lanes (when *SIMD*). Channel k of node ID is named
+;;; n<id> when the node is width 1, else n<id>c<k>; its state is that name,
+;;; _, prev.
 ;;;
 ;;; It also holds the layout of the state and of Shared, as Odin field names
 ;;; (all f64): the state is p (the parameters), then STATE-FIELDS; Shared is
@@ -368,5 +369,6 @@ w), one per connected component of its :sample nodes (graph IR ids, in IR
 order), ordered by first node. K is :per-sample when the region holds a
 node with state (z1, fb or a ugen's state variable), else :vector; W is its widest node's
 width. Each region is emitted as one fused loop; a :vector region is
-vectorised across time (see *VECTORIZE-ACROSS-TIME*)."
+vectorised across time (see *VECTORIZE-ACROSS-TIME*), and a :per-sample
+region of width 2 or more across its channels (see *SIMD*)."
   (loop-ir-regions (lower-to-loop-ir (synthdef-ir name))))

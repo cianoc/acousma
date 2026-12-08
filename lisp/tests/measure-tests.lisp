@@ -2016,3 +2016,187 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
       (check-untaken-branch 'if-my-saw-4800 4800 'my-saw)
       (let ((out (check-untaken-branch 'if-my-saw-4850 4850 'my-saw)))
         (true (> (aref out 4850) -0.9d0) "the saw restarted at phase 0: ~S" (aref out 4850))))))
+
+;;; SIMD across channels (Task 12): a :per-sample region of width N >= 2 is
+;;; computed in #simd[W]f64 lanes (W = 2 for N = 2, 4 for N = 3 or 4, and
+;;; groups of 4, 2 and 1 above). Every output is bit-equal to the :simd nil
+;;; build (every channel scalar code) and to the Lisp references.
+
+(defun simd-library (name simd &key (block-size 64))
+  (am:open-synthdef-library (ac:build-synthdef name :block-size block-size :simd simd)
+                            :block-size block-size))
+
+(defun run-simd-and-scalar (name &rest run-args)
+  "Runs synthdef NAME built with :simd t and :simd nil (RUN-ARGS are
+RUN-SYNTHDEF's); returns (values simd-outputs scalar-outputs)."
+  (let ((simd (simd-library name t))
+        (scalar (simd-library name nil)))
+    (unwind-protect
+         (values (apply #'am:run-synthdef simd run-args)
+                 (apply #'am:run-synthdef scalar run-args))
+      (am:close-synthdef-library simd)
+      (am:close-synthdef-library scalar))))
+
+(defun check-simd-matches-scalar (name what &rest run-args)
+  "Checks that NAME's :simd t and :simd nil builds give bit-equal outputs,
+channel by channel; returns the SIMD outputs."
+  (multiple-value-bind (v s) (apply #'run-simd-and-scalar name run-args)
+    (is = (length s) (length v) "~A: number of outputs" what)
+    (loop for a in v for b in s for c from 0
+          do (check-bit-equal a b (format nil "~A: SIMD vs scalar, channel ~D" what c)))
+    v))
+
+(defun segment-text (name simd)
+  (let ((ac:*simd* simd))
+    (at::proc-text (at::emitted-source name) "segment")))
+
+(defun lpf-reference (x freq q)
+  "LPF's Lisp reference over X at 48 kHz, FREQ and Q constant."
+  (let ((ref (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
+        (y (make-array (length x) :element-type 'double-float)))
+    (dotimes (i (length x) y)
+      (setf (aref y i) (funcall ref (list (aref x i) freq q))))))
+
+(define-test simd-width-3-no-pad-leak
+  ;; A width-3 lpf chain: one per-sample region three channels wide, in
+  ;; four lanes (#simd[4]f64). It writes exactly three output channels, each
+  ;; its channel's two filters in Lisp; mix of it is the sum of the three,
+  ;; left to right, so the pad lane is never added.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 2048)
+           (xs (loop for seed from 61 to 63 collect (noise-input frames seed)))
+           (f1 '(300d0 1000d0 5000d0)) (q1 '(0.707d0 2d0 0.5d0))
+           (f2 '(2000d0 800d0 7000d0)) (q2 '(0.5d0 1.5d0 1d0))
+           (chain `(lpf (lpf (list (%input 0) (%input 1) (%input 2)) (list ,@f1) (list ,@q1))
+                        (list ,@f2) (list ,@q2))))
+      (ac::define-synthdef 'simd-chain3 '() `((out 0 ,chain)) :internal t)
+      (ac::define-synthdef 'simd-mix3 '() `((out 0 (mix ,chain))) :internal t)
+      (let ((regions (ac:synthdef-regions 'simd-chain3)))
+        (is equal '(:per-sample) (mapcar (lambda (r) (getf r :kind)) regions))
+        (is = 3 (getf (first regions) :width)))
+      (is = 3 (ac:synthdef-num-outputs 'simd-chain3))
+      ;; The region's values are four-lane vectors; the scalar build has none.
+      (true (search "f64x4{" (segment-text 'simd-chain3 t)) "the SIMD segment has no f64x4 vector")
+      (false (search "f64x" (segment-text 'simd-chain3 nil)) "the :simd nil segment has vectors")
+      (true (search "#simd[4]f64" (at::emitted-source 'simd-chain3)))
+      ;; No fourth output channel is written.
+      (false (search "o3" (segment-text 'simd-chain3 t)) "a fourth output is written")
+      (let* ((outs (check-simd-matches-scalar 'simd-chain3 "chain3" :frames frames :inputs xs))
+             (wants (loop for x in xs for a in f1 for b in q1 for c in f2 for d in q2
+                          collect (lpf-reference (lpf-reference x a b) c d))))
+        (is = 3 (length outs))
+        (true (every (lambda (o) (> (reduce #'max o :key #'abs) 0.01d0)) outs) "a channel is silent")
+        (check-outputs outs wants "chain3 vs Lisp")
+        (let ((mixed (check-simd-matches-scalar 'simd-mix3 "mix3" :frames frames :inputs xs))
+              (sum (make-array frames :element-type 'double-float)))
+          (dotimes (i frames)
+            (setf (aref sum i) (+ (+ (aref (first wants) i) (aref (second wants) i))
+                                  (aref (third wants) i))))
+          (is = 1 (length mixed))
+          (check-outputs mixed (list sum) "mix of chain3 vs the sum of its channels"))))))
+
+(define-test simd-mid-block
+  ;; A width-2 synth (two lpfs on two inputs, cutoffs from a parameter, and
+  ;; a saw pair) started at sample 5, with parameter events 3 samples after
+  ;; the start and in the next block: bit-equal to its :simd nil build. Its
+  ;; state starts as the initial state image and reset restores it.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 300)
+           (xs (list (noise-input frames 71) (noise-input frames 72)))
+           (events '((8 :f 2500d0) (70 :f 400d0) (131 :g 3d0))))
+      (ac::define-synthdef 'simd-mid '((f 1000d0) (g 1d0))
+                           '((out 0 (+ (lpf (* (list (%input 0) (%input 1)) g) (list f (* f 1.5d0)) 0.9d0)
+                                       (* 0.25d0 (saw (list 110d0 (* g 165d0)))))))
+                           :internal t)
+      (is equal '((:per-sample 2)) (mapcar (lambda (r) (list (getf r :kind) (getf r :width)))
+                                            (ac:synthdef-regions 'simd-mid)))
+      (true (search "f64x2" (segment-text 'simd-mid t)) "the SIMD segment has no f64x2 vector")
+      (let ((outs (check-simd-matches-scalar 'simd-mid "mid-block" :frames frames :inputs xs
+                                                                    :events events :start-offset 5)))
+        (is = 2 (length outs))
+        (dolist (o outs)
+          (true (every #'zerop (subseq o 0 5)) "output before the start")
+          (true (> (reduce #'max o :key #'abs) 0.01d0) "a channel is silent")))
+      (let ((lib (simd-library 'simd-mid t)))
+        (unwind-protect
+             (am:with-synthdef-instance (inst lib)
+               (am:start-synthdef-instance inst :start-offset 5)
+               (true (am:state-equals-image-p inst) "start changed the state")
+               (am:render-synthdef-instance inst :frames frames :inputs xs :events events)
+               (false (am:state-equals-image-p inst) "rendering left the state at the image")
+               (am:reset-synthdef-instance inst)
+               (true (am:state-equals-image-p inst) "reset did not restore the image"))
+          (am:close-synthdef-library lib))))))
+
+(define-test simd-wide-groups
+  ;; Widths above 4 are groups of 4, then 2, then 1 lanes: 5 is 4 + 1, 6 is
+  ;; 4 + 2, 7 is 4 + 2 + 1, 8 is 4 + 4. Each is bit-equal to its :simd nil
+  ;; build and every channel to an onepole in Lisp. A cross-coupled fb
+  ;; (each channel reads the next one's previous value) mixes lanes of
+  ;; different groups.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 300)
+           (xs (loop for seed from 81 to 88 collect (noise-input frames seed))))
+      (loop for n from 5 to 8
+            for name = (intern (format nil "SIMD-WIDE-~D" n) :acousma/measure-tests)
+            for freqs = (loop for k below n collect (* 300d0 (1+ k)))
+            do (ac::define-synthdef name '()
+                                    `((out 0 (onepole (list ,@(loop for k below n collect `(%input ,k)))
+                                                      (list ,@freqs))))
+                                    :internal t)
+               (let ((segment (segment-text name t)))
+                 (true (search "f64x4" segment) "width ~D: no four-lane group" n)
+                 (is eq (and (member n '(6 7)) t) (and (search "f64x2" segment) t)
+                     "width ~D: a two-lane group" n))
+               (let ((outs (check-simd-matches-scalar name (format nil "width ~D" n)
+                                                      :frames frames :inputs (subseq xs 0 n))))
+                 (is = n (length outs))
+                 (check-outputs outs
+                                (loop for k below n
+                                      collect (reference-run 'onepole frames
+                                                             (let ((x (nth k xs)) (f (nth k freqs)))
+                                                               (lambda (i) (list (aref x i) f)))))
+                                (format nil "width ~D vs Lisp" n))))
+      (ac::define-synthdef 'simd-ring7 '()
+                           `((out 0 (fb (y) (+ (list ,@(loop for k below 7 collect `(%input ,k)))
+                                               (* 0.5d0 (list ,@(loop for k below 7
+                                                                      collect `(chan y ,(mod (1+ k) 7)))))))))
+                           :internal t)
+      (let* ((outs (check-simd-matches-scalar 'simd-ring7 "ring of 7" :frames frames
+                                                                      :inputs (subseq xs 0 7)))
+             (wants (loop repeat 7 collect (make-array frames :element-type 'double-float)))
+             (y (make-list 7 :initial-element 0d0)))
+        (dotimes (i frames)
+          (let ((v (loop for k below 7
+                         collect (+ (aref (nth k xs) i) (* 0.5d0 (nth (mod (1+ k) 7) y))))))
+            (loop for k below 7 do (setf (aref (nth k wants) i) (nth k v)))
+            (setf y v)))
+        (check-outputs outs wants "ring of 7 vs Lisp")))))
+
+(define-test simd-run-options
+  ;; RUN-SYNTHDEF of a synthdef name builds it with :simd and runs it; a
+  ;; ugen spec takes :simd too.
+  (at::with-scratch-synthdef-cache (cache)
+    (ac::define-synthdef 'simd-by-name '() '((out 0 (lpf (list (%input 0) (%input 1)) 1000d0 0.7d0)))
+                         :internal t)
+    (let* ((xs (list (noise-input 256 91) (noise-input 256 92)))
+           (a (am:run-synthdef 'simd-by-name :frames 256 :inputs xs :simd t))
+           (b (am:run-synthdef 'simd-by-name :frames 256 :inputs xs :simd nil)))
+      (is = 2 (length a))
+      (loop for x in a for y in b for c from 0
+            do (check-bit-equal x y (format nil "by name, channel ~D" c))))
+    (let ((lib (simd-library 'simd-by-name t)))
+      (unwind-protect
+           (fail (am:run-synthdef lib :frames 16 :simd nil) am:harness-error)
+        (am:close-synthdef-library lib)))
+    (multiple-value-bind (name params simd) (am:ugen-spec '(lpf :freq 1000 :simd nil))
+      (is eq 'lpf name)
+      (is equal '(:freq 1000d0) params)
+      (is eq nil simd))
+    (is eq t (nth-value 2 (am:ugen-spec '(lpf :freq 1000))))
+    (fail (am:ugen-spec '(lpf :simd 1)) am:measurement-error)
+    (let ((am:*block-size* 64))
+      (let ((x (noise-input 512 93)))
+        (check-bit-equal (am:ugen-output '(lpf :freq 700 :simd nil) 512 :inputs (list x))
+                         (am:ugen-output '(lpf :freq 700) 512 :inputs (list x))
+                         "ugen-output, :simd nil vs t")))))

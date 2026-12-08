@@ -185,6 +185,7 @@ instead of signalling PRINT-NOT-READABLE."
                :ugens (%synthdef-ugen-fingerprints synthdef)
                :compiler *compiler-version*
                :vectorize (and *vectorize-across-time* t)
+               :simd (and *simd* t)
                :abi +synth-abi-version+
                :odin (odin-version)
                :flags flags-text
@@ -195,7 +196,7 @@ instead of signalling PRINT-NOT-READABLE."
   "The content hash of synthdef NAME built for BLOCK-SIZE: lowercase hex
 SHA-256 of its graph IR, the fingerprint (version, inputs and body) of every
 ugen it inlines, *COMPILER-VERSION*,
-*VECTORIZE-ACROSS-TIME*, the ABI version, the Odin
+*VECTORIZE-ACROSS-TIME*, *SIMD* (the :simd build option), the ABI version, the Odin
 version, the flags file, the block size and the target. The name is not
 part of it, so identical bodies under different names have one hash."
   (check-type block-size (integer 1))
@@ -431,10 +432,7 @@ BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
                                (loop for d in synthdefs append (libm-functions-used (%synthdef-ir d)))
                                :test #'string=)
                               #'string<)
-                      (sort (remove-duplicates
-                             (loop for lir in loop-irs append (vector-libm-functions lir))
-                             :test #'string=)
-                            #'string<))
+                      (merge-vector-libm-functions (mapcar #'vector-libm-functions loop-irs)))
          (emit-descriptor-table
           s (loop for d in synthdefs
                   for lir in loop-irs
