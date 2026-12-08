@@ -122,7 +122,8 @@ they work from any package.")
 (defun ugen-metadata (name)
   "A plist describing ugen NAME (a symbol, matched by name), or NIL: :NAME
 :INPUTS (each (name :range :default :units :expand)) :STATE (the state
-variables' names) :TEMPLATE (the IR template, see UGEN-TEMPLATE-FORM)
+variables' names) :TEMPLATE (the IR template with every input one channel
+wide, see TEMPLATE-FORM; NIL for a ugen whose :EXPAND NIL input must be wider)
 :REFERENCE :LATENCY :MIN-BLOCK-SIZE :CHARACTERISTIC :MAX-OUTPUT
 :DESCRIPTION :VERSION :LIBM (the libm functions the template calls, in
 order of first use)."
@@ -130,18 +131,18 @@ order of first use)."
     (and u
          (let ((template (ugen-base-template u)))
            (list :name (ugen-name u) :inputs (ugen-inputs u) :state (ugen-state u)
-                 :template (template-form template)
+                 :template (and template (template-form template))
                  :reference (ugen-reference u) :latency (ugen-latency u)
                  :min-block-size (ugen-min-block-size u) :characteristic (ugen-characteristic u)
                  :max-output (ugen-max-output u) :description (ugen-description u)
                  :version (ugen-version u)
-                 :libm (libm-functions-in (template-nodes template)))))))
+                 :libm (and template (libm-functions-in (template-nodes template))))))))
 
 (defun ugen-fingerprint (ugen)
-  "What identifies UGEN's code, for the content hash: its name, :VERSION
-and IR template (which holds the ugens it calls, inlined)."
+  "What identifies UGEN's code, for the content hash: its name, :VERSION,
+inputs and body forms (the ugens it calls have their own fingerprints)."
   (list (symbol-name (ugen-name ugen)) (ugen-version ugen)
-        (template-form (ugen-base-template ugen))))
+        (list :inputs (ugen-inputs ugen) :body (ugen-body ugen))))
 
 (defun libm-functions-in (ir)
   "The names of the libm functions the nodes of IR call, in order of first use."

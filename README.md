@@ -112,8 +112,11 @@ Ugens are written in Lisp with `defugen`; the built-ins (`saw`, `sin-osc`,
 
 An input is `name` or `(name &key range default units (expand t))`. `(state
 (var init) ...)` comes first; each INIT is a constant or init-rate expression
-and goes into the synth's initial state, not its `start`. `(setf var expr)`
-updates a state variable once per sample; the last form is the output. Other
+and goes into the synth's initial state, not its `start`. `(setf var expr)`,
+at the top level of the body or of a `let` or `let*` body there (not in an
+argument or an `if` branch), sets a state variable: later forms of the same
+sample see the new value, and so does the next sample. The last form is the
+output. Other
 options are `:latency`, `:characteristic`, `:max-output`, `:min-block-size`
 and `:reference` (a closure the measure tests compare the ugen against).
 
@@ -121,9 +124,12 @@ A call passes inputs positionally, then by keyword, as `(lpf in :freq 500)`;
 missing inputs take their defaults, and an input without a default is
 required. The body is compiled once into a template and inlined at each call
 with its own state; list arguments expand it across channels, except for
-inputs declared `:expand nil`, which take the whole list. A synthdef's hash
-covers each ugen it uses (its template and `:version`), so redefining a ugen
-changes the hash of the synthdefs defined after it.
+inputs declared `:expand nil`, which take the whole list (the template is
+compiled for each width they are given, so `(chan xs 2)` on such an input
+needs at least three channels at the call). A ugen can call only the ugens
+defined before it. A synthdef's hash covers each ugen it uses (its `:version`,
+inputs and body), so redefining a ugen changes the hash of the synthdefs
+defined after it.
 
 ## Measuring ugens
 

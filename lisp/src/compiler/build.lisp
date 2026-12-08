@@ -193,7 +193,7 @@ instead of signalling PRINT-NOT-READABLE."
 
 (defun synthdef-hash (name block-size)
   "The content hash of synthdef NAME built for BLOCK-SIZE: lowercase hex
-SHA-256 of its graph IR, the fingerprint (version and IR template) of every
+SHA-256 of its graph IR, the fingerprint (version, inputs and body) of every
 ugen it inlines, *COMPILER-VERSION*,
 *VECTORIZE-ACROSS-TIME*, the ABI version, the Odin
 version, the flags file, the block size and the target. The name is not

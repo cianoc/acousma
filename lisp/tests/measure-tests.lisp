@@ -1693,6 +1693,49 @@ sample from the start of the run, after START-OFFSET)."
            (check-outputs outs (list (at::reference-mix inputs)) "sum-all")))
     (remhash "SUM-ALL" ac::*ugens*)))
 
+;;; A non-expanding input wider than one channel: the template is compiled
+;;; for the width of the call.
+
+(defun define-pick3-and-taps ()
+  "PICK3, channel 2 of its non-expanding input, and TAPS3, an FIR whose
+three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
+  (eval '(ac:defugen pick3 ((xs :expand nil)) (chan xs 2)))
+  (eval '(ac:defugen taps3 ((x) (gains :expand nil))
+          (+ (+ (* (chan gains 0) x) (* (chan gains 1) (z1 x)))
+             (* (chan gains 2) (z1 (z1 x)))))))
+
+(defun reference-taps3 (x gains)
+  (destructuring-bind (g0 g1 g2) gains
+    (let ((y (make-array (length x) :element-type 'double-float)))
+      (dotimes (i (length x) y)
+        (let ((x1 (if (>= i 1) (aref x (- i 1)) 0d0))
+              (x2 (if (>= i 2) (aref x (- i 2)) 0d0)))
+          (setf (aref y i) (+ (+ (* g0 (aref x i)) (* g1 x1)) (* g2 x2))))))))
+
+(define-test expand-nil-input-wide
+  (at::with-scratch-ugens (pick3 taps3)
+    (at::with-scratch-synthdef-cache (cache)
+      (define-pick3-and-taps)
+      (let* ((frames 200)
+             (inputs (loop for seed from 31 to 33 collect (noise-input frames seed))))
+        ;; PICK3 of three channels is the third.
+        (let ((outs (run-unary-synthdef 'pick3-run '()
+                                        '((out 0 (pick3 (list (%input 0) (%input 1) (%input 2)))))
+                                        :inputs inputs :frames frames)))
+          (is = 1 (ac:synthdef-num-outputs 'pick3-run))
+          (check-outputs outs (list (third inputs)) "pick3"))
+        ;; TAPS3 with gains (0.5 0.25 0.125), and expanded over two inputs
+        ;; with the same gains.
+        (let* ((gains '(0.5d0 0.25d0 0.125d0))
+               (outs (run-unary-synthdef 'taps3-run '()
+                                         `((out 0 (taps3 (list (%input 0) (%input 1))
+                                                         (list ,@gains))))
+                                         :inputs (subseq inputs 0 2) :frames frames)))
+          (is = 2 (ac:synthdef-num-outputs 'taps3-run))
+          (check-outputs outs (list (reference-taps3 (first inputs) gains)
+                                    (reference-taps3 (second inputs) gains))
+                         "taps3"))))))
+
 ;;; Per-sample regions (z1, fb) and stateless regions vectorised across time,
 ;;; against the Lisp references (tests/reference.lisp), bit for bit.
 

@@ -38,7 +38,15 @@
 ;;;; that way (such a node, or the output, is wider than one channel in the
 ;;;; template), it is inlined once per channel instead. Inputs declared
 ;;;; :expand nil take no part: the template sees their whole value, and is
-;;;; compiled (and cached) for each combination of their widths.
+;;;; compiled (and cached) for each combination of their widths, at the call.
+;;;; A ugen with such an input is compiled at definition with each of them one
+;;;; channel wide, as a check; when that fails (the body may need a wider
+;;;; value, as (chan xs 2) does), the error is left to the calls, where it
+;;;; names the call's form.
+;;;;
+;;;; A ugen's fingerprint, for the hash of the synthdefs that use it, is its
+;;;; name, :version, inputs and body forms; the ugens it calls are recorded in
+;;;; each such synthdef with their own fingerprints.
 ;;;;
 ;;;; Identical calls (the same ugen on the same values) are inlined once.
 
@@ -84,13 +92,21 @@ the value stored into it."
 
 (defun constant-or-init-p (graph id)
   "True when node ID of GRAPH depends on nothing but constants and the
-sample rate (its rate class is :constant or :init)."
-  (let ((node (graph-node graph id)))
-    (case (second node)
-      ((:const :sample-rate) t)
-      ((:arg :param :input :fb-var :z1 :fb) nil)
-      (:chan (constant-or-init-p graph (third node)))
-      (t (every (lambda (o) (constant-or-init-p graph o)) (cddr node))))))
+sample rate (its rate class is :constant or :init). Each node is visited
+once."
+  (let ((seen (make-hash-table)))
+    (labels ((walk (id)
+               (multiple-value-bind (known found) (gethash id seen)
+                 (if found
+                     known
+                     (setf (gethash id seen)
+                           (let ((node (graph-node graph id)))
+                             (case (second node)
+                               ((:const :sample-rate) t)
+                               ((:arg :param :input :fb-var :z1 :fb) nil)
+                               (:chan (walk (third node)))
+                               (t (every #'walk (cddr node))))))))))
+      (walk id))))
 
 (defun state-form-p (form)
   (and (consp form) (symbolp (car form)) (string= (symbol-name (car form)) "STATE")))
@@ -201,8 +217,13 @@ defined.)"
           (setf (gethash widths (ugen-templates ugen)) template)))))
 
 (defun ugen-base-template (ugen)
-  "UGEN's template with every input one channel wide: the one in its fingerprint."
-  (ugen-template ugen (make-list (length (ugen-inputs ugen)) :initial-element 1)))
+  "UGEN's template with every input one channel wide, or NIL when UGEN has an
+input declared :EXPAND NIL and its body needs that input wider."
+  (let ((widths (make-list (length (ugen-inputs ugen)) :initial-element 1)))
+    (if (every #'input-expands-p (ugen-inputs ugen))
+        (ugen-template ugen widths)
+        (handler-case (ugen-template ugen widths)
+          (synth-compile-error () nil)))))
 
 ;;; Calls
 
@@ -398,11 +419,18 @@ the function behind DEFUGEN. Returns NAME."
                              :characteristic characteristic
                              :max-output (coerce max-output 'double-float)
                              :description description :version version)))
-      ;; Compiled now, so a broken body is an error here and not at a call.
+      ;; Compiled now, so a broken body is an error here and not at a call
+      ;; (but see the file comment for inputs declared :expand nil).
       ;; Single-float literals warn once, now.
       (let ((widths (make-list (length inputs) :initial-element 1)))
-        (multiple-value-bind (template single-floats) (compile-template ugen widths)
-          (setf (gethash widths (ugen-templates ugen)) template)
+        (multiple-value-bind (template single-floats)
+            (if (every #'input-expands-p inputs)
+                (compile-template ugen widths)
+                (handler-case (compile-template ugen widths)
+                  (synth-compile-error ()
+                    (values nil (body-single-floats body)))))
+          (when template
+            (setf (gethash widths (ugen-templates ugen)) template))
           (when single-floats
             (warn 'single-float-literal :name name :values single-floats))))
       (bt2:with-lock-held (*ugens-lock*)
@@ -411,6 +439,15 @@ the function behind DEFUGEN. Returns NAME."
               do (clrhash (ugen-templates other)))
         (setf (gethash (symbol-name name) *ugens*) ugen))
       name)))
+
+(defun body-single-floats (forms)
+  "The single-float literals in FORMS, in order."
+  (let ((found '()))
+    (labels ((walk (x)
+               (cond ((typep x 'single-float) (push x found))
+                     ((consp x) (walk (car x)) (walk (cdr x))))))
+      (walk forms))
+    (nreverse found)))
 
 (defmacro defugen (name (&rest inputs) &body options-and-body)
   "Defines ugen NAME, usable in DEFSYNTH and DEFUGEN bodies as (NAME input
@@ -425,15 +462,18 @@ required. Returns NAME.
 
 An INPUT-SPEC is NAME or (NAME &key range default units (expand t)): RANGE
 is (lo hi), DEFAULT a number. An input declared :EXPAND NIL takes no part
-in multichannel expansion: the body gets its whole value.
+in multichannel expansion: the body gets its whole value, and is compiled
+for its width at each call (a body that needs it wider than one channel is
+checked there, not at definition).
 
 The body is the language of DEFSYNTH bodies (without OUT), plus (state
 (var init) ...) as its first form, per-instance and per-channel variables
 starting at INIT (a constant or init-rate expression: constants and
-(sample-rate) only), and (setf var expr) at the body's top level, after
-which later forms of the same sample see the new value, and so does the
-next sample. The value of the last form is the ugen's output. A ugen may
-call other ugens, but not itself. The body is compiled when the DEFUGEN
+(sample-rate) only), and (setf var expr) at the body's top level (or in
+the body of a LET or LET* there, but not in an argument, an IF branch or a
+binding's value), after which later forms of the same sample see the new
+value, and so does the next sample. The value of the last form is the ugen's output. A ugen may
+call the ugens defined before it, but not itself. The body is compiled when the DEFUGEN
 form is evaluated (an error then is a SYNTH-COMPILE-ERROR naming the ugen)
 into an IR template, inlined at each call with fresh state; a multichannel
 call is one instance per channel. Redefining a ugen does not change the

@@ -1680,10 +1680,11 @@ non-expanding input, left to right."
     (let ((ir (ac:synthdef-ir 'dc-leaky-ir)))
       (is = 2 (length (ir-ops ir :fb)) "the two fb loops"))
     ;; The synthdef records the fingerprint of every ugen it inlines, the
-    ;; inner ones too; each is the ugen's name, version and template.
+    ;; inner ones too; each is the ugen's name, version, inputs and body.
     (let ((fingerprints (ac::%synthdef-ugen-fingerprints (ac::find-synthdef 'dc-leaky-ir))))
       (is equal '("DC-BLOCK" "DC-LEAKY" "LEAKY") (mapcar #'first fingerprints))
-      (is equal (list "LEAKY" 1 (getf (ac:ugen-metadata 'leaky) :template))
+      (is equal (list "LEAKY" 1 (list :inputs (getf (ac:ugen-metadata 'leaky) :inputs)
+                                      :body '((fb (y) (+ x (* g y))))))
           (third fingerprints)))
     ;; A ugen cannot call itself: not when new (it is not defined yet)...
     (fail (eval '(ac:defugen self-call ((x)) (self-call x))) 'ac:synth-compile-error)
@@ -1714,6 +1715,60 @@ non-expanding input, left to right."
         (eval '(ac:defugen probe-gain ((x)) :version 2 (* 0.25d0 x)))
         (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
         (isnt string= b (ac:synthdef-hash 'probe-gain-synth 64))))))
+
+(define-test defugen-expand-nil-width-errors
+  ;; A non-expanding input takes its width from the call: PICK3 needs three
+  ;; channels, so it is defined, and a call with two is an error there,
+  ;; naming the ugen and the form.
+  (with-scratch-ugens (pick3)
+    (eval '(ac:defugen pick3 ((xs :expand nil)) (chan xs 2)))
+    (true (ac::find-ugen 'pick3))
+    ;; No one-channel template; its fingerprint does not need one.
+    (false (getf (ac:ugen-metadata 'pick3) :template))
+    (is equal (list "PICK3" 1 (list :inputs '((xs :range nil :default nil :units nil :expand nil))
+                                    :body '((chan xs 2))))
+        (ac::ugen-fingerprint (ac::find-ugen 'pick3)))
+    (ac::define-synthdef 'pick3-three '() '((out 0 (pick3 (list 1d0 2d0 3d0)))) :internal t)
+    (is = 1 (ac:synthdef-num-outputs 'pick3-three))
+    (let ((c (handler-case
+                 (progn (ac::define-synthdef 'pick3-two '() '((out 0 (pick3 (list 1d0 2d0))))
+                                             :internal t)
+                        nil)
+               (ac:synth-compile-error (e) e))))
+      (true c "a two-channel call of PICK3 compiled")
+      (when c
+        (true (search "PICK3" (princ-to-string c)) "~A" c)
+        (true (search "(PICK3 (LIST 1.0d0 2.0d0))" (princ-to-string c)) "~A" c)))))
+
+(define-test unread-sample-nodes-left-out
+  ;; Channel 1 of a list of two audio inputs: input 0 is never read, so it is
+  ;; not in SEGMENT (Odin rejects a local that is never used), nor is a
+  ;; state variable whose value reaches no output.
+  (ac::define-synthdef 'unread-input '() '((out 0 (chan (list (%input 0) (%input 1)) 1)))
+                       :internal t)
+  (let* ((ir (ac:synthdef-ir 'unread-input))
+         (lir (ac::lower-to-loop-ir ir))
+         (inputs (ir-ops ir :input)))
+    (is = 2 (length inputs))
+    (is equal (list (first (second inputs))) (ac::loop-ir-segment lir)))
+  (ac::define-synthdef 'unread-state '()
+                       '((out 0 (let ((ramp (fb (y) (+ y 1d0)))) (chan (list ramp 0.5d0) 1))))
+                       :internal t)
+  (let* ((ir (ac:synthdef-ir 'unread-state))
+         (lir (ac::lower-to-loop-ir ir)))
+    (true (ir-ops ir :fb-var))
+    (is equal '() (ac::loop-ir-segment lir))
+    (is equal '() (ac::loop-ir-state-initial-values lir))))
+
+(define-test defugen-forward-reference-error
+  ;; A ugen calling one not defined yet: the error says so.
+  (with-scratch-ugens (uses-later)
+    (let ((c (handler-case (progn (eval '(ac:defugen uses-later ((x)) (later-ugen x))) nil)
+               (ac:synth-compile-error (e) e))))
+      (true c)
+      (when c
+        (true (search "LATER-UGEN" (ac:synth-compile-error-message c)))
+        (true (search "defined before" (ac:synth-compile-error-message c)))))))
 
 (define-test defugen-errors
   (with-scratch-ugens (bad-ugen)

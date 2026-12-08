@@ -60,6 +60,30 @@ its operands alone (no state)."
       (:out (rest operands))
       (t operands))))
 
+(defun live-nodes (ir)
+  "By id, whether each node of IR can reach an output: an :out node, a node
+one reads, a state variable's init, and the store into a state variable
+that is live."
+  (let* ((nodes (coerce ir 'vector))
+         (live (make-array (length nodes) :initial-element nil))
+         (changed t))
+    (flet ((mark (id)
+             (unless (aref live id)
+               (setf (aref live id) t changed t))))
+      (loop for node across nodes
+            when (eq (second node) :out) do (mark (first node)))
+      (loop while changed
+            do (setf changed nil)
+               (loop for node across nodes
+                     for (id op . operands) = node
+                     do (when (aref live id)
+                          (mapc #'mark (node-inputs node))
+                          (when (and (eq op :fb-var) (second operands))
+                            (mark (second operands))))
+                        (when (and (eq op :fb) (aref live (first operands)))
+                          (mark id)))))
+    live))
+
 (defun node-rate-classes (ir)
   "A vector of the rate class of each node of IR, by id: :constant, :init,
 :block or :sample (NIL for :out)."
@@ -222,8 +246,10 @@ is recomputed at start and after an event for one of its parameters. Steps
 are in IR order within a group, and groups depending on fewer parameters
 come first, so a step's inputs are recomputed before it.
 
-SEGMENT: the sample nodes, in IR order."
+SEGMENT: the sample nodes no output depends on left out (as a channel of
+a list that is never read), the others in IR order."
   (let* ((rates (node-rate-classes ir))
+         (live (live-nodes ir))
          (deps (node-param-deps ir))
          (types (ir-value-types ir))
          (nodes (coerce ir 'vector))
@@ -237,7 +263,7 @@ SEGMENT: the sample nodes, in IR order."
           (case (aref rates id)
             (:init (push (list :value id) load))
             (:block (unless (eq op :param) (push (list :value id) block-steps)))
-            (:sample (push id segment))))))
+            (:sample (when (aref live id) (push id segment)))))))
     (flet ((step-deps (step)
              (sort (copy-list (aref deps (second step))) #'<)))
       (let ((groups '()))               ; ((deps step ...) ...), newest first

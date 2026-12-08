@@ -388,7 +388,9 @@ never in its arguments."
          ((string= name "OUT")
           (compile-error form "OUT is only valid as a top-level form of the body."))
          (t
-          (compile-error form "Unknown operator ~S." op)))))))
+          (compile-error form "Unknown operator ~S.~:[~; A ugen can call only the ugens ~
+                               defined before it.~]"
+                         op (string= *graph-kind* "ugen"))))))))
 
 (defun compile-chan (graph form)
   "(chan value i), I a literal: element I of a nested value, channel I of a flat one."
