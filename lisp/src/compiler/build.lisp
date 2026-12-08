@@ -6,7 +6,7 @@
 ;;;; at first use (and forgotten before saving an image), the flags file is
 ;;;; read when hashing.
 
-(defconstant +synth-abi-version+ 1
+(defconstant +synth-abi-version+ 2
   "SYNTH_ABI_VERSION of engine/abi/abi.odin, which emitted code is built against.")
 
 (defvar *synthdef-cache-directory* nil

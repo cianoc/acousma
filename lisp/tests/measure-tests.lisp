@@ -1322,3 +1322,93 @@ Checks it against a saw run from sample 0 and returns the output."
     (is = (ac::double-bits -0d0) (ac::double-bits (ieee-min -0d0 0d0)))
     (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max 0d0 -0d0)))
     (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max -0d0 0d0)))))
+
+;;; Three-phase init (Task 8): LOAD builds the initial state image in Shared,
+;;; PREPARE and RESET copy it, START runs UPDATE only for the parameters its
+;;; arguments change.
+
+(defun bit-mismatches (got want &key (from 0))
+  "(index got want) for every sample of GOT and WANT from FROM that differ in bits."
+  (loop for i from from below (length want)
+        unless (= (ac::double-bits (aref got i)) (ac::double-bits (aref want i)))
+          collect (list i (aref got i) (aref want i))))
+
+(defun check-bit-equal (got want what)
+  (is = (length want) (length got) "~A: lengths" what)
+  (let ((m (bit-mismatches got want)))
+    (true (null m) "~A: ~D samples differ, first ~S" what (length m) (first m))))
+
+(define-test start-without-args-is-image
+  (with-test-tone-library (lib 64)
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst)
+      (true (am:state-equals-image-p inst) "start with no arguments changed the state"))
+    ;; Arguments equal to the defaults leave the image as it is.
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst :args '(:freq 220d0 :cutoff 1000d0 :q 0.707d0 :amp 0.25d0))
+      (true (am:state-equals-image-p inst) "start with the defaults changed the state"))
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst :args '(:cutoff 2000d0))
+      (false (am:state-equals-image-p inst) "a changed cutoff left the image as it was"))))
+
+(define-test start-args-equal-defaults
+  (with-test-tone-library (lib 64)
+    (let* ((info (aref (am:library-defs lib) 0))
+           (defaults (loop for (name default) in (am:synthdef-info-params info)
+                           append (list (intern (string-upcase name) :keyword) default)))
+           (events '((1000 :cutoff 3000d0) (2000 :freq 330d0)))
+           (none (am:run-synthdef lib :frames 4096 :events events))
+           (given (am:run-synthdef lib :frames 4096 :args defaults :events events)))
+      (is = 4 (/ (length defaults) 2))
+      (loop for a in none for b in given for c from 0
+            do (check-bit-equal b a (format nil "channel ~D" c))))))
+
+(define-test reset-restores-image
+  (with-test-tone-library (lib 64)
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst :args '(:freq 330d0))
+      (am:render-synthdef-instance inst :frames 1000 :events '((300 :cutoff 3000d0) (700 :q 2d0)))
+      (false (am:state-equals-image-p inst) "rendering left the state at the image")
+      (am:reset-synthdef-instance inst)
+      (true (am:state-equals-image-p inst) "reset did not restore the image"))))
+
+(define-test reused-instance-matches-fresh
+  ;; Reset, start and render a used instance: bit-equal to a fresh one
+  ;; (prepare, start, render) with the same arguments and events.
+  (with-test-tone-library (lib 64)
+    (let ((args '(:freq 275d0 :q 1.5d0))
+          (events '((500 :cutoff 2500d0) (1700 :amp 0.5d0))))
+      (am:with-synthdef-instance (inst lib)
+        (am:start-synthdef-instance inst :args '(:freq 440d0 :cutoff 500d0) :start-offset 37)
+        (am:render-synthdef-instance inst :frames 3000 :events '((100 :q 3d0) (900 :freq 90d0)))
+        (am:reset-synthdef-instance inst)
+        (am:start-synthdef-instance inst :args args :start-offset 10)
+        (let ((reused (am:render-synthdef-instance inst :frames 4096 :events events))
+              (fresh (am:run-synthdef lib :frames 4096 :args args :events events :start-offset 10)))
+          (true (> (reduce #'max (first fresh) :key #'abs) 0.01d0) "the fresh render is silent")
+          (loop for a in fresh for b in reused for c from 0
+                do (check-bit-equal b a (format nil "channel ~D" c))))))))
+
+(define-test update-groups-through-events
+  ;; (lpf (saw (* a 2)) (+ (* a 3) b) 0.5): the {a} group feeds the {a, b}
+  ;; group. Events on each parameter, against the ugens' Lisp references.
+  (at::with-scratch-synthdef-cache (cache)
+    (at::define-two-group-probe)
+    (let ((lib (am:open-synthdef-library (ac:build-synthdef 'at::two-group-probe :block-size 64)
+                                         :block-size 64))
+          (frames 6000)
+          (events '((1000 :a 150d0) (2500 :b 700d0) (4000 :a 80d0) (4000 :b 300d0) (4001 :a 60d0))))
+      (unwind-protect
+           (let ((got (first (am:run-synthdef lib :frames frames :events events)))
+                 (want (make-array frames :element-type 'double-float))
+                 (saw (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
+                 (lpf (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
+                 (a 100d0) (b 200d0))
+             (dotimes (i frames)
+               (loop for (pos param value) in events
+                     when (= pos i) do (ecase param (:a (setf a value)) (:b (setf b value))))
+               (setf (aref want i)
+                     (funcall lpf (list (funcall saw (list (* a 2d0))) (+ (* a 3d0) b) 0.5d0))))
+             (true (> (reduce #'max got :key #'abs) 0.05d0) "the output is silent")
+             (check-bit-equal got want "two-group-probe"))
+        (am:close-synthdef-library lib)))))

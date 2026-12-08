@@ -35,7 +35,8 @@
 
 (defparameter +harness-exports+
   '("ah_open" "ah_block_size" "ah_close" "ah_num_defs" "ah_def_info" "ah_new" "ah_start" "ah_run"
-    "ah_set_ftz" "ah_ftz_enabled" "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"))
+    "ah_set_ftz" "ah_ftz_enabled" "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"
+    "ah_reset" "ah_state_equals_image"))
 
 (defun load-harness-library ()
   "Loads the harness library from *HARNESS-LIBRARY-PATH* (once; again if the
@@ -236,6 +237,181 @@ harness). SBCL itself does not: RUN-SYNTHDEF sets the mode only inside its
 harness calls."
   (eql 1 (ah-call "ah_ftz_enabled" :int32)))
 
+(defun library-def-info (lib def what)
+  (let ((defs (library-defs lib)))
+    (if (and (integerp def) (< -1 def (length defs)))
+        (aref defs def)
+        (harness-error "~A: no synthdef ~S (the library has ~D)." what def (length defs)))))
+
+(defun parse-start-args (info args start-offset what)
+  "ARGS (a plist) as a list of (index . double), and START-OFFSET as
+(values arg-list offset frac)."
+  (let ((arg-list (loop for (k v) on args by #'cddr
+                        collect (cons (param-index info k) (arg-double v k)))))
+    (multiple-value-bind (offset frac) (floor start-offset)
+      (unless (typep offset '(integer 0 #.(1- (expt 2 31))))
+        (harness-error "~A: start offset ~S out of range." what start-offset))
+      (values arg-list offset frac))))
+
+(defun parse-run (lib info frames inputs events block-size)
+  "Checks a run of FRAMES frames; returns (values in-vectors event-list),
+event-list sorted, each (pos index double single-frac)."
+  (unless (eql block-size (library-block-size lib))
+    (harness-error "run-synthdef: ~A was built for block size ~D, not ~D."
+                   (file-namestring (library-path lib)) (library-block-size lib) block-size))
+  (unless (typep frames '(integer 0 #.(1- (expt 2 31))))
+    (harness-error "run-synthdef: :frames must be a non-negative integer below 2^31, got ~S." frames))
+  (let ((num-in (synthdef-info-num-in info)))
+    (values
+     (when inputs
+       (unless (= (length inputs) num-in)
+         (harness-error "run-synthdef: ~D inputs given, the synthdef has ~D."
+                        (length inputs) num-in))
+       (loop for x in inputs
+             for v = (double-vector x "run-synthdef input")
+             do (when (< (length v) frames)
+                  (harness-error "run-synthdef: an input has ~D frames, need ~D."
+                                 (length v) frames))
+             collect v))
+     (stable-sort
+      (mapcar (lambda (e)
+                (destructuring-bind (pos param value &optional (frac 0)) e
+                  (unless (typep pos '(integer 0))
+                    (harness-error "run-synthdef: event ~S: position must be a non-negative integer." e))
+                  (unless (< pos frames)
+                    (harness-error "run-synthdef: event ~S: position ~D is not below :frames ~D."
+                                   e pos frames))
+                  (unless (and (realp frac) (<= 0 frac) (< frac 1))
+                    (harness-error "run-synthdef: event ~S: frac must be a real in [0, 1)." e))
+                  (list pos (param-index info param)
+                        (arg-double value param)
+                        (min (coerce frac 'single-float) +largest-single-below-one+))))
+              events)
+      #'< :key #'first))))
+
+;;; Instances. RUN-SYNTHDEF makes one per call; these give the steps one by
+;;; one, for tests of the three init phases and of reuse.
+
+(defstruct (synthdef-instance (:constructor %make-synthdef-instance (pointer lib info)))
+  "An instance in the harness (ah_new): prepared, not yet started. Free it
+with FREE-SYNTHDEF-INSTANCE."
+  pointer lib info)
+
+(defun live-instance-pointer (inst)
+  (or (synthdef-instance-pointer inst)
+      (harness-error "~A is freed." inst)))
+
+(defun new-synthdef-instance (lib &key (def 0) (ftz t))
+  "A new instance of synthdef DEF of LIB: zeroed state, then `prepare`.
+FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE."
+  (let* ((info (library-def-info lib def "new-synthdef-instance"))
+         (pointer (ah-call "ah_new" :pointer (live-pointer lib) :int32 def :pointer)))
+    (when (cffi:null-pointer-p pointer)
+      (harness-error "ah_new: ~A" (last-error)))
+    (let ((inst (%make-synthdef-instance pointer lib info)))
+      (handler-bind ((error (lambda (e) (declare (ignore e)) (free-synthdef-instance inst))))
+        (check-status (ah-call "ah_set_ftz" :pointer pointer :int32 (if ftz 1 0) :int32) "ah_set_ftz"))
+      inst)))
+
+(defun free-synthdef-instance (inst)
+  "Frees INST. Safe to call more than once."
+  (let ((p (synthdef-instance-pointer inst)))
+    (when p
+      (setf (synthdef-instance-pointer inst) nil)
+      (ah-call "ah_free" :pointer p :void)))
+  nil)
+
+(defmacro with-synthdef-instance ((var lib &rest keys) &body body)
+  "Runs BODY with VAR a NEW-SYNTHDEF-INSTANCE of LIB (KEYS are its keys), freed after."
+  `(let ((,var (new-synthdef-instance ,lib ,@keys)))
+     (unwind-protect (progn ,@body)
+       (free-synthdef-instance ,var))))
+
+(defun %start-instance (inst arg-list offset frac)
+  (let ((nargs (length arg-list)))
+    (cffi:with-foreign-objects ((idx :uint16 (max nargs 1)) (vals :double (max nargs 1)))
+      (loop for (i . v) in arg-list
+            for k from 0
+            do (setf (cffi:mem-aref idx :uint16 k) i
+                     (cffi:mem-aref vals :double k) v))
+      ;; As in the engine, the synthdef's code runs with floating-point
+      ;; traps masked: NaN or infinity in its inputs propagates as values
+      ;; instead of trapping (SBCL enables :invalid, :overflow and
+      ;; :divide-by-zero traps, and they apply to foreign code too).
+      (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
+        (check-status (ah-call "ah_start" :pointer (live-instance-pointer inst)
+                               :int32 offset :double (coerce frac 'double-float)
+                               :int32 nargs :pointer idx :pointer vals :int32)
+                      "run-synthdef: ah_start")))))
+
+(defun %render-instance (inst frames block-size in-vectors event-list)
+  "Runs INST (started) for FRAMES frames; (values out-vectors elapsed-ns)."
+  (let* ((num-in (synthdef-info-num-in (synthdef-instance-info inst)))
+         (num-out (synthdef-info-num-out (synthdef-instance-info inst)))
+         (pointer (live-instance-pointer inst))
+         (out-vectors (loop repeat num-out
+                            collect (make-array frames :element-type 'double-float :initial-element 0d0)))
+         (nevents (length event-list))
+         (elapsed nil))
+    (cffi:with-foreign-objects ((ev-pos :int64 (max nevents 1)) (ev-param :uint16 (max nevents 1))
+                                (ev-val :double (max nevents 1)) (ev-frac :float (max nevents 1))
+                                (in-ptrs :pointer (max num-in 1)) (out-ptrs :pointer (max num-out 1)))
+      (loop for (pos param value fr) in event-list
+            for k from 0
+            do (setf (cffi:mem-aref ev-pos :int64 k) pos
+                     (cffi:mem-aref ev-param :uint16 k) param
+                     (cffi:mem-aref ev-val :double k) value
+                     (cffi:mem-aref ev-frac :float k) fr))
+      (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
+        (call-with-pinned
+         (append in-vectors out-vectors)
+         (lambda ()
+           (fill-pointer-array in-ptrs in-vectors)
+           (fill-pointer-array out-ptrs out-vectors)
+           (let* ((run (gethash "ah_run" *harness-symbols*))
+                  (clock (gethash "ah_now_ns" *harness-symbols*))
+                  (t0 (cffi:foreign-funcall-pointer clock () :uint64))
+                  (status (cffi:foreign-funcall-pointer
+                           run () :pointer pointer :int64 frames :int32 block-size
+                           :pointer (if in-vectors in-ptrs (cffi:null-pointer))
+                           :pointer out-ptrs
+                           :int32 nevents :pointer ev-pos :pointer ev-param
+                           :pointer ev-val :pointer ev-frac :int32))
+                  (t1 (cffi:foreign-funcall-pointer clock () :uint64)))
+             (setf elapsed (- t1 t0))
+             (check-status status "run-synthdef: ah_run"))))))
+    (values out-vectors elapsed)))
+
+(defun start-synthdef-instance (inst &key args (start-offset 0))
+  "Runs `start` on INST with ARGS and START-OFFSET, as RUN-SYNTHDEF's."
+  (multiple-value-bind (arg-list offset frac)
+      (parse-start-args (synthdef-instance-info inst) args start-offset "start-synthdef-instance")
+    (%start-instance inst arg-list offset frac))
+  inst)
+
+(defun render-synthdef-instance (inst &key frames inputs events
+                                        (block-size (library-block-size (synthdef-instance-lib inst))))
+  "Runs the started INST for FRAMES more frames, with INPUTS and EVENTS as
+RUN-SYNTHDEF's (event positions from the start of this call); returns the
+outputs and the wall time as RUN-SYNTHDEF does."
+  (multiple-value-bind (in-vectors event-list)
+      (parse-run (synthdef-instance-lib inst) (synthdef-instance-info inst)
+                 frames inputs events block-size)
+    (%render-instance inst frames block-size in-vectors event-list)))
+
+(defun reset-synthdef-instance (inst)
+  "Test-only: runs `reset` on INST (restoring its initial state image) and
+returns it to its state after NEW-SYNTHDEF-INSTANCE, ready to be started
+again."
+  (check-status (ah-call "ah_reset" :pointer (live-instance-pointer inst) :int32) "ah_reset")
+  inst)
+
+(defun state-equals-image-p (inst)
+  "Test-only: true when INST's state bytes equal its synthdef's initial
+state image (compiler-built synthdefs keep it at the start of Shared)."
+  (= 1 (check-status (ah-call "ah_state_equals_image" :pointer (live-instance-pointer inst) :int32)
+                     "ah_state_equals_image")))
+
 (defun run-synthdef (lib &key (def 0) frames inputs args events (start-offset 0)
                            (block-size (library-block-size lib)) (ftz t))
   "Runs synthdef DEF (an index) of LIB for FRAMES frames and returns its
@@ -266,96 +442,14 @@ the engine's do.)"
                    (file-namestring (library-path lib)) (library-block-size lib) block-size))
   (unless (typep frames '(integer 0 #.(1- (expt 2 31))))
     (harness-error "run-synthdef: :frames must be a non-negative integer below 2^31, got ~S." frames))
-  (let* ((pointer (live-pointer lib))
-         (defs (library-defs lib))
-         (info (if (and (integerp def) (< -1 def (length defs)))
-                   (aref defs def)
-                   (harness-error "run-synthdef: no synthdef ~S (the library has ~D)." def (length defs))))
-         (num-in (synthdef-info-num-in info))
-         (num-out (synthdef-info-num-out info))
-         (in-vectors (when inputs
-                       (unless (= (length inputs) num-in)
-                         (harness-error "run-synthdef: ~D inputs given, the synthdef has ~D."
-                                        (length inputs) num-in))
-                       (loop for x in inputs
-                             for v = (double-vector x "run-synthdef input")
-                             do (when (< (length v) frames)
-                                  (harness-error "run-synthdef: an input has ~D frames, need ~D."
-                                                 (length v) frames))
-                             collect v)))
-         (out-vectors (loop repeat num-out
-                            collect (make-array frames :element-type 'double-float :initial-element 0d0)))
-         (arg-list (loop for (k v) on args by #'cddr
-                         collect (cons (param-index info k) (arg-double v k))))
-         (event-list (stable-sort
-                      (mapcar (lambda (e)
-                                (destructuring-bind (pos param value &optional (frac 0)) e
-                                  (unless (typep pos '(integer 0))
-                                    (harness-error "run-synthdef: event ~S: position must be a non-negative integer." e))
-                                  (unless (< pos frames)
-                                    (harness-error "run-synthdef: event ~S: position ~D is not below :frames ~D."
-                                                   e pos frames))
-                                  (unless (and (realp frac) (<= 0 frac) (< frac 1))
-                                    (harness-error "run-synthdef: event ~S: frac must be a real in [0, 1)." e))
-                                  (list pos (param-index info param)
-                                        (arg-double value param)
-                                        (min (coerce frac 'single-float) +largest-single-below-one+))))
-                              events)
-                      #'< :key #'first))
-         (nargs (length arg-list))
-         (nevents (length event-list))
-         (elapsed nil))
-    (multiple-value-bind (offset frac) (floor start-offset)
-      (unless (typep offset '(integer 0 #.(1- (expt 2 31))))
-        (harness-error "run-synthdef: start offset ~S out of range." start-offset))
-      (cffi:with-foreign-objects ((idx :uint16 (max nargs 1)) (vals :double (max nargs 1))
-                                  (ev-pos :int64 (max nevents 1)) (ev-param :uint16 (max nevents 1))
-                                  (ev-val :double (max nevents 1)) (ev-frac :float (max nevents 1))
-                                  (in-ptrs :pointer (max num-in 1)) (out-ptrs :pointer (max num-out 1)))
-        (loop for (i . v) in arg-list
-              for k from 0
-              do (setf (cffi:mem-aref idx :uint16 k) i
-                       (cffi:mem-aref vals :double k) v))
-        (loop for (pos param value fr) in event-list
-              for k from 0
-              do (setf (cffi:mem-aref ev-pos :int64 k) pos
-                       (cffi:mem-aref ev-param :uint16 k) param
-                       (cffi:mem-aref ev-val :double k) value
-                       (cffi:mem-aref ev-frac :float k) fr))
-        (let ((inst (ah-call "ah_new" :pointer pointer :int32 def :pointer)))
-          (when (cffi:null-pointer-p inst)
-            (harness-error "run-synthdef: ah_new: ~A" (last-error)))
-          (unwind-protect
-               (progn
-                 (check-status (ah-call "ah_set_ftz" :pointer inst :int32 (if ftz 1 0) :int32)
-                               "run-synthdef: ah_set_ftz")
-               ;; As in the engine, the synthdef's code runs with floating-point
-               ;; traps masked: NaN or infinity in its inputs propagates as values
-               ;; instead of trapping (SBCL enables :invalid, :overflow and
-               ;; :divide-by-zero traps, and they apply to foreign code too).
-               (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
-                 (check-status (ah-call "ah_start" :pointer inst :int32 offset :double (coerce frac 'double-float)
-                                        :int32 nargs :pointer idx :pointer vals :int32)
-                               "run-synthdef: ah_start")
-                 (call-with-pinned
-                  (append in-vectors out-vectors)
-                  (lambda ()
-                    (fill-pointer-array in-ptrs in-vectors)
-                    (fill-pointer-array out-ptrs out-vectors)
-                    (let* ((run (gethash "ah_run" *harness-symbols*))
-                           (clock (gethash "ah_now_ns" *harness-symbols*))
-                           (t0 (cffi:foreign-funcall-pointer clock () :uint64))
-                           (status (cffi:foreign-funcall-pointer
-                                    run () :pointer inst :int64 frames :int32 block-size
-                                    :pointer (if in-vectors in-ptrs (cffi:null-pointer))
-                                    :pointer out-ptrs
-                                    :int32 nevents :pointer ev-pos :pointer ev-param
-                                    :pointer ev-val :pointer ev-frac :int32))
-                           (t1 (cffi:foreign-funcall-pointer clock () :uint64)))
-                      (setf elapsed (- t1 t0))
-                      (check-status status "run-synthdef: ah_run"))))))
-            (ah-call "ah_free" :pointer inst :void)))))
-    (values out-vectors elapsed)))
+  (live-pointer lib)
+  (let ((info (library-def-info lib def "run-synthdef")))
+    ;; Every check before any foreign call.
+    (multiple-value-bind (in-vectors event-list) (parse-run lib info frames inputs events block-size)
+      (multiple-value-bind (arg-list offset frac) (parse-start-args info args start-offset "run-synthdef")
+        (with-synthdef-instance (inst lib :def def :ftz ftz)
+          (%start-instance inst arg-list offset frac)
+          (%render-instance inst frames block-size in-vectors event-list))))))
 
 ;;; Analysis
 

@@ -97,7 +97,7 @@ test_fixture_level_process :: proc(t: ^testing.T) {
 	for i in 2 ..< 8 {testing.expect_value(t, out[i], 0.1)}
 
 	// reset restores the default.
-	d.reset(&state)
+	d.reset(&state, nil)
 	ctx.num_events = 0
 	d.process(&state, nil, &ctx)
 	for i in 0 ..< 8 {testing.expect_value(t, out[i], 0.5)}

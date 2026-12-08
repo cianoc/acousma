@@ -24,6 +24,8 @@ package harness
 //   ah_ftz_enabled() -> i32                     1 if the calling thread flushes subnormals now
 //   ah_run(inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac) -> i32
 //   ah_free(inst)                               safe on nil
+//   ah_reset(inst) -> i32                       test-only: `reset`, then the instance can be started again
+//   ah_state_equals_image(inst) -> i32          test-only: 1 if the state bytes equal the image, else 0
 //   ah_last_error() -> cstring                  "" if none; valid until the next failing call on this thread
 //   ah_now_ns() -> u64                          CLOCK_MONOTONIC
 //   ah_fft_real(n, x, re, im) -> i32            dsp.fft_real; re and im hold n/2+1 bins
@@ -53,6 +55,17 @@ package harness
 // Load_Env.block_size is ah_open's block_size, the block size the library was
 // built for (a power of two); the Lisp side also records it and checks it
 // before ah_run. ah_block_size reads it back from the Load_Env given to load.
+//
+// Reuse (spec, "Initialisation in three phases"). ah_reset calls the
+// synthdef's `reset` (with the instance's flush-to-zero mode) and returns the
+// instance to the state ah_new left it in: not started, its sample counter at
+// 0, no held events. Then ah_start runs `start` again; `prepare` is not rerun.
+//
+// The initial state image. Compiler-built synthdefs keep it as the first field
+// of Shared, at offset 0: ah_state_equals_image compares the instance's
+// state_size bytes with the first state_size bytes of the synthdef's shared
+// data, and fails (AH_ERR_ARG) when shared_size is smaller than state_size.
+// Not meaningful for other synthdefs.
 //
 // Every export that sets up a context frees its temporary allocator on return
 // (load_library and set_error format with it).
@@ -242,6 +255,44 @@ ah_free :: proc "c" (inst: rawptr) {
 	free(n.state)
 	delete(n.held)
 	free(n)
+}
+
+@(export)
+ah_reset :: proc "c" (inst: rawptr) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_reset: instance is null")}
+	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	n.def.desc.reset(n.state, n.def.shared)
+	fpenv.restore(old_fp)
+	n.started = false
+	n.running = false
+	n.start_time = 0
+	n.start_frac = 0
+	n.time = 0
+	clear(&n.held)
+	return 0
+}
+
+@(export)
+ah_state_equals_image :: proc "c" (inst: rawptr) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_state_equals_image: instance is null")}
+	d := n.def.desc
+	state_size := d.state_size(n.lib.sample_rate)
+	shared_size := d.shared_size(n.lib.sample_rate)
+	if shared_size < state_size {
+		return set_error(
+			AH_ERR_ARG,
+			"ah_state_equals_image: shared_size %d is smaller than state_size %d: no image at the start of shared",
+			shared_size, state_size,
+		)
+	}
+	if state_size == 0 {return 1}
+	return 1 if mem.compare_ptrs(n.state, n.def.shared, state_size) == 0 else 0
 }
 
 // Sets the mode of this instance's ah_start and ah_run: flush-to-zero on

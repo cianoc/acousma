@@ -21,6 +21,9 @@
    #:synthdef-info-num-out
    #:synthdef-info-latency
    #:run-synthdef #:ftz-enabled-p
+   #:synthdef-instance #:new-synthdef-instance #:free-synthdef-instance #:with-synthdef-instance
+   #:start-synthdef-instance #:render-synthdef-instance
+   #:reset-synthdef-instance #:state-equals-image-p
    #:fft-real
    #:window
    #:now-ns

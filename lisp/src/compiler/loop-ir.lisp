@@ -76,16 +76,30 @@ its operands alone (no state)."
 
 ;;; The loop IR. A step is (:value id), computing the value of node ID, or
 ;;; (:coefficients id), computing the coefficients of the ugen node ID.
-;;; Later stages extend it (the initial state image, per-sample regions).
+;;; Later stages extend it (per-sample regions).
+;;;
+;;; It also holds the layout of the state and of Shared, as Odin field names
+;;; (all f64): the state is p (the parameters), then STATE-FIELDS; Shared is
+;;; the initial state image (a whole State), sample_rate, then SHARED-FIELDS.
+;;; A field named n<id> holds node ID's value, n<id>_<name> a ugen's state
+;;; variable or kept coefficient.
 
 (defstruct (loop-ir (:constructor %make-loop-ir))
   (ir '() :read-only t)                 ; the graph IR
   (rates #() :read-only t)              ; NODE-RATE-CLASSES
   (coefficient-rates #() :read-only t)  ; by id: a ugen's coefficients' rate class, else NIL
+  (kept-coefficients #() :read-only t)  ; by id: a ugen's kept coefficient fields, else NIL
   (load '() :read-only t)               ; steps computed once in LOAD, in IR order
   (update '() :read-only t)             ; ((param-index ...) (step ...)) groups, see LOWER-TO-LOOP-IR
   (segment '() :read-only t)            ; ids of the :sample nodes, in IR order
-  (shared-values '()))                   ; ids of the init values kept in Shared (read outside LOAD)
+  ;; The layout, set by LOWER-TO-LOOP-IR:
+  (shared-values '())                   ; ids of the init values kept in Shared (read outside LOAD)
+  (ugen-state-fields '())               ; the state variables of the ugens in SEGMENT, in order
+  (load-coefficient-fields '())         ; kept init-rate coefficients, in Shared
+  (update-coefficient-fields '())       ; kept block-rate coefficients, in the state
+  (block-value-fields '())              ; the block values, in the state, in UPDATE order
+  (state-initial-values '()))           ; ((field . id) ...): image fields set to node ID's value
+                                        ; (a :constant or :init node) in LOAD; the rest are 0
 
 (defun loop-ir-node (lir id)
   (nth id (loop-ir-ir lir)))
@@ -125,6 +139,30 @@ its operands alone (no state)."
 (defun loop-ir-update-steps (lir)
   (loop for (nil steps) in (loop-ir-update lir) append steps))
 
+(defun loop-ir-state-fields (lir)
+  "The state's fields after p, in order."
+  (append (loop-ir-ugen-state-fields lir) (loop-ir-update-coefficient-fields lir)
+          (loop-ir-block-value-fields lir)))
+
+(defun loop-ir-shared-fields (lir)
+  "Shared's fields after the image and sample_rate, in order."
+  (append (mapcar (lambda (id) (format nil "n~D" id)) (loop-ir-shared-values lir))
+          (loop-ir-load-coefficient-fields lir)))
+
+(defun steps-coefficient-ugens (steps)
+  "The ugen node ids of the :coefficients steps among STEPS, in order."
+  (loop for (kind id) in steps when (eq kind :coefficients) collect id))
+
+(defun node-kept-coefficients (node)
+  "The fields n<id>_<name> of the coefficients the per-sample code of the
+ugen NODE reads (UGEN-CODE's kept coefficients), in declaration order."
+  (let ((ugen (find-ugen-by-op (second node))))
+    (flet ((placeholders (role)
+             ;; Operand expressions do not change which coefficients are kept.
+             (loop for i in (ugen-inputs-with-role ugen role) collect (format nil "<~D>" i))))
+      (mapcar (lambda (name) (format nil "n~D_~A" (first node) name))
+              (nth-value 2 (ugen-code ugen (placeholders :coef) (placeholders :signal)))))))
+
 (defun lower-to-loop-ir (ir)
   "The loop IR of the graph IR IR:
 
@@ -143,6 +181,7 @@ are computed with it)."
   (let* ((rates (node-rate-classes ir))
          (deps (node-param-deps ir))
          (coefficient-rates (make-array (length ir) :initial-element nil))
+         (kept (make-array (length ir) :initial-element nil))
          (load '())
          (block-steps '())
          (segment '()))
@@ -153,7 +192,8 @@ are computed with it)."
           (when (and ugen (ugen-coefficients ugen))
             (let ((rate (combined-rate (mapcar (lambda (i) (aref rates i))
                                                (ugen-role-operands node :coef)))))
-              (setf (aref coefficient-rates id) rate)
+              (setf (aref coefficient-rates id) rate
+                    (aref kept id) (node-kept-coefficients node))
               (case rate
                 (:init (push (list :coefficients id) load))
                 (:block (push (list :coefficients id) block-steps))))))
@@ -179,6 +219,7 @@ are computed with it)."
                 (push (list d step) groups))))
         (let ((lir (%make-loop-ir
                     :ir ir :rates rates :coefficient-rates coefficient-rates
+                    :kept-coefficients kept
                     :load (nreverse load)
                     :update (stable-sort (mapcar (lambda (g) (list (first g) (reverse (rest g))))
                                                  (reverse groups))
@@ -192,4 +233,18 @@ are computed with it)."
                                                     append (step-reads lir step))
                                               (loop-ir-segment-reads lir))))
                       #'<))
+          ;; The layout.
+          (let ((update-steps (loop-ir-update-steps lir)))
+            (setf (loop-ir-ugen-state-fields lir)
+                  (loop for id in (loop-ir-segment lir)
+                        for u = (find-ugen-by-op (second (nth id ir)))
+                        when u append (mapcar (lambda (f) (format nil "n~D_~(~A~)" id (symbol-name f)))
+                                              (ugen-state u)))
+                  (loop-ir-load-coefficient-fields lir)
+                  (loop for id in (steps-coefficient-ugens (loop-ir-load lir)) append (aref kept id))
+                  (loop-ir-update-coefficient-fields lir)
+                  (loop for id in (steps-coefficient-ugens update-steps) append (aref kept id))
+                  (loop-ir-block-value-fields lir)
+                  (loop for (kind id) in update-steps
+                        when (eq kind :value) collect (format nil "n~D" id))))
           lir)))))

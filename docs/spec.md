@@ -315,7 +315,7 @@ Synthdefs are C-ABI shared libraries that never allocate; the engine owns every 
 **Synthdef ABI**
 
 ```odin
-SYNTH_ABI_VERSION :: 1
+SYNTH_ABI_VERSION :: 2
 
 Synth_Desc :: struct {
     struct_size:   u32,                 // size_of(Synth_Desc) when built; fields are only ever appended
@@ -335,7 +335,7 @@ Synth_Desc :: struct {
     prepare: proc "c" (state: rawptr, shared: rawptr),                 // per instance, ignores arguments (usually copies the image)
     start:   proc "c" (state: rawptr, shared: rawptr, args: ^Start_Args), // per instance, uses arguments; bounded
     process: proc "c" (state: rawptr, shared: rawptr, ctx: ^Process_Ctx),
-    reset:   proc "c" (state: rawptr),           // for pooled reuse
+    reset:   proc "c" (state: rawptr, shared: rawptr),                 // for pooled reuse: restores the initial state image
 }
 
 Port_Desc :: struct {     // a run of consecutive channels read from or written to one bus
@@ -457,6 +457,7 @@ Stolen voices fade out over a configurable few milliseconds rather than cutting.
 - **Load** (once per synthdef, control thread, when the synthdef is loaded): everything that depends only on the sample rate and block size, not on arguments or the instance, such as lookup tables, generated wavetables, filter coefficients for fixed settings and window functions. It is computed once and shared read-only by every instance. Load also builds a ready-made initial state image. The compiler hoists all argument-independent init code here automatically. Load-phase data lives in memory for the session and is rebuilt at the next boot, which normally takes milliseconds; a synthdef whose load work is expensive can opt into an on-disk cache keyed by content hash, sample rate and block size (:cache-load t).
 - **Prepare** (per instance, independent of arguments) runs on the control thread: for a node created from Lisp, as soon as its command arrives (ahead of its start time); for pooled synthdefs, when the pool is filled at load and whenever it is refilled in the background. Synthdefs whose prepare work the compiler judges light are not pooled; for their server-side spawns, prepare runs on the audio thread together with start. Prepare covers: allocating the instance and copying in the initial state image (usually all there is, and cheap), plus any per-instance work that ignores arguments, such as instantiating a plugin.
 - **Start** (light, depends on arguments) runs on the RT thread at spawn and must be bounded.
+- **Reuse** of a pooled instance: `reset` restores its state from the initial state image in Shared. Per-instance resources created by prepare (for example an instantiated plugin) are kept, not recreated, and prepare is not run again; how a hosted plugin's own internal state is reset is left to plugin hosting. `start` then runs again with the new instance's arguments before `process`.
 - The compiler classifies init-time code by whether it depends on parameters, and warns when start-phase work is heavy. Nodes created from Lisp do prepare and start on the control thread.
 
 **Spawn memory and instance pools.** Server-side spawns allocate instance memory from an O(1) TLSF allocator over arenas. The control thread keeps free headroom above a watermark by adding arenas (no restart needed, unlike SuperCollider's fixed `-m` pool) and reports growth. The spawn's start-phase init runs on the audio thread. Synthdefs whose prepare work is heavy (flagged by the compiler) and synthdefs containing plugins use preinitialised pools instead, `:pool '(:size 8 :spare 2 :max 32)`: created at load, refilled in the background below `:spare`, capped at `:max`, trimmed back to `:size` after idling; returned instances are reset and restored to their starting state in the background before reuse. When arena headroom or a pool runs out, Lisp-started nodes wait (with a late notification if scheduled), and RT-started spawns follow the synthdef's policy: `:refuse` (default), `:steal` or `:defer`. `(engine-status)` reports arena use, pool size, free count, memory and how often each ran dry; `(prepare 'def)` returns a ready node to start later. Whether pools are ever worth using for light synthdefs too is to be measured (see Build order).

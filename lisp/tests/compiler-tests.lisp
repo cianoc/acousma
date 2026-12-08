@@ -816,3 +816,73 @@ string) of UGEN's metadata."
                   sample-rate))
     (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))
         'error)))
+
+;;; Three-phase init (Task 8): LOAD builds the initial state image, PREPARE
+;;; and RESET copy it, START updates only what its arguments change.
+
+(defun proc-body-lines (source name)
+  "The non-empty lines of the body of proc NAME in SOURCE, without the
+declaration line."
+  (let ((text (proc-text source name)))
+    (remove "" (rest (uiop:split-string (subseq text (1+ (position #\{ text)))
+                                        :separator '(#\Newline)))
+            :test #'string=
+            :key (lambda (line) (string-trim '(#\Space #\Tab) line)))))
+
+(define-test prepare-is-a-copy
+  (define-test-tone)
+  (let ((source (emitted-source 'test-tone)))
+    (dolist (name '("prepare" "reset"))
+      (let ((lines (proc-body-lines source name)))
+        (is = 1 (length lines) "~A: ~S" name lines)
+        (true (search ".image" (first lines)) "~A does not copy the image: ~S" name lines)
+        (is = 1 (count-of " = " (first lines)))
+        (is = 0 (count-of "update(" (first lines)) "~A calls update" name)
+        (is = 0 (count-of "m_" (first lines)) "~A calls libm" name)))
+    ;; LOAD builds the image with UPDATE for every parameter; START never
+    ;; writes the defaults and updates only changed parameters.
+    (true (search "update(&sh.image, sh, -1)" (proc-text source "load")))
+    (is = 0 (count-of "-1)" (proc-text source "start")))))
+
+(define-test loop-ir-layout
+  ;; The state and Shared layout comes from the loop IR, in one place.
+  (define-test-tone)
+  (let* ((ir (ac:synthdef-ir 'test-tone))
+         (lir (ac::lower-to-loop-ir ir))
+         (saw (first (first (ir-ops ir :saw))))
+         (lpf (first (first (ir-ops ir :lpf)))))
+    (is equal (list (format nil "n~D_phase" saw) (format nil "n~D_ic1" lpf) (format nil "n~D_ic2" lpf))
+        (ac::loop-ir-ugen-state-fields lir))
+    ;; The cutoff and q are parameters: the coefficients are block-rate, in the state.
+    (is equal '() (ac::loop-ir-load-coefficient-fields lir))
+    (true (ac::loop-ir-update-coefficient-fields lir))
+    (true (every (lambda (f) (search (format nil "n~D_" lpf) f))
+                 (ac::loop-ir-update-coefficient-fields lir)))
+    (is equal (append (ac::loop-ir-ugen-state-fields lir)
+                      (ac::loop-ir-update-coefficient-fields lir)
+                      (ac::loop-ir-block-value-fields lir))
+        (ac::loop-ir-state-fields lir))
+    (is equal '() (ac::loop-ir-state-initial-values lir))))
+
+(defun define-two-group-probe ()
+  ;; 0.5 is a single float here; keep the log quiet.
+  (handler-bind ((ac:single-float-literal #'muffle-warning))
+    (ac:defsynth two-group-probe ((a 100) (b 200))
+      (out 0 (lpf (saw (* a 2)) (+ (* a 3) b) 0.5)))))
+
+(define-test update-groups-ordered-by-dependencies
+  ;; (* a 2) and (* a 3) depend on {a}; the cutoff and the lpf's coefficients
+  ;; on {a, b}, and read (* a 3): the {a} group must come first.
+  (define-two-group-probe)
+  (let* ((ir (ac:synthdef-ir 'two-group-probe))
+         (lir (ac::lower-to-loop-ir ir))
+         (update (ac::loop-ir-update lir)))
+    (is equal '((0) (0 1)) (mapcar #'first update))
+    (is equal (mapcar #'first (ir-ops ir :*))
+        (loop for (kind id) in (second (first update)) when (eq kind :value) collect id))
+    (is equal (list (list :value (first (first (ir-ops ir :+))))
+                    (list :coefficients (first (first (ir-ops ir :lpf)))))
+        (second (second update)))
+    ;; Emitted in that order.
+    (let ((text (proc-text (emitted-source 'two-group-probe) "update")))
+      (true (< (search "changed == 0 {" text) (search "changed == 0 || changed == 1 {" text))))))

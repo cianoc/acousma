@@ -1,15 +1,24 @@
 (in-package #:acousma)
 
-;;;; Loop IR -> Odin source for one synthdef library (synthdef ABI v1, see
+;;;; Loop IR -> Odin source for one synthdef library (synthdef ABI v2, see
 ;;;; engine/abi/abi.odin). Every exported proc is "c" and every helper
 ;;;; "contextless": nothing touches Odin's context or allocates.
 ;;;;
-;;;; It prints the loop IR (loop-ir.lisp): LOAD computes the init values and
-;;;; init-rate ugen coefficients once into Shared; UPDATE recomputes the block
-;;;; values and block-rate coefficients, kept in the state, at start and after
-;;;; an event for a parameter they depend on; PROCESS splits the block at each
-;;;; parameter event (the event's frac is ignored in this plan) and runs
-;;;; SEGMENT, one fused per-sample loop, over each piece.
+;;;; It prints the loop IR (loop-ir.lisp). Initialisation has three phases
+;;;; (spec, "Initialisation in three phases"):
+;;;;
+;;;;   LOAD     computes the init values and init-rate ugen coefficients once
+;;;;            into Shared, then builds Shared.image, the initial state: the
+;;;;            parameter defaults, UPDATE run for every parameter, and the
+;;;;            ugen state (0 unless the loop IR gives an initial value).
+;;;;   PREPARE  copies the image into the instance (RESET does the same).
+;;;;   START    writes the start arguments into s.p and runs UPDATE for each
+;;;;            parameter whose value now differs, in bits, from its default.
+;;;;
+;;;; UPDATE recomputes the block values and block-rate coefficients, kept in
+;;;; the state, after an event for a parameter they depend on; PROCESS splits
+;;;; the block at each parameter event (the event's frac is ignored in this
+;;;; plan) and runs SEGMENT, one fused per-sample loop, over each piece.
 ;;;;
 ;;;; Every node's value is the local n<id>, except in UPDATE, which reads
 ;;;; parameters as s.p[index] and block values as s.n<id>. A :const node is
@@ -50,18 +59,17 @@ over the operand expressions ARGS."
 
 (defun node-ugen-code (node ref)
   "For the ugen NODE (id op . operands): (values coefficient-lines
-sample-lines kept-coefficients), the lines localized to the node, from the
-operand expressions (FUNCALL REF operand-id)."
+sample-lines), localized to the node, from the operand expressions (FUNCALL
+REF operand-id). (Its kept coefficients are in the loop IR.)"
   (destructuring-bind (id op &rest operands) node
     (let ((ugen (find-ugen-by-op op)))
       (flet ((operands (role)
                (mapcar (lambda (i) (funcall ref (nth i operands)))
                        (ugen-inputs-with-role ugen role))))
-        (multiple-value-bind (coefficient-lines sample-lines kept)
+        (multiple-value-bind (coefficient-lines sample-lines)
             (ugen-code ugen (operands :coef) (operands :signal))
           (values (localize id coefficient-lines)
-                  (localize id sample-lines)
-                  (mapcar (lambda (name) (format nil "n~D_~A" id name)) kept)))))))
+                  (localize id sample-lines)))))))
 
 (defun emit-lines (stream indent lines)
   (dolist (line lines)
@@ -143,20 +151,13 @@ library."
                          (cond ((eq (second node) :param) (format nil "s.p[~D]" (third node)))
                                ((eq (aref rates id) :block) (format nil "s.n~D" id))
                                (t (format nil "n~D" id))))))
-         (kept (lambda (id) (nth-value 2 (node-ugen-code (nth id ir) local))))
-         (coefficient-ugens (lambda (steps)
-                              (loop for (kind id) in steps when (eq kind :coefficients) collect id)))
-         (load-coefficients (loop for id in (funcall coefficient-ugens (loop-ir-load lir))
-                                  append (funcall kept id)))
-         (update-coefficients (loop for id in (funcall coefficient-ugens update-steps)
-                                    append (funcall kept id)))
-         (ugen-state (loop for id in (loop-ir-segment lir)
-                           for u = (find-ugen-by-op (second (nth id ir)))
-                           when u append (mapcar (lambda (f) (format nil "n~D_~(~A~)" id (symbol-name f)))
-                                                 (ugen-state u))))
-         (block-values (loop for (kind id) in update-steps when (eq kind :value) collect (funcall local id)))
-         (shared-fields (append (mapcar local (loop-ir-shared-values lir)) load-coefficients))
-         (state-fields (append ugen-state update-coefficients block-values)))
+         (kept (lambda (id) (aref (loop-ir-kept-coefficients lir) id)))
+         (load-coefficients (loop-ir-load-coefficient-fields lir))
+         (update-coefficients (loop-ir-update-coefficient-fields lir))
+         (ugen-state (loop-ir-ugen-state-fields lir))
+         (initial-values (loop-ir-state-initial-values lir))
+         (shared-fields (loop-ir-shared-fields lir))
+         (state-fields (loop-ir-state-fields lir)))
     (labels ((out (control &rest args)
                (apply #'format stream (substitute-prefix control prefix) args))
              (reads-of (steps)
@@ -207,7 +208,9 @@ library."
       ;; State and shared data
       (out "$State :: struct #align(64) {~%	p: [$NUM_PARAMS]f64,~%")
       (dolist (f state-fields) (out "	~A: f64,~%" f))
-      (out "}~%~%$Shared :: struct {~%	sample_rate: f64,~%")
+      ;; Layout rule: the image is Shared's first field, at offset 0, so the
+      ;; harness (ah_state_equals_image) finds it at the start of shared.
+      (out "}~%~%$Shared :: struct {~%	image: $State, // the initial state; first, at offset 0~%	sample_rate: f64,~%")
       (dolist (f shared-fields) (out "	~A: f64,~%" f))
       (out "}~%~%")
 
@@ -238,32 +241,44 @@ library."
       (out "$state_size :: proc \"c\" (sample_rate: f64) -> int {return size_of($State)}~%")
       (out "$shared_size :: proc \"c\" (sample_rate: f64) -> int {return size_of($Shared)}~%~%")
 
-      ;; LOAD: init values and init-rate coefficients, once, into Shared.
+      ;; LOAD: init values and init-rate coefficients, once, into Shared;
+      ;; then the initial state image. (The loader zeroes Shared, so every
+      ;; image field not written here is 0.)
       (out "$load :: proc \"c\" (shared: rawptr, env: ^abi.Load_Env) {~%")
       (out "	sh := (^$Shared)(shared)~%")
       (out "	sr := env.sample_rate~%")
       (out "	sh.sample_rate = sr~%")
-      (emit-constant-locals (reads-of (loop-ir-load lir)))
+      (emit-constant-locals (sort (remove-duplicates (append (reads-of (loop-ir-load lir))
+                                                             (mapcar #'cdr initial-values)))
+                                  #'<))
       (dolist (step (loop-ir-load lir)) (emit-step step local 1))
       (dolist (f shared-fields) (out "	sh.~A = ~A~%" f f))
+      (when params
+        (out "	for i in 0 ..< $NUM_PARAMS {sh.image.p[i] = $params[i].default_value}~%"))
+      (loop for (f . id) in initial-values do (out "	sh.image.~A = n~D~%" f id))
+      (out "	$update(&sh.image, sh, -1)~%")
       (out "}~%~%")
 
-      (out "$prepare :: proc \"c\" (state: rawptr, shared: rawptr) {~%	(^$State)(state)^ = {}~%}~%~%")
-      (out "$reset :: proc \"c\" (state: rawptr) {~%	(^$State)(state)^ = {}~%}~%~%")
+      (out "$prepare :: proc \"c\" (state: rawptr, shared: rawptr) {~%	(^$State)(state)^ = (^$Shared)(shared).image~%}~%~%")
+      (out "$reset :: proc \"c\" (state: rawptr, shared: rawptr) {~%	(^$State)(state)^ = (^$Shared)(shared).image~%}~%~%")
+      ;; START: the state is the image (PREPARE or RESET ran first).
       (out "$start :: proc \"c\" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {~%")
-      (out "	s := (^$State)(state)~%")
       (when params
-        (out "	for i in 0 ..< $NUM_PARAMS {s.p[i] = $params[i].default_value}~%")
+        (out "	s := (^$State)(state)~%")
         (out "	if args != nil {~%")
         (out "		for i in 0 ..< args.count {~%")
         (out "			if idx := int(args.indices[i]); idx < $NUM_PARAMS {s.p[idx] = args.values[i]}~%")
-        (out "		}~%	}~%"))
-      (out "	$update(s, (^$Shared)(shared), -1)~%}~%~%")
+        (out "		}~%")
+        (out "		for i in 0 ..< $NUM_PARAMS {~%")
+        (out "			if transmute(u64)s.p[i] != transmute(u64)$params[i].default_value {$update(s, (^$Shared)(shared), i)}~%")
+        (out "		}~%")
+        (out "	}~%"))
+      (out "}~%~%")
 
       ;; UPDATE: block values and block-rate coefficients, held in the state.
       (out "// Recomputes what depends on parameter `changed` (-1: everything).~%")
       (out "$update :: proc \"contextless\" (s: ^$State, sh: ^$Shared, changed: int) {~%")
-      (when (funcall coefficient-ugens update-steps)
+      (when (steps-coefficient-ugens update-steps)
         (out "	sr := sh.sample_rate~%"))
       (let ((reads (reads-of update-steps)))
         (emit-constant-locals reads)
