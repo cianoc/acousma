@@ -1683,8 +1683,9 @@ non-expanding input, left to right."
     ;; inner ones too; each is the ugen's name, version, inputs and body.
     (let ((fingerprints (ac::%synthdef-ugen-fingerprints (ac::find-synthdef 'dc-leaky-ir))))
       (is equal '("DC-BLOCK" "DC-LEAKY" "LEAKY") (mapcar #'first fingerprints))
-      (is equal (list "LEAKY" 1 (list :inputs (getf (ac:ugen-metadata 'leaky) :inputs)
-                                      :body '((fb (y) (+ x (* g y))))))
+      (is equal (list "LEAKY" 1 (ac::canonical-forms
+                                 (list :inputs (getf (ac:ugen-metadata 'leaky) :inputs)
+                                       :body '((fb (y) (+ x (* g y)))))))
           (third fingerprints)))
     ;; A ugen cannot call itself: not when new (it is not defined yet)...
     (fail (eval '(ac:defugen self-call ((x)) (self-call x))) 'ac:synth-compile-error)
@@ -1695,6 +1696,26 @@ non-expanding input, left to right."
       (true c "a recursive redefinition compiled")
       (when c (true (search "itself" (ac:synth-compile-error-message c)))))
     (is = 2 (length (getf (ac:ugen-metadata 'leaky) :inputs)))))
+
+(define-test defugen-fingerprint-canonical
+  ;; A gensym-named variable (from a macro) and the package a body was read
+  ;; in do not change a ugen's fingerprint.
+  (with-scratch-ugens (gensym-gain)
+    (flet ((define-it ()
+             (let ((g (gensym "GAIN")))
+               (eval `(ac:defugen gensym-gain ((x)) (let ((,g 0.5d0)) (* ,g x)))))
+             (ac::ugen-fingerprint (ac::find-ugen 'gensym-gain))))
+      (let ((a (define-it))
+            (b (define-it)))
+        (is equal a b)
+        (is equal '("LET" (((:uninterned 0) 0.5d0)) ("*" (:uninterned 0) "X"))
+            (first (getf (third a) :body))))))
+  (is equal (ac::canonical-forms (list (intern "X" :acousma) (intern "X" :cl-user)))
+      (ac::canonical-forms (list (intern "X" :cl-user) (intern "X" :acousma))))
+  ;; Two gensyms are told apart, by order of first appearance.
+  (let ((g (gensym)) (h (gensym)))
+    (is equal '((:uninterned 0) (:uninterned 1) (:uninterned 0))
+        (ac::canonical-forms (list g h g)))))
 
 (define-test defugen-fingerprint-in-hash
   (with-scratch-ugens (probe-gain)
@@ -1725,8 +1746,8 @@ non-expanding input, left to right."
     (true (ac::find-ugen 'pick3))
     ;; No one-channel template; its fingerprint does not need one.
     (false (getf (ac:ugen-metadata 'pick3) :template))
-    (is equal (list "PICK3" 1 (list :inputs '((xs :range nil :default nil :units nil :expand nil))
-                                    :body '((chan xs 2))))
+    (is equal (list "PICK3" 1 (list :inputs '(("XS" :range nil :default nil :units nil :expand nil))
+                                    :body '(("CHAN" "XS" 2))))
         (ac::ugen-fingerprint (ac::find-ugen 'pick3)))
     (ac::define-synthdef 'pick3-three '() '((out 0 (pick3 (list 1d0 2d0 3d0)))) :internal t)
     (is = 1 (ac:synthdef-num-outputs 'pick3-three))
@@ -1739,6 +1760,42 @@ non-expanding input, left to right."
       (when c
         (true (search "PICK3" (princ-to-string c)) "~A" c)
         (true (search "(PICK3 (LIST 1.0d0 2.0d0))" (princ-to-string c)) "~A" c)))))
+
+(define-test defugen-expand-nil-other-errors-at-definition
+  ;; Only the errors that come from taking an :expand nil input as one
+  ;; channel wait for the call; every other error in such a body is an error
+  ;; at definition.
+  (with-scratch-ugens (pick3 pick3-of bad-wide)
+    (eval '(ac:defugen pick3 ((xs :expand nil)) (chan xs 2)))
+    (flet ((fails-at-definition (form &rest parts)
+             (let ((c (handler-case (progn (eval form) nil)
+                        (ac:synth-compile-error (e) e))))
+               (true c "~S was defined" form)
+               (when c
+                 (dolist (part parts)
+                   (true (search part (princ-to-string c)) "~S not in ~A" part c))))))
+      ;; A typo after the width-dependent CHAN.
+      (fails-at-definition '(ac:defugen bad-wide ((xs :expand nil)) (+ (chan xs 2) undefined-thing))
+                           "UNDEFINED-THING")
+      ;; A forward reference.
+      (fails-at-definition '(ac:defugen bad-wide ((xs :expand nil)) (later-ugen (chan xs 2)))
+                           "LATER-UGEN" "defined before")
+      (false (ac::find-ugen 'bad-wide))
+      ;; A CHAN out of range on a value that does not come from the input.
+      (fails-at-definition '(ac:defugen bad-wide ((xs :expand nil)) (+ (chan xs 2) (chan (list 1d0 2d0) 2)))
+                           "out of range")
+      (false (ac::find-ugen 'bad-wide))
+      ;; A broken redefinition keeps the old definition.
+      (fails-at-definition '(ac:defugen pick3 ((xs :expand nil)) (no-such-op (chan xs 2)))
+                           "NO-SUCH-OP")
+      (is equal '((chan xs 2)) (ac::ugen-body (ac::find-ugen 'pick3))))
+    ;; PICK3 still works, also inside another ugen's body on that ugen's own
+    ;; :expand nil input: defined, and checked at its calls.
+    (eval '(ac:defugen pick3-of ((ys :expand nil)) (* 2d0 (pick3 ys))))
+    (ac::define-synthdef 'pick3-of-three '() '((out 0 (pick3-of (list 1d0 2d0 3d0)))) :internal t)
+    (is = 1 (ac:synthdef-num-outputs 'pick3-of-three))
+    (fail (ac::define-synthdef 'pick3-of-two '() '((out 0 (pick3-of (list 1d0 2d0)))) :internal t)
+        'ac:synth-compile-error)))
 
 (define-test unread-sample-nodes-left-out
   ;; Channel 1 of a list of two audio inputs: input 0 is never read, so it is

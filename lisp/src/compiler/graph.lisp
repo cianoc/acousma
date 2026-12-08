@@ -83,6 +83,11 @@
                      (synth-compile-error-message c)
                      (synth-compile-error-form c)))))
 
+(define-condition synth-width-error (synth-compile-error) ()
+  (:documentation "A compile error in a ugen body that comes from the width of
+an input declared :EXPAND NIL (defugen.lisp): CHAN past its last channel.
+Another width of that input may compile."))
+
 (define-condition single-float-literal (style-warning)
   ((name :initarg :name :reader single-float-literal-name)
    (values :initarg :values :reader single-float-literal-values))
@@ -101,6 +106,42 @@
 (defvar *inlining* '())                 ; names of the ugens whose bodies are being compiled
 (defvar *single-floats*)                ; single-float literals seen, for the warning
 (defvar *internal-ops* nil)             ; true while compiling an internal synthdef (wrap.lisp)
+(defvar *narrow-args* '())              ; ids of the :arg nodes of :expand nil inputs (defugen.lisp)
+(defvar *width-check* nil)              ; a cons whose car is set on a width error, while checking
+
+(defun narrow-value-p (graph value)
+  "True when VALUE (a node id or a nested list of them) depends on an
+:expand nil input of the ugen being compiled (*NARROW-ARGS*): its width may
+change with that input's."
+  (and *narrow-args*
+       (let ((seen (make-hash-table)))
+         (labels ((walk (id)
+                    (multiple-value-bind (known found) (gethash id seen)
+                      (if found
+                          known
+                          (setf (gethash id seen)
+                                (destructuring-bind (op &rest operands) (rest (graph-node graph id))
+                                  (case op
+                                    (:arg (member id *narrow-args*))
+                                    ((:const :sample-rate :param :input :fb-var) nil)
+                                    (:chan (walk (first operands)))
+                                    (t (some #'walk operands))))))))
+                  (value (v) (if (consp v) (some #'value v) (walk v))))
+           (value value)))))
+
+(defun compile-width-error (graph value form control &rest args)
+  "An error from the width of VALUE: a SYNTH-WIDTH-ERROR when VALUE depends
+on an :expand nil input (while checking a ugen's body at definition, no
+error: the check is marked and a one-channel 0 stands for the result), else
+an ordinary compile error."
+  (cond ((not (narrow-value-p graph value))
+         (apply #'compile-error form control args))
+        (*width-check*
+         (setf (car *width-check*) t)
+         (const-node graph 0d0))
+        (t
+         (error 'synth-width-error :name *graph-name* :kind *graph-kind* :form form
+                                   :message (apply #'format nil control args)))))
 
 (defun compile-error (form control &rest args)
   (error 'synth-compile-error :name *graph-name* :kind *graph-kind* :form form
@@ -402,12 +443,12 @@ never in its arguments."
       (compile-error form "The index of CHAN must be a literal non-negative integer, not ~S." index))
     (let* ((value (compile-expression graph (second form)))
            (count (if (consp value) (length value) (graph-width graph value))))
-      (unless (< index count)
-        (compile-error form "~S has ~D ~:[channel~;element~]~:P; index ~D is out of range."
-                       (second form) count (consp value) index))
-      (if (consp value)
-          (nth index value)
-          (value-channel graph value index)))))
+      (cond ((>= index count)
+             (compile-width-error graph value form
+                                  "~S has ~D ~:[channel~;element~]~:P; index ~D is out of range."
+                                  (second form) count (consp value) index))
+            ((consp value) (nth index value))
+            (t (value-channel graph value index))))))
 
 (defun compile-splay (graph form)
   "(splay value &key (spread 1) (level 1) (center 0) (level-comp t)): VALUE's

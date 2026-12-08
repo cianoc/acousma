@@ -13,7 +13,7 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.15.0"
+(defparameter *compiler-version* "0.16.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 (defvar *vectorize-across-time* t
@@ -138,11 +138,29 @@ order of first use)."
                  :version (ugen-version u)
                  :libm (and template (libm-functions-in (template-nodes template))))))))
 
+(defun canonical-forms (forms)
+  "FORMS with every symbol but NIL, T and keywords replaced by its name (the
+compiler matches operators by name; the package a body was read in does not
+change it), and each uninterned symbol (a macro's gensym) by (:uninterned n),
+n counting them in order of first appearance, so a fingerprint prints the
+same in every session."
+  (let ((uninterned '()))
+    (labels ((walk (x)
+               (cond ((consp x) (cons (walk (car x)) (walk (cdr x))))
+                     ((or (null x) (eq x t) (keywordp x) (not (symbolp x))) x)
+                     ((symbol-package x) (symbol-name x))
+                     (t (list :uninterned
+                              (or (position x uninterned)
+                                  (progn (setf uninterned (append uninterned (list x)))
+                                         (1- (length uninterned)))))))))
+      (walk forms))))
+
 (defun ugen-fingerprint (ugen)
   "What identifies UGEN's code, for the content hash: its name, :VERSION,
-inputs and body forms (the ugens it calls have their own fingerprints)."
+inputs and body forms, canonical (CANONICAL-FORMS); the ugens it calls have
+their own fingerprints."
   (list (symbol-name (ugen-name ugen)) (ugen-version ugen)
-        (list :inputs (ugen-inputs ugen) :body (ugen-body ugen))))
+        (canonical-forms (list :inputs (ugen-inputs ugen) :body (ugen-body ugen)))))
 
 (defun libm-functions-in (ir)
   "The names of the libm functions the nodes of IR call, in order of first use."

@@ -39,10 +39,12 @@
 ;;;; template), it is inlined once per channel instead. Inputs declared
 ;;;; :expand nil take no part: the template sees their whole value, and is
 ;;;; compiled (and cached) for each combination of their widths, at the call.
-;;;; A ugen with such an input is compiled at definition with each of them one
-;;;; channel wide, as a check; when that fails (the body may need a wider
-;;;; value, as (chan xs 2) does), the error is left to the calls, where it
-;;;; names the call's form.
+;;;; A ugen with such an input is checked at definition with each of them one
+;;;; channel wide. A CHAN past the last channel of a value that depends on
+;;;; one of them (as (chan xs 2) is) may compile at another width: there the
+;;;; check goes on with a placeholder, and the error is left to the calls
+;;;; (a SYNTH-WIDTH-ERROR, naming the call's form). Every other error is an
+;;;; error at definition, as for any ugen.
 ;;;;
 ;;;; A ugen's fingerprint, for the hash of the synthdefs that use it, is its
 ;;;; name, :version, inputs and body forms; the ugens it calls are recorded in
@@ -162,10 +164,14 @@ channel), from here on and for the next sample. Returns the last value."
                        last v))))
     last))
 
-(defun compile-template (ugen widths)
+(defun compile-template (ugen widths &key check)
   "UGEN's body compiled into a template, each input I an (:arg i w) node of
-width (nth i WIDTHS). Returns (values template single-float-literals)."
+width (nth i WIDTHS). Returns (values template single-float-literals
+width-limited). CHECK: a width error from an :expand nil input does not
+signal, and WIDTH-LIMITED is then true (the template is not usable)."
   (let* ((name (symbol-name (ugen-name ugen)))
+         (*narrow-args* '())
+         (*width-check* (and check (list nil)))
          (*single-floats* '())
          (*graph-name* (ugen-name ugen))
          (*graph-kind* "ugen")
@@ -179,8 +185,10 @@ width (nth i WIDTHS). Returns (values template single-float-literals)."
     (loop for input in (ugen-inputs ugen)
           for w in widths
           for i from 0
-          do (push (cons (input-name input) (add-node graph :arg (list i w) :intern nil))
-                   (graph-params graph)))
+          do (let ((arg (add-node graph :arg (list i w) :intern nil)))
+               (unless (input-expands-p input)
+                 (push arg *narrow-args*))
+               (push (cons (input-name input) arg) (graph-params graph))))
     (let ((state (when (state-form-p (first body))
                    (compile-state-form graph (pop body) ugen)))
           (value nil))
@@ -205,7 +213,8 @@ width (nth i WIDTHS). Returns (values template single-float-literals)."
                           (loop for id below (length nodes)
                                 never (and (aref dependent id) (> (aref node-widths id) 1))))
           :ugens (sort (copy-list *ugens-used*) #'string<))
-         (reverse *single-floats*))))))
+         (reverse *single-floats*)
+         (and *width-check* (car *width-check*)))))))
 
 (defun ugen-template (ugen widths)
   "UGEN's template for input WIDTHS (1 for every input that expands),
@@ -219,11 +228,8 @@ defined.)"
 (defun ugen-base-template (ugen)
   "UGEN's template with every input one channel wide, or NIL when UGEN has an
 input declared :EXPAND NIL and its body needs that input wider."
-  (let ((widths (make-list (length (ugen-inputs ugen)) :initial-element 1)))
-    (if (every #'input-expands-p (ugen-inputs ugen))
-        (ugen-template ugen widths)
-        (handler-case (ugen-template ugen widths)
-          (synth-compile-error () nil)))))
+  (handler-case (ugen-template ugen (make-list (length (ugen-inputs ugen)) :initial-element 1))
+    (synth-width-error () nil)))
 
 ;;; Calls
 
@@ -259,6 +265,14 @@ input: the template inlined (see the file comment)."
          (template
            (handler-case (ugen-template ugen (loop for a in flat for e in expands
                                                    collect (if e 1 (graph-width graph a))))
+             (synth-width-error (e)
+               ;; From an argument too narrow; when that argument depends on
+               ;; an :expand nil input of the ugen being compiled, it is a
+               ;; width error of that ugen too.
+               (return-from inline-ugen
+                 (compile-width-error graph (loop for a in flat for e in expands
+                                                  unless e collect a)
+                                      form "~A" (princ-to-string e))))
              (synth-compile-error (e)
                (if (string= (synth-compile-error-kind e) "ugen")
                    (compile-error form "~A" (princ-to-string e))
@@ -423,13 +437,9 @@ the function behind DEFUGEN. Returns NAME."
       ;; (but see the file comment for inputs declared :expand nil).
       ;; Single-float literals warn once, now.
       (let ((widths (make-list (length inputs) :initial-element 1)))
-        (multiple-value-bind (template single-floats)
-            (if (every #'input-expands-p inputs)
-                (compile-template ugen widths)
-                (handler-case (compile-template ugen widths)
-                  (synth-compile-error ()
-                    (values nil (body-single-floats body)))))
-          (when template
+        (multiple-value-bind (template single-floats width-limited)
+            (compile-template ugen widths :check (notevery #'input-expands-p inputs))
+          (unless width-limited
             (setf (gethash widths (ugen-templates ugen)) template))
           (when single-floats
             (warn 'single-float-literal :name name :values single-floats))))
@@ -439,15 +449,6 @@ the function behind DEFUGEN. Returns NAME."
               do (clrhash (ugen-templates other)))
         (setf (gethash (symbol-name name) *ugens*) ugen))
       name)))
-
-(defun body-single-floats (forms)
-  "The single-float literals in FORMS, in order."
-  (let ((found '()))
-    (labels ((walk (x)
-               (cond ((typep x 'single-float) (push x found))
-                     ((consp x) (walk (car x)) (walk (cdr x))))))
-      (walk forms))
-    (nreverse found)))
 
 (defmacro defugen (name (&rest inputs) &body options-and-body)
   "Defines ugen NAME, usable in DEFSYNTH and DEFUGEN bodies as (NAME input

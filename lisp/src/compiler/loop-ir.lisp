@@ -64,6 +64,10 @@ its operands alone (no state)."
   "By id, whether each node of IR can reach an output: an :out node, a node
 one reads, a state variable's init, and the store into a state variable
 that is live."
+  ;; The roots are the :out nodes, the only ops with an effect beyond their
+  ;; value. Any future op with a side effect (a write to a buffer or bus, a
+  ;; send, a random generator's draw that others observe) must be added as
+  ;; a root here, or SEGMENT will drop it when nothing reads its value.
   (let* ((nodes (coerce ir 'vector))
          (live (make-array (length nodes) :initial-element nil))
          (changed t))
