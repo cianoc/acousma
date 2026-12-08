@@ -720,26 +720,116 @@ string) of UGEN's metadata."
             "not in separate libraries")
         (true (every (lambda (r) (probe-file (first r))) results))))))
 
-(define-test batched-build-fallback-is-an-error-under-the-tests
-  (let ((c (make-batched-build-fallback)))
-    ;; Without the runner's escalation it is an ordinary warning.
-    (is eq nil (handler-bind ((ac:batched-build-fallback #'muffle-warning))
-                 (warn c)))
-    (fail (call-with-batched-build-fallback-as-error (lambda () (warn c))) error)
-    (let ((e (handler-case (call-with-batched-build-fallback-as-error (lambda () (warn c)))
-               (error (e) e))))
-      (true (and e (search "batch_only_failure" (princ-to-string e)))))
-    ;; Other warnings pass through it: the muffling handler is outside, so
-    ;; the escalation sees the warning first and must decline it.
-    (let ((passed '()))
-      (is eq :done (handler-bind ((warning (lambda (w)
-                                             (push w passed)
-                                             (muffle-warning w))))
-                     (call-with-batched-build-fallback-as-error
-                      (lambda ()
-                        (warn "something else")
-                        :done))))
-      (is = 1 (length passed)))))
+;;; Under the test systems' runner (ACOUSMA/TEST-RUN:RUN-SUITES) a fallback
+;;; fails the test it happens in and the run goes on; one outside any test is
+;;; recorded for the check run last.
+
+(defpackage #:acousma/test-run-probes
+  (:use)
+  (:documentation "Home of tests run only from inside other tests."))
+
+(define-test fallback-probe
+  :home (find-package '#:acousma/test-run-probes)
+  (warn (make-batched-build-fallback))
+  (true t "the test goes on after the fallback"))
+
+(defun run-inner-test (test)
+  "Runs TEST with a quiet report and returns the report. *PARENT* and
+*CONTEXT* are NIL for it, so neither its report nor its results are also
+added to the test running it or that test's report."
+  (let ((*parent* nil) (*context* nil))
+    (test test :report 'quiet)))
+
+(defun failed-descriptions (report)
+  "The descriptions of REPORT's failed results that are not tests."
+  (loop for r in (results-with-status :failed report)
+        unless (typep r 'test-result)
+          collect (or (description r) "")))
+
+(define-test batched-build-fallback-fails-the-test-it-happens-in
+  (destructuring-bind (report records)
+      (acousma/test-run:call-with-batched-build-fallbacks-recorded
+       (lambda ()
+         (list (run-inner-test (find-test 'fallback-probe (find-package '#:acousma/test-run-probes)))
+               acousma/test-run:*batched-build-fallbacks*)))
+    (is eq :failed (status report))
+    (let ((failed (failed-descriptions report)))
+      (is = 1 (length failed) "failed results: ~S" failed)
+      (when failed
+        (dolist (part '("FOO" "BAR" "BAZ" "batch_only_failure: undeclared name"))
+          (true (search part (first failed)) "~S not in ~A" part (first failed)))))
+    ;; The run went on: the probe's TRUE after the fallback passed.
+    (is = 1 (count-if (lambda (r) (and (not (typep r 'test-result))
+                                       (eq :passed (status r))))
+                      (results report)))
+    (is = 1 (length records))
+    (when records
+      (destructuring-bind (names error-text test-name) (first records)
+        (is equal '(foo bar baz) names)
+        (true (search "batch_only_failure" error-text))
+        (is eq 'fallback-probe test-name)))))
+
+(define-test batched-build-fallback-outside-a-test-is-recorded
+  (let ((records (acousma/test-run:call-with-batched-build-fallbacks-recorded
+                  (lambda ()
+                    ;; As outside any test.
+                    (let ((*parent* nil) (*context* nil))
+                      (warn (make-batched-build-fallback)))
+                    acousma/test-run:*batched-build-fallbacks*))))
+    (is = 1 (length records))
+    (when records
+      (destructuring-bind (names error-text test-name) (first records)
+        (is equal '(foo bar baz) names)
+        (true (search "batch_only_failure: undeclared name" error-text))
+        (is eq nil test-name)))
+    ;; The check run last fails with its details...
+    (let ((report (let ((acousma/test-run:*batched-build-fallbacks* records))
+                    (run-inner-test 'acousma/test-run:no-batched-build-fallback-outside-tests))))
+      (is eq :failed (status report))
+      (let ((text (format nil "~{~A~%~}" (failed-descriptions report))))
+        (dolist (part '("FOO" "BAR" "BAZ" "batch_only_failure: undeclared name"))
+          (true (search part text) "~S not in ~A" part text))))
+    ;; ...and passes when every fallback was inside a test (which failed then).
+    (let ((report (let ((acousma/test-run:*batched-build-fallbacks*
+                          (list (list '(foo bar) "error" 'some-test))))
+                    (run-inner-test 'acousma/test-run:no-batched-build-fallback-outside-tests))))
+      (is eq :passed (status report)))))
+
+(define-test run-suites-reports-fallbacks-and-goes-on
+  ;; Two suites: the probe (a fallback inside a test), then a fallback
+  ;; outside any test followed by a passing suite. Every suite runs; the
+  ;; probe's suite and the check run last fail.
+  (let ((ran '()))
+    (let ((failed (let ((*parent* nil) (*context* nil)
+                        (*standard-output* (make-broadcast-stream)))
+                    (acousma/test-run:run-suites
+                     (list "probe"
+                           (lambda ()
+                             (push :probe ran)
+                             (test (find-test 'fallback-probe
+                                              (find-package '#:acousma/test-run-probes))
+                                   :report 'quiet)))
+                     (list "outside"
+                           (lambda ()
+                             (push :outside ran)
+                             (warn (make-batched-build-fallback))
+                             (test 'batched-build-fallback-report :report 'quiet)))))))
+      (is equal '(:outside :probe) ran)
+      (is equal '("probe" "no batched-build fallback outside tests") failed))))
+
+(define-test other-warnings-pass-the-fallback-handler
+  ;; The muffling handler is outside, so the runner's handler sees the
+  ;; warning first and must leave it alone.
+  (let ((passed '()))
+    (destructuring-bind (value records)
+        (handler-bind ((warning (lambda (w) (push w passed) (muffle-warning w))))
+          (acousma/test-run:call-with-batched-build-fallbacks-recorded
+           (lambda ()
+             (warn "something else")
+             (list :done acousma/test-run:*batched-build-fallbacks*))))
+      (is eq :done value)
+      (is = 1 (length passed))
+      (is = 0 (length records)))))
 
 ;;; The fallback in split mode: each failed batch on its own.
 
@@ -770,20 +860,18 @@ string) of UGEN's metadata."
           (is = 4 (length results))
           (is equal (first (third results)) (first (fourth results)))
           (is = 3 (length (remove-duplicates (mapcar #'first results) :test #'equal)))))
-      ;; Escalated, as under the test suite: the error names that batch only.
+      ;; Under the runner, outside any test: recorded, naming that batch only.
       (with-scratch-synthdef-cache (cache)
         (let* ((ac::*build-flags-hook* (hook))
-               (e (handler-case
-                      (call-with-batched-build-fallback-as-error
-                       (lambda () (ac:build-synthdefs names :block-size 64 :jobs 2 :split t) nil))
-                    (error (e) e)))
-               (text (and e (let ((*package* (find-package '#:acousma/tests)))
-                              (princ-to-string e)))))
-          (true e "no error")
-          (when e
-            (true (search "2 synthdefs (PAR-0, PAR-1)" text) "error: ~A" text)
-            (false (search "PAR-2" text) "error: ~A" text)
-            (false (search "PAR-3" text) "error: ~A" text)))))))
+               (records (acousma/test-run:call-with-batched-build-fallbacks-recorded
+                         (lambda ()
+                           (let ((*parent* nil) (*context* nil))
+                             (ac:build-synthdefs names :block-size 64 :jobs 2 :split t))
+                           acousma/test-run:*batched-build-fallbacks*))))
+          (is = 1 (length records))
+          (when records
+            (is equal (subseq names 0 2) (first (first records)))
+            (true (search "definitely-not-a-flag" (second (first records))))))))))
 
 (define-test split-fallback-failed-batch-of-one
   ;; Three tones at 2 jobs: (PAR-0 PAR-1) and (PAR-2), and PAR-2 is broken.
