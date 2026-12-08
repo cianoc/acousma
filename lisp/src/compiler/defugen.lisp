@@ -1,0 +1,470 @@
+(in-package #:acousma)
+
+;;;; DEFUGEN: ugens written in the synth language (spec, "Ugens are a
+;;;; function library"). A ugen's body is compiled once, when it is defined,
+;;;; into an IR template (the compile cache): graph IR whose inputs are
+;;;; placeholder (:arg i w) nodes. A call inlines the template, mapping each
+;;;; placeholder to the argument's value and giving every state variable a
+;;;; fresh node, so each call has its own state. Nothing in the template
+;;;; depends on how a ugen will be used: its coefficients are ordinary nodes,
+;;;; and the rate classes (loop-ir.lisp) decide where each is computed.
+;;;;
+;;;; The body is the synth language of DEFSYNTH bodies (without OUT), plus:
+;;;;
+;;;;   (state (var init) ...)  as the first form: per-instance, per-channel
+;;;;                           variables. INIT is a one-channel constant or
+;;;;                           init-rate expression; its value is the
+;;;;                           variable's at the first sample, written into the
+;;;;                           initial state image in LOAD.
+;;;;   (setf var expr)         at the top level of the body (or in the body of
+;;;;                           a LET or LET* there): later forms of the same
+;;;;                           sample see the new value, and so does the next
+;;;;                           sample. EXPR is one channel wide (per channel
+;;;;                           of the call).
+;;;;
+;;;; The value of the last form is the ugen's output. A state variable is an
+;;;; (:fb-var 1 init) node holding the value it had at the end of the last
+;;;; sample; a SETF rebinds the name to the new value, and after the last form
+;;;; an (:fb var value) node stores each variable's final value for the next
+;;;; sample.
+;;;;
+;;;; Multichannel expansion. A call expands like any operation (expand-call,
+;;;; graph.lisp) into flat calls. A flat call whose expanding arguments are
+;;;; at most one channel wide inlines the template as it is. One N channels
+;;;; wide is, by SuperCollider's rules, N independent instances, one per
+;;;; channel: the template is inlined once with every node that depends on an
+;;;; expanding input (or on state that does) N channels wide, each state
+;;;; variable among them N variables. When the template cannot be widened
+;;;; that way (such a node, or the output, is wider than one channel in the
+;;;; template), it is inlined once per channel instead. Inputs declared
+;;;; :expand nil take no part: the template sees their whole value, and is
+;;;; compiled (and cached) for each combination of their widths.
+;;;;
+;;;; Identical calls (the same ugen on the same values) are inlined once.
+
+(defstruct (state-binding (:constructor make-state-binding (name var value)))
+  (name nil :read-only t)               ; the variable's symbol
+  (var nil :read-only t)                ; its :fb-var node
+  (value nil))                          ; the node of its current value
+
+(defun binding-value (binding)
+  "The node a name bound to BINDING (a value, or a STATE-BINDING) stands for."
+  (if (state-binding-p binding) (state-binding-value binding) binding))
+
+;;; Templates
+
+(defun template-form (template)
+  "TEMPLATE as data: (:nodes nodes :output id :expands flags), the IR
+template of UGEN-METADATA and of a ugen's fingerprint."
+  (list :nodes (template-nodes template) :output (template-output template)
+        :expands (template-expands template)))
+
+(defun template-dependence (nodes expands)
+  "By id, whether each of NODES depends on an input that expands (EXPANDS,
+per input): through its operands, and, for a state or fb variable, through
+the value stored into it."
+  (let ((dependent (make-array (length nodes) :initial-element nil))
+        (changed t))
+    (flet ((mark (id)
+             (unless (aref dependent id)
+               (setf (aref dependent id) t changed t))))
+      (loop while changed
+            do (setf changed nil)
+               (dolist (node nodes)
+                 (destructuring-bind (id op &rest operands) node
+                   (when (case op
+                           (:arg (nth (first operands) expands))
+                           ((:const :sample-rate :fb-var) nil)
+                           (:chan (aref dependent (first operands)))
+                           (t (some (lambda (o) (aref dependent o)) operands)))
+                     (mark id))
+                   (when (and (eq op :fb) (aref dependent (second operands)))
+                     (mark (first operands)))))))
+    dependent))
+
+(defun constant-or-init-p (graph id)
+  "True when node ID of GRAPH depends on nothing but constants and the
+sample rate (its rate class is :constant or :init)."
+  (let ((node (graph-node graph id)))
+    (case (second node)
+      ((:const :sample-rate) t)
+      ((:arg :param :input :fb-var :z1 :fb) nil)
+      (:chan (constant-or-init-p graph (third node)))
+      (t (every (lambda (o) (constant-or-init-p graph o)) (cddr node))))))
+
+(defun state-form-p (form)
+  (and (consp form) (symbolp (car form)) (string= (symbol-name (car form)) "STATE")))
+
+(defun valid-variable-p (x)
+  (and (symbolp x) x (not (eq x t)) (not (keywordp x))))
+
+(defun compile-state-form (graph form ugen)
+  "Adds the state variables of FORM, (state (var init) ...), to GRAPH and
+binds them; returns their STATE-BINDINGs in order."
+  (unless (proper-list-p form)
+    (compile-error form "STATE takes a list of (variable init) pairs."))
+  (let ((bindings '()))
+    (dolist (spec (rest form) (nreverse bindings))
+      (unless (and (proper-list-p spec) (= (length spec) 2) (valid-variable-p (first spec)))
+        (compile-error form "A STATE variable must be (name init), not ~S." spec))
+      (let ((name (first spec)))
+        (when (find (symbol-name name) bindings
+                    :key (lambda (b) (symbol-name (state-binding-name b))) :test #'string=)
+          (compile-error form "State variable ~S is declared twice." name))
+        (when (find (symbol-name name) (ugen-inputs ugen)
+                    :key (lambda (i) (symbol-name (input-name i))) :test #'string=)
+          (compile-error form "State variable ~S has the name of an input." name))
+        (let ((init (compile-expression graph (second spec))))
+          (unless (flat-width-1-p graph init)
+            (compile-error spec "The init of state variable ~S must be one channel." name))
+          (unless (constant-or-init-p graph init)
+            (compile-error spec "The init of state variable ~S must be a constant or init-rate ~
+                                 expression (of constants and (sample-rate) only)." name))
+          (let ((var (add-node graph :fb-var (list 1 init) :intern nil)))
+            (let ((binding (make-state-binding name var var)))
+              (push (cons name binding) (graph-params graph))
+              (push binding bindings))))))))
+
+(defun compile-setf (graph form statement)
+  "(setf var value ...): each VAR, a state variable, takes VALUE (one
+channel), from here on and for the next sample. Returns the last value."
+  (unless statement
+    (compile-error form "SETF is only valid at the top level of a DEFUGEN body (or in the body ~
+                         of a LET there)."))
+  (unless (and (proper-list-p form) (rest form) (evenp (length (rest form))))
+    (compile-error form "SETF takes pairs of a state variable and a value."))
+  (let ((last nil))
+    (loop for (name value) on (rest form) by #'cddr
+          do (let ((binding (cdr (assoc name (graph-params graph)))))
+               (unless (state-binding-p binding)
+                 (compile-error form "~S is not a state variable: SETF sets only the variables of ~
+                                      the ugen's STATE form." name))
+               (let ((v (compile-expression graph value)))
+                 (unless (flat-width-1-p graph v)
+                   (compile-error form "The value given to state variable ~S must be one channel." name))
+                 (setf (state-binding-value binding) v
+                       last v))))
+    last))
+
+(defun compile-template (ugen widths)
+  "UGEN's body compiled into a template, each input I an (:arg i w) node of
+width (nth i WIDTHS). Returns (values template single-float-literals)."
+  (let* ((name (symbol-name (ugen-name ugen)))
+         (*single-floats* '())
+         (*graph-name* (ugen-name ugen))
+         (*graph-kind* "ugen")
+         (*internal-ops* nil)
+         (*statement* nil)
+         (*inlining* (cons name *inlining*))
+         (*ugens-used* '())
+         (graph (make-graph))
+         (body (ugen-body ugen))
+         (expands (mapcar #'input-expands-p (ugen-inputs ugen))))
+    (loop for input in (ugen-inputs ugen)
+          for w in widths
+          for i from 0
+          do (push (cons (input-name input) (add-node graph :arg (list i w) :intern nil))
+                   (graph-params graph)))
+    (let ((state (when (state-form-p (first body))
+                   (compile-state-form graph (pop body) ugen)))
+          (value nil))
+      (unless body
+        (compile-error (ugen-body ugen) "The body of ~A needs a form giving its value." name))
+      (dolist (form body)
+        (setf value (let ((*statement* t)) (compile-expression graph form))))
+      (when (consp value)
+        (compile-error (car (last body)) "The value of a ugen must be flat, not nested; pick ~
+                                          its elements with CHAN."))
+      ;; Each state variable keeps its final value for the next sample.
+      (dolist (binding state)
+        (unless (eql (state-binding-value binding) (state-binding-var binding))
+          (add-node graph :fb (list (state-binding-var binding) (state-binding-value binding)))))
+      (let* ((nodes (coerce (graph-nodes graph) 'list))
+             (node-widths (coerce (graph-widths graph) 'vector))
+             (dependent (template-dependence nodes expands)))
+        (values
+         (%make-template
+          :nodes nodes :output value :expands expands :widths node-widths :dependent dependent
+          :widenable (and (= (aref node-widths value) 1)
+                          (loop for id below (length nodes)
+                                never (and (aref dependent id) (> (aref node-widths id) 1))))
+          :ugens (sort (copy-list *ugens-used*) #'string<))
+         (reverse *single-floats*))))))
+
+(defun ugen-template (ugen widths)
+  "UGEN's template for input WIDTHS (1 for every input that expands),
+compiled once and cached. (Its single-float literals warned when it was
+defined.)"
+  (or (bt2:with-lock-held (*ugens-lock*) (gethash widths (ugen-templates ugen)))
+      (let ((template (compile-template ugen widths)))
+        (bt2:with-lock-held (*ugens-lock*)
+          (setf (gethash widths (ugen-templates ugen)) template)))))
+
+(defun ugen-base-template (ugen)
+  "UGEN's template with every input one channel wide: the one in its fingerprint."
+  (ugen-template ugen (make-list (length (ugen-inputs ugen)) :initial-element 1)))
+
+;;; Calls
+
+(defun replay-template (template graph args width)
+  "Adds TEMPLATE's nodes to GRAPH, input i being the flat value (nth i ARGS),
+each state variable a fresh node. WIDTH NIL: as they are; else every node
+that depends on an expanding input is WIDTH wide (TEMPLATE must be
+widenable, and each expanding argument 1 or WIDTH wide). Returns the value."
+  (let ((map (make-array (length (template-nodes template))))
+        (dependent (template-dependent template)))
+    (flet ((m (id) (aref map id)))
+      (dolist (node (template-nodes template))
+        (destructuring-bind (id op &rest operands) node
+          (setf (aref map id)
+                (case op
+                  (:arg (nth (first operands) args))
+                  ((:const :sample-rate) (add-node graph op operands))
+                  (:fb-var (add-node graph :fb-var
+                                     (list* (if (and width (aref dependent id)) width (first operands))
+                                            (mapcar #'m (rest operands)))
+                                     :intern nil))
+                  (:chan (value-channel graph (m (first operands)) (second operands)))
+                  (t (add-node graph op (mapcar #'m operands)))))))
+      (m (template-output template)))))
+
+(defun inline-ugen (graph ugen form flat)
+  "The value of a flat call of UGEN (FORM) on the flat values FLAT, one per
+input: the template inlined (see the file comment)."
+  (let* ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
+         (width (reduce #'max (loop for a in flat for e in expands
+                                    when e collect (graph-width graph a))
+                        :initial-value 1))
+         (template
+           (handler-case (ugen-template ugen (loop for a in flat for e in expands
+                                                   collect (if e 1 (graph-width graph a))))
+             (synth-compile-error (e)
+               (if (string= (synth-compile-error-kind e) "ugen")
+                   (compile-error form "~A" (princ-to-string e))
+                   (error e))))))
+    (dolist (name (cons (symbol-name (ugen-name ugen)) (template-ugens template)))
+      (pushnew name *ugens-used* :test #'string=))
+    (cond ((= width 1)
+           (replay-template template graph flat nil))
+          ((template-widenable template)
+           (let ((value (replay-template template graph
+                                         (loop for a in flat for e in expands
+                                               collect (if e (repack graph a width) a))
+                                         width)))
+             ;; An output that depends on no expanding input is the same
+             ;; on every channel.
+             (if (= (graph-width graph value) 1)
+                 (add-node graph :pack (make-list width :initial-element value))
+                 value)))
+          (t
+           ;; One instance per channel.
+           (list-value graph
+                       (loop for k below width
+                             collect (replay-template
+                                      template graph
+                                      (loop for a in flat for e in expands
+                                            collect (if e
+                                                        (value-channel graph a (mod k (graph-width graph a)))
+                                                        a))
+                                      nil)))))))
+
+(defun ugen-call-arguments (graph form ugen)
+  "The values of FORM's arguments, a call of UGEN, one per input in
+declaration order: inputs positionally, then keyword arguments for the
+rest; a missing input is its default (a constant)."
+  (let* ((inputs (ugen-inputs ugen))
+         (name (symbol-name (ugen-name ugen)))
+         (args (rest form))
+         (given (make-array (length inputs) :initial-element nil))
+         (positional (loop while (and args (not (keywordp (first args)))) collect (pop args))))
+    (when (> (length positional) (length inputs))
+      (compile-error form "~A takes at most ~D input~:P (~{~(~A~)~^ ~}), got ~D."
+                     name (length inputs) (mapcar #'input-name inputs) (length positional)))
+    (loop for a in positional for i from 0 do (setf (aref given i) (list a)))
+    (loop while args
+          do (let ((key (pop args)))
+               (unless (keywordp key)
+                 (compile-error form "~A: ~S follows keyword arguments; inputs given by position ~
+                                      come first." name key))
+               (unless args
+                 (compile-error form "~A: keyword ~S has no value." name key))
+               (let ((i (position (symbol-name key) inputs
+                                  :key (lambda (in) (symbol-name (input-name in))) :test #'string=)))
+                 (unless i
+                   (compile-error form "~A has no input ~S; its inputs are ~{~(~A~)~^ ~}."
+                                  name key (mapcar #'input-name inputs)))
+                 (when (aref given i)
+                   (compile-error form "~A: input ~(~A~) is given twice." name (input-name (nth i inputs))))
+                 (setf (aref given i) (list (pop args))))))
+    (loop for input in inputs
+          for g across given
+          collect (cond (g (compile-expression graph (first g)))
+                        ((input-default input) (const-node graph (input-default input)))
+                        (t (compile-error form "~A: input ~(~A~) is required (it has no default)."
+                                          name (input-name input)))))))
+
+(defun compile-ugen-call (graph form ugen)
+  "The value of FORM, a call of UGEN (see the file comment). Inputs
+declared :EXPAND NIL get their whole value, which must be flat."
+  (let ((name (symbol-name (ugen-name ugen))))
+    (when (member name *inlining* :test #'string=)
+      (compile-error form "~A calls itself (in ~S); a ugen cannot be recursive." name form))
+    (let ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
+          (values (ugen-call-arguments graph form ugen)))
+      (loop for v in values
+            for input in (ugen-inputs ugen)
+            unless (or (input-expands-p input) (integerp v))
+              do (compile-error form "Input ~A of ~A does not expand, so its value cannot be nested."
+                                (symbol-name (input-name input)) name))
+      (expand-call graph values expands
+                   (lambda (flat)
+                     ;; Identical calls are inlined once.
+                     (let ((key (list* :call name flat)))
+                       (or (gethash key (graph-table graph))
+                           (setf (gethash key (graph-table graph))
+                                 (inline-ugen graph ugen form flat)))))))))
+
+;;; Definition
+
+(defun normalize-ugen-input (ugen-name spec)
+  "SPEC, NAME or (name &key range default units (expand t)), checked, with
+every key present."
+  (let ((spec (if (symbolp spec) (list spec) spec)))
+    (unless (and (proper-list-p spec) spec (evenp (length (rest spec))))
+      (error "defugen ~S: input spec ~S must be NAME or (NAME &key range default units expand)."
+             ugen-name spec))
+    (loop for (key) on (rest spec) by #'cddr
+          unless (member key '(:range :default :units :expand))
+            do (error "defugen ~S: input ~S has the unknown key ~S; the keys are :RANGE :DEFAULT ~
+                       :UNITS :EXPAND." ugen-name (first spec) key))
+    (destructuring-bind (name &key range default units (expand t)) spec
+      (unless (valid-variable-p name)
+        (error "defugen ~S: input name ~S is not a symbol." ugen-name name))
+      (when range
+        (unless (and (consp range) (proper-list-p range) (= (length range) 2) (every #'realp range)
+                     (<= (first range) (second range)))
+          (error "defugen ~S: input ~S has range ~S; expected (lo hi), lo <= hi."
+                 ugen-name name range)))
+      (unless (or (null default) (realp default))
+        (error "defugen ~S: input ~S has default ~S; expected a number." ugen-name name default))
+      (unless (member expand '(t nil))
+        (error "defugen ~S: input ~S has :expand ~S; expected T or NIL." ugen-name name expand))
+      (list name
+            :range (and range (mapcar #'real-to-double range))
+            :default (and default (real-to-double default))
+            :units units
+            :expand expand))))
+
+(defun register-ugen (name inputs body &key reference (latency 0) (min-block-size 1)
+                                            characteristic (max-output 1d6) description
+                                            (version 1))
+  "Checks UGEN NAME, compiles its BODY into its template and registers it;
+the function behind DEFUGEN. Returns NAME."
+  (check-type name (and symbol (not null) (not keyword)))
+  (when (member (symbol-name name) *reserved-operator-names* :test #'string=)
+    (error "defugen: ~S names a built-in operator or IR op." name))
+  (let ((inputs (mapcar (lambda (spec) (normalize-ugen-input name spec))
+                        (if (proper-list-p inputs)
+                            inputs
+                            (error "defugen ~S: the inputs must be a list, not ~S." name inputs)))))
+    (let ((names (mapcar (lambda (i) (symbol-name (input-name i))) inputs)))
+      (unless (= (length names) (length (remove-duplicates names :test #'string=)))
+        (error "defugen ~S: duplicate input names in ~S." name names)))
+    (unless (or (null reference) (functionp reference))
+      (error "defugen ~S: :reference must be a function or NIL." name))
+    (check-type latency (integer 0))
+    (check-type min-block-size (integer 1))
+    (check-type version (integer 0))
+    (check-type max-output (real 0))
+    (unless (or (null description) (stringp description))
+      (error "defugen ~S: :description must be a string." name))
+    (when characteristic
+      (unless (and (consp characteristic) (proper-list-p characteristic)
+                   (= (length characteristic) 2)
+                   (member (first characteristic) '(:fundamental :cutoff :center))
+                   (symbolp (second characteristic))
+                   (find (symbol-name (second characteristic)) inputs
+                         :key (lambda (i) (symbol-name (input-name i))) :test #'string=))
+        (error "defugen ~S: :characteristic ~S must be (:fundamental, :cutoff or :center input)."
+               name characteristic)))
+    (unless (and (proper-list-p body) body)
+      (error "defugen ~S: the body needs at least one form." name))
+    (let* ((state (and (state-form-p (first body)) (proper-list-p (first body))
+                       (loop for spec in (rest (first body))
+                             when (and (consp spec) (valid-variable-p (first spec)))
+                               collect (first spec))))
+           (ugen (%make-ugen :name name :inputs inputs :state state :body body
+                             :reference reference :latency latency :min-block-size min-block-size
+                             :characteristic characteristic
+                             :max-output (coerce max-output 'double-float)
+                             :description description :version version)))
+      ;; Compiled now, so a broken body is an error here and not at a call.
+      ;; Single-float literals warn once, now.
+      (let ((widths (make-list (length inputs) :initial-element 1)))
+        (multiple-value-bind (template single-floats) (compile-template ugen widths)
+          (setf (gethash widths (ugen-templates ugen)) template)
+          (when single-floats
+            (warn 'single-float-literal :name name :values single-floats))))
+      (bt2:with-lock-held (*ugens-lock*)
+        ;; Templates hold the ugens they call inlined: recompile them on use.
+        (loop for other being the hash-values of *ugens*
+              do (clrhash (ugen-templates other)))
+        (setf (gethash (symbol-name name) *ugens*) ugen))
+      name)))
+
+(defmacro defugen (name (&rest inputs) &body options-and-body)
+  "Defines ugen NAME, usable in DEFSYNTH and DEFUGEN bodies as (NAME input
+...): inputs by position, then keyword arguments for the rest, as in (lpf x
+:q 2). A missing input takes its default; an input without a default is
+required. Returns NAME.
+
+  (defugen name (input-spec ...)
+    [:description string] [:version n] [:latency n] [:characteristic (kind input)]
+    [:max-output x] [:min-block-size n] [:reference fn]
+    form ...)
+
+An INPUT-SPEC is NAME or (NAME &key range default units (expand t)): RANGE
+is (lo hi), DEFAULT a number. An input declared :EXPAND NIL takes no part
+in multichannel expansion: the body gets its whole value.
+
+The body is the language of DEFSYNTH bodies (without OUT), plus (state
+(var init) ...) as its first form, per-instance and per-channel variables
+starting at INIT (a constant or init-rate expression: constants and
+(sample-rate) only), and (setf var expr) at the body's top level, after
+which later forms of the same sample see the new value, and so does the
+next sample. The value of the last form is the ugen's output. A ugen may
+call other ugens, but not itself. The body is compiled when the DEFUGEN
+form is evaluated (an error then is a SYNTH-COMPILE-ERROR naming the ugen)
+into an IR template, inlined at each call with fresh state; a multichannel
+call is one instance per channel. Redefining a ugen does not change the
+synthdefs already defined with it.
+
+Metadata, for the test framework (acousma/measure): DESCRIPTION; VERSION,
+part of the hash of every synthdef using the ugen; LATENCY in samples;
+CHARACTERISTIC, NIL or (:fundamental input), (:cutoff input) or (:center
+input); MAX-OUTPUT, the bound on |output| (default 1e6); MIN-BLOCK-SIZE,
+the smallest block size it allows (default 1); REFERENCE, NIL or (lambda
+(sample-rate) -> (lambda (inputs) -> y)): a fresh closure per run taking
+the list of every input's value at one sample, in declaration order, and
+computing the same equations in the same order as the body."
+  (let ((options '())
+        (body options-and-body))
+    (loop while (and body (keywordp (first body)))
+          do (let ((key (pop body)))
+               (unless (member key '(:description :version :latency :characteristic
+                                     :max-output :min-block-size :reference))
+                 (error "defugen ~S: unknown option ~S." name key))
+               (unless body
+                 (error "defugen ~S: option ~S has no value." name key))
+               (when (getf options key)
+                 (error "defugen ~S: option ~S is given twice." name key))
+               (setf (getf options key) (list (pop body)))))
+    (flet ((option (key default) (if (getf options key) (first (getf options key)) default)))
+      `(register-ugen ',name ',inputs ',body
+                      :reference ,(option :reference nil)
+                      :latency ,(option :latency 0)
+                      :min-block-size ,(option :min-block-size 1)
+                      :characteristic ',(option :characteristic nil)
+                      :max-output ,(option :max-output 1d6)
+                      :description ,(option :description nil)
+                      :version ,(option :version 1)))))

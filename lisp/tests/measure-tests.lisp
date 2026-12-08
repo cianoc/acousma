@@ -184,11 +184,11 @@
 
 ;;; Each ugen's emitted code against its reference, bit for bit: the test
 ;;; wrapper at default parameters, with an event at sample 3000 setting every
-;;; :coef input to another in-range value; unranged :signal inputs read
-;;; TEST-INPUT-SIGNAL.
+;;; parameter (each ranged input) to another in-range value; unranged inputs
+;;; read TEST-INPUT-SIGNAL.
 
-(defparameter *event-values* '(("FREQ" . 2500d0) ("Q" . 3d0))
-  "The value each :coef input (by name) takes at the event.")
+(defparameter *event-values* '(("FREQ" . 2500d0) ("Q" . 3d0) ("WIDTH" . 0.25d0))
+  "The value each parameter (by name) takes at the event.")
 
 (defun check-ugen-matches-reference (ugen &key (frames 8192) (event-at 3000) (ftz t))
   (at::with-scratch-synthdef-cache (cache)
@@ -197,7 +197,7 @@
            (x (test-input-signal frames))
            (events
              (loop for (name . spec) in inputs
-                   when (eq (getf spec :role) :coef)
+                   when (getf spec :range)
                      collect (let ((v (cdr (assoc (symbol-name name) *event-values*
                                                   :test #'string=)))
                                    (range (getf spec :range)))
@@ -221,7 +221,7 @@
                             for event = (find (intern (symbol-name name) :keyword) events
                                               :key #'second)
                             collect (cond ((and event (>= i event-at)) (third event))
-                                          ((or (eq (getf spec :role) :coef) (getf spec :range))
+                                          ((getf spec :range)
                                            (ac::ugen-input-default (cons name spec)))
                                           (t (aref x i))))))
                (let ((mismatches
@@ -1020,23 +1020,20 @@ of it in a cache of its own (under CACHE), and not silently."
       (is = 0 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
           (- (getf (ac:build-statistics) :builds) before)))))
 
-(defun define-broken-ugen ()
-  "Test only: a ugen whose Odin does not compile (an undeclared identifier)."
-  (ac::define-ugen batch-broken-ugen ((in))
-    :sample (lambda (x) (list (format nil "$out := ~A * batch_no_such_identifier" x)))
-    :reference (lambda (sr)
-                 (declare (ignore sr))
-                 (lambda (inputs) (first inputs)))
-    :description "Test only: its Odin does not compile."))
+(defun broken-source-hook (name)
+  "Test only (ACOUSMA::*SYNTHDEF-SOURCE-HOOK*): BATCH-BROKEN's Odin does not
+compile (an undeclared identifier)."
+  (and (eq name 'batch-broken)
+       (format nil "batch_broken_probe := batch_no_such_identifier~%")))
 
 (define-test batch-fallback-one-broken
   (at::with-scratch-synthdef-cache (cache)
-    (define-broken-ugen)
     (unwind-protect
-         (let* ((good (subseq (define-batch-five) 1)) ; four: test-tone left out
+         (let* ((ac::*synthdef-source-hook* #'broken-source-hook)
+                (good (subseq (define-batch-five) 1)) ; four: test-tone left out
                 (names (progn
                          (ac::define-synthdef 'batch-broken '((freq 200d0))
-                                              '((out 0 (batch-broken-ugen (saw freq))))
+                                              '((out 0 (* 0.125d0 (saw freq))))
                                               :internal t)
                          (append (subseq good 0 2) '(batch-broken) (subseq good 2))))
                 (before (getf (ac:build-statistics) :builds))
@@ -1062,8 +1059,7 @@ of it in a cache of its own (under CACHE), and not silently."
                      (true (some (lambda (o) (> (reduce #'max o :key #'abs) 0.01d0)) outs)
                            "~A output is silent" name)))))
              (is = 0 (- (getf (ac:build-statistics) :builds) before))))
-      (remhash 'batch-broken ac::*synthdefs*)
-      (remhash "BATCH-BROKEN-UGEN" ac::*ugens*))))
+      (remhash 'batch-broken ac::*synthdefs*))))
 
 ;;; Unary minus and reciprocal: sign flip and 1 / x, bit for bit.
 
@@ -1285,16 +1281,18 @@ of it in a cache of its own (under CACHE), and not silently."
                                      :inputs (list n one))))
       (is equal '(0d0 0d0 0d0 0d0 0d0 1d0) (mapcar (lambda (o) (aref o 0)) outs)))))
 
-(defun check-untaken-branch (name gate-at)
-  "Renders (if gate (saw 100) 0) with gate 0 until sample GATE-AT, then 1.
-Checks it against a saw run from sample 0 and returns the output."
+(defun check-untaken-branch (name gate-at &optional (saw 'saw))
+  "Renders (if gate (SAW 100) 0) with gate 0 until sample GATE-AT, then 1.
+Checks it against a saw run from sample 0 (SAW's reference) and returns the
+output."
   (let* ((frames 9600)
          (out (first (run-unary-synthdef name '((gate 0d0))
-                                         '((out 0 (if gate (saw 100d0) 0d0)))
+                                         `((out 0 (if gate (,saw 100d0) 0d0)))
                                          :frames frames
                                          :events (list (list gate-at :gate 1d0)))))
          (ref (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
          (mismatches '()))
+    (true (ac:ugen-metadata saw))
     (dotimes (i frames)
       (let* ((saw (funcall ref (list 100d0)))
              (want (if (< i gate-at) 0d0 saw)))
@@ -1681,7 +1679,8 @@ sample from the start of the run, after START-OFFSET)."
                        (format nil "splay of ~D with parameters" n))))))
 
 (define-test expand-nil-input
-  ;; SUM-ALL's input is :expand nil: it gets the three channels at once.
+  ;; SUM-ALL, (defugen sum-all ((xs :expand nil)) (mix xs)), gets the three
+  ;; channels at once: one output channel, their sum left to right.
   (unwind-protect
        (at::with-scratch-synthdef-cache (cache)
          (at::register-sum-all)
@@ -1690,6 +1689,7 @@ sample from the start of the run, after START-OFFSET)."
                 (outs (run-unary-synthdef 'sum-all-run '()
                                           '((out 0 (sum-all (list (%input 0) (%input 1) (%input 2)))))
                                           :inputs inputs :frames frames)))
+           (is = 1 (ac:synthdef-num-outputs 'sum-all-run))
            (check-outputs outs (list (at::reference-mix inputs)) "sum-all")))
     (remhash "SUM-ALL" ac::*ugens*)))
 
@@ -1833,3 +1833,143 @@ sample from the start of the run, after START-OFFSET)."
                (loop for a in fresh for b in reused for c from 0
                      do (check-bit-equal b a (format nil "channel ~D" c)))))
         (am:close-synthdef-library lib)))))
+
+;;; DEFUGEN (Task 11): user ugens through the harness, against their Lisp
+;;; recursions, bit for bit.
+
+(defun reference-dc-block (x)
+  "DC-BLOCK (compiler-tests.lisp) over X: y = (x - x[n-1]) + 0.995 y[n-1]."
+  (let ((y (make-array (length x) :element-type 'double-float))
+        (prev 0d0) (last 0d0))
+    (dotimes (i (length x) y)
+      (let ((v (+ (- (aref x i) prev) (* 0.995d0 last))))
+        (setf prev (aref x i) last v (aref y i) v)))))
+
+(defun reference-leaky (x g)
+  "LEAKY over X: y = x + g y[n-1]."
+  (let ((y (make-array (length x) :element-type 'double-float))
+        (last 0d0))
+    (dotimes (i (length x) y)
+      (let ((v (+ (aref x i) (* g last))))
+        (setf last v (aref y i) v)))))
+
+(define-test defugen-basic
+  (at::with-scratch-ugens (dc-block)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (let* ((frames 300)
+             (x (noise-input frames 51)))
+        ;; Across block boundaries, from two start offsets.
+        (dolist (start '(0 13))
+          (let ((outs (run-unary-synthdef 'dc-basic '() '((out 0 (dc-block (%input 0))))
+                                          :inputs (list x) :frames frames :start-offset start))
+                (want (reference-dc-block (subseq x start))))
+            (true (> (reduce #'max (first outs) :key #'abs) 0.01d0) "the output is silent")
+            (check-outputs (list (subseq (first outs) start)) (list want)
+                           (format nil "dc-block, start ~D" start))))))))
+
+(define-test defugen-two-calls-own-state
+  ;; Two calls on different inputs: each output is a single call's.
+  (at::with-scratch-ugens (dc-block)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (let* ((frames 300)
+             (x0 (noise-input frames 52))
+             (x1 (counting-ramp frames))
+             (outs (run-unary-synthdef 'dc-two-run '()
+                                       '((out 0 (list (dc-block (%input 0)) (dc-block (%input 1)))))
+                                       :inputs (list x0 x1) :frames frames)))
+        (check-outputs outs (list (reference-dc-block x0) (reference-dc-block x1)) "two dc-blocks")
+        ;; Each equals the synth of a single call.
+        (check-outputs (list (second outs))
+                       (run-unary-synthdef 'dc-one-run '() '((out 0 (dc-block (%input 0))))
+                                           :inputs (list x1) :frames frames)
+                       "the second call alone")))))
+
+(define-test defugen-nested
+  ;; DC-LEAKY calls LEAKY on DC-BLOCK: the composed recursions.
+  (at::with-scratch-ugens (dc-block leaky dc-leaky)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (at::define-leaky)
+      (let* ((frames 300)
+             (x (noise-input frames 53))
+             (outs (run-unary-synthdef 'dc-leaky-run '()
+                                       '((out 0 (list (dc-leaky (%input 0)) (leaky (%input 0)))))
+                                       :inputs (list x) :frames frames)))
+        (check-outputs outs (list (reference-leaky (reference-dc-block x) 0.25d0)
+                                  (reference-leaky x 0.5d0))
+                       "dc-leaky, and leaky at its default g")))))
+
+(define-test defugen-expands
+  ;; A two-channel argument: two channels, each with its own state, from one
+  ;; inlined copy two channels wide.
+  (at::with-scratch-ugens (dc-block)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (let* ((frames 300)
+             (x0 (noise-input frames 54))
+             (x1 (noise-input frames 55))
+             (outs (run-unary-synthdef 'dc-wide-run '()
+                                       '((out 0 (dc-block (list (%input 0) (%input 1)))))
+                                       :inputs (list x0 x1) :frames frames)))
+        (is = 1 (length (at::ir-ops (ac:synthdef-ir 'dc-wide-run) :fb)))
+        (check-outputs outs (list (reference-dc-block x0) (reference-dc-block x1))
+                       "dc-block of two channels")))))
+
+(define-test state-init-in-image
+  ;; STATE-PROBE's state variables start at 0.25 (a constant), 1/48000 and
+  ;; sin(0.5) (init-rate): values of the initial state image, so the state
+  ;; is the image right after start and after reset.
+  (at::with-scratch-ugens (state-probe)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-state-probe)
+      (ac::define-synthdef 'state-probe-run '((step 1d0)) '((out 0 (state-probe step))) :internal t)
+      (let ((lib (am:open-synthdef-library (ac:build-synthdef 'state-probe-run :block-size 64)
+                                           :block-size 64)))
+        (unwind-protect
+             (progn
+               (am:with-synthdef-instance (inst lib)
+                 (am:start-synthdef-instance inst)
+                 (true (am:state-equals-image-p inst) "start changed the state"))
+               (am:with-synthdef-instance (inst lib)
+                 (am:start-synthdef-instance inst :args '(:step 1d0))
+                 (true (am:state-equals-image-p inst) "start with the default changed the state"))
+               ;; Each output is its variable before the update: the init,
+               ;; then + step (1 until sample 100, then 2).
+               (let* ((frames 200)
+                      (outs (am:run-synthdef lib :frames frames :events '((100 :step 2d0))))
+                      (wants (loop for init in (list 0.25d0 (/ 1d0 48000d0) (sin 0.5d0))
+                                   collect (let ((v init)
+                                                 (want (make-array frames :element-type 'double-float)))
+                                             (dotimes (i frames want)
+                                               (setf (aref want i) v)
+                                               (setf v (+ v (if (< i 100) 1d0 2d0))))))))
+                 (is = 0.25d0 (aref (first outs) 0))
+                 (check-outputs outs wants "state-probe"))
+               ;; Reset restores the inits.
+               (am:with-synthdef-instance (inst lib)
+                 (am:start-synthdef-instance inst :args '(:step 3d0))
+                 (am:render-synthdef-instance inst :frames 100)
+                 (false (am:state-equals-image-p inst) "rendering left the state at the image")
+                 (am:reset-synthdef-instance inst)
+                 (true (am:state-equals-image-p inst) "reset did not restore the image")
+                 (am:start-synthdef-instance inst)
+                 (let ((out (am:render-synthdef-instance inst :frames 4)))
+                   (is equal '(0.25d0 1.25d0 2.25d0 3.25d0) (coerce (first out) 'list)))))
+          (am:close-synthdef-library lib))))))
+
+(define-test if-untaken-branch-advances-defugen
+  ;; The same with a user DEFUGEN oscillator in the branch: from the gate
+  ;; sample on, a saw that has run since sample 0.
+  (at::with-scratch-ugens (my-saw)
+    (at::with-scratch-synthdef-cache (cache)
+      (eval '(ac:defugen my-saw ((freq :default 440d0))
+              (state (phase 0d0))
+              (let ((y (- (* 2d0 phase) 1d0)))
+                (setf phase (+ phase (/ freq (sample-rate))))
+                (setf phase (- phase (floor phase)))
+                y)))
+      (check-untaken-branch 'if-my-saw-4800 4800 'my-saw)
+      (let ((out (check-untaken-branch 'if-my-saw-4850 4850 'my-saw)))
+        (true (> (aref out 4850) -0.9d0) "the saw restarted at phase 0: ~S" (aref out 4850))))))

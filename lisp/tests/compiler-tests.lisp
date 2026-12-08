@@ -36,22 +36,29 @@
 (define-test ir-shape
   (define-test-tone)
   (let ((ir (ac:synthdef-ir 'test-tone)))
-    (is = 1 (length (ir-ops ir :saw)))
-    (is = 1 (length (ir-ops ir :lpf)))
-    (is = 1 (length (ir-ops ir :*)))
+    ;; Ugens are inlined (defugen.lisp): no node is a ugen call. The two
+    ;; identical (lpf (saw freq) cutoff q) are inlined once: one saw (one
+    ;; state variable, its phase) and one lpf (two: ic1 and ic2).
+    (is = 0 (count-if (lambda (node) (ac::find-ugen (second node))) ir))
+    (is = 3 (length (ir-ops ir :fb-var)))
+    (is = 1 (length (ir-ops ir :floor)) "one saw")
+    (is = 1 (length (ir-ops ir :tan)) "one lpf")
     (let ((outs (ir-ops ir :out)))
       (is = 1 (length outs))
       ;; (id :out bus channel...)
       (is = 0 (third (first outs)))
-      (is = 2 (length (cdddr (first outs)))))
+      (is = 2 (length (cdddr (first outs))))
+      ;; Both channels are the one (* amp lpf) node.
+      (destructuring-bind (left right) (cdddr (first outs))
+        (is = left right)
+        (is eq :* (second (nth left ir)))
+        (is equal '(:param 3) (subseq (rest (nth (third (nth left ir)) ir)) 0 2))))
     ;; Topological order: every input of a computed node is defined before it.
     (let ((seen '()))
       (dolist (node ir)
-        (destructuring-bind (id op &rest inputs) node
-          (when (member op '(:saw :lpf :+ :*))
-            (dolist (in inputs)
-              (true (member in seen) "~S uses ~S before its definition" node in)))
-          (push id seen))))
+        (dolist (in (ac::node-inputs node))
+          (true (member in seen) "~S uses ~S before its definition" node in))
+        (push (first node) seen)))
     ;; Parameters keep declaration order, with double-float defaults.
     (is equal '(("freq" 220d0) ("cutoff" 1000d0) ("q" 0.707d0) ("amp" 0.25d0))
         (mapcar (lambda (p) (list (first p) (second p))) (ac:synthdef-params 'test-tone)))
@@ -96,7 +103,9 @@
   ;; A failed definition is not registered.
   (fail (ac:synthdef-ir 'bad))
   (fail (ac:defsynth bad2 () (out 0 undefined-param)) 'ac:synth-compile-error)
-  (fail (ac:defsynth bad3 () (out 0 (saw))) 'ac:synth-compile-error)
+  ;; An input without a default is required; too many inputs is an error.
+  (fail (ac:defsynth bad3 () (out 0 (lpf))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad3 () (out 0 (saw 1 2))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad4 () (out 0 (list 1 (list 2 3)))) 'ac:synth-compile-error)
   ;; A nested value cannot be written to a bus (a flat list expands: see
   ;; MULTICHANNEL-EXPANSION-IR).
@@ -223,52 +232,67 @@
                                      (lpf (%input 0) f 0.7) (lpf (%input 0) 1000 0.7))))
                          :internal t)))
 
+(defun rate-probe-sums (ir)
+  "The four + nodes of RATE-PROBE's top-level sum, innermost first: it folds
+left, ((((2pi + sr/2) + f) + lpf1) + lpf2)."
+  (let ((sums (list (nth (fourth (first (ir-ops ir :out))) ir))))
+    (loop repeat 3 do (push (nth (third (first sums)) ir) sums))
+    sums))
+
 (define-test rate-classes
   (define-rate-probe)
   (let* ((ir (ac:synthdef-ir 'rate-probe))
          (classes (ac::node-rate-classes ir)))
     (flet ((rate-of (node) (aref classes (first node))))
       (is = (length ir) (length classes))
-      (destructuring-bind (two-pi half-sr) (ir-ops ir :*)
-        ;; (* 2 pi) multiplies two constants; (* (sample-rate) 0.5) the sample rate.
-        (is equal '(:const :const) (mapcar (lambda (i) (second (nth i ir))) (cddr two-pi)))
-        (is eq :sample-rate (second (nth (third half-sr) ir)))
-        (is eq :init (rate-of two-pi))
-        (is eq :init (rate-of half-sr)))
+      (let ((sums (rate-probe-sums ir)))
+        (true (every (lambda (n) (eq :+ (second n))) sums))
+        (destructuring-bind (two-pi half-sr) (mapcar (lambda (i) (nth i ir)) (cddr (first sums)))
+          ;; (* 2 pi) multiplies two constants; (* (sample-rate) 0.5) the sample rate.
+          (is equal '(:const :const) (mapcar (lambda (i) (second (nth i ir))) (cddr two-pi)))
+          (is eq :sample-rate (second (nth (third half-sr) ir)))
+          (is eq :init (rate-of two-pi))
+          (is eq :init (rate-of half-sr)))
+        ;; The sum folds left: init + init, then + f, then + each lpf.
+        (is equal '(:init :block :sample :sample) (mapcar #'rate-of sums))
+        ;; Each lpf's value (inlined) is computed every sample.
+        (dolist (sum (cddr sums))
+          (is eq :sample (aref classes (fourth sum)))))
       (is eq :init (rate-of (first (ir-ops ir :sample-rate))))
       (is eq :block (rate-of (first (ir-ops ir :param))))
-      (let ((lpfs (ir-ops ir :lpf)))
-        (is = 2 (length lpfs))
-        (dolist (node lpfs) (is eq :sample (rate-of node))))
       (is eq :sample (rate-of (first (ir-ops ir :input))))
+      (dolist (node (ir-ops ir :fb-var)) (is eq :sample (rate-of node)))
       (dolist (node (ir-ops ir :const)) (is eq :constant (rate-of node)))
-      ;; The sum folds left: init + init, then + f, then + each lpf.
-      (is equal '(:init :block :sample :sample) (mapcar #'rate-of (ir-ops ir :+))))))
+      ;; The lpf coefficients: init-rate for the constant cutoff, block-rate
+      ;; for the parameter.
+      (is equal '(:block :init) (sort (mapcar #'rate-of (ir-ops ir :tan)) #'string<)))))
 
 (define-test loop-ir-phases
   (define-rate-probe)
   (let* ((ir (ac:synthdef-ir 'rate-probe))
          (lir (ac::lower-to-loop-ir ir))
          (classes (ac::node-rate-classes ir))
-         (lpfs (mapcar #'first (ir-ops ir :lpf))))
+         (tans (mapcar #'first (ir-ops ir :tan))))
     (flet ((values-in (steps)
-             (loop for (kind id) in steps when (eq kind :value) collect id))
-           (coefficients-in (steps)
-             (loop for (kind id) in steps when (eq kind :coefficients) collect id)))
-      ;; LOAD: every init node, in IR order, and the coefficients of the lpf
-      ;; with a constant cutoff.
+             (loop for (kind id) in steps when (eq kind :value) collect id)))
+      ;; LOAD: every init node, in IR order, among them the coefficients of
+      ;; the lpf with a constant cutoff (its tan).
       (is equal (loop for node in ir when (eq :init (aref classes (first node))) collect (first node))
           (values-in (ac::loop-ir-load lir)))
-      (is equal (list (second lpfs)) (coefficients-in (ac::loop-ir-load lir)))
-      ;; UPDATE: one group, for parameter 0: the block sum and the first lpf's coefficients.
+      (is = (length (ac::loop-ir-load lir)) (length (values-in (ac::loop-ir-load lir))))
+      (is = 1 (count-if (lambda (id) (member id tans)) (values-in (ac::loop-ir-load lir))))
+      ;; UPDATE: one group, for parameter 0: the block sum and the first
+      ;; lpf's coefficients (its tan among them), every block node but the
+      ;; parameter.
       (let ((update (ac::loop-ir-update lir)))
         (is = 1 (length update))
         (is equal '(0) (first (first update)))
-        (is equal (mapcar #'first (remove :block (ir-ops ir :+)
-                                          :key (lambda (n) (aref classes (first n)))
-                                          :test-not #'eq))
+        (is equal (loop for node in ir
+                        when (and (eq :block (aref classes (first node))) (not (eq :param (second node))))
+                          collect (first node))
             (values-in (second (first update))))
-        (is equal (list (first lpfs)) (coefficients-in (second (first update)))))
+        (true (member (first (second (rate-probe-sums ir))) (values-in (second (first update)))))
+        (is = 1 (count-if (lambda (id) (member id tans)) (values-in (second (first update))))))
       ;; SEGMENT: the sample nodes, in IR order.
       (is equal (loop for node in ir when (eq :sample (aref classes (first node))) collect (first node))
           (ac::loop-ir-segment lir)))))
@@ -403,19 +427,31 @@ string) of UGEN's metadata."
     (let ((in (ugen-input 'lpf "in"))
           (freq (ugen-input 'lpf "freq"))
           (q (ugen-input 'lpf "q")))
-      (is eq :signal (getf (rest in) :role))
-      (is eq :coef (getf (rest freq) :role))
+      ;; Inputs have no roles: rate classes decide what is a coefficient.
+      (dolist (input (list in freq q))
+        (false (member :role (rest input)) "~S has a role" input))
+      (is equal nil (getf (rest in) :range))
       (is equal '(10d0 24000d0) (getf (rest freq) :range))
-      (is eq :coef (getf (rest q) :role))
       (is equal '(0.1d0 40d0) (getf (rest q) :range))
       (is = 0.707d0 (getf (rest q) :default)))
     (is equal "FREQ" (symbol-name (second (getf lpf :characteristic))))
     (is eq :cutoff (first (getf lpf :characteristic)))
-    (true (functionp (getf lpf :reference))))
+    (true (functionp (getf lpf :reference)))
+    ;; The IR template replaces the Odin code generators.
+    (false (member :coefficients lpf))
+    (false (member :sample lpf))
+    (let ((template (getf lpf :template)))
+      (true template)
+      (is equal '((0 :arg 0 1) (1 :arg 1 1) (2 :arg 2 1)) (subseq (getf template :nodes) 0 3))
+      (is equal '(t t t) (getf template :expands))
+      (is = 2 (count :fb-var (getf template :nodes) :key #'second) "ic1 and ic2")
+      (is = 2 (count :fb (getf template :nodes) :key #'second)))
+    (is equal '(ac::ic1 ac::ic2) (getf lpf :state))
+    (is equal '("tan") (getf lpf :libm)))
   (let ((saw (ac:ugen-metadata 'saw)))
     (true saw)
     (is eq :fundamental (first (getf saw :characteristic)))
-    (is eq :signal (getf (rest (ugen-input 'saw "freq")) :role)))
+    (false (member :role (rest (ugen-input 'saw "freq")))))
   ;; Found by symbol name, from any package; unknown names give NIL.
   (is equal (ac:ugen-metadata 'lpf) (ac:ugen-metadata 'ac::lpf))
   (false (ac:ugen-metadata 'no-such-ugen)))
@@ -442,25 +478,23 @@ string) of UGEN's metadata."
     (is equal '(:cutoff "FREQ") (characteristic 'onepole))
     (is equal '("sin" "floor") (getf (ac:ugen-metadata 'sin-osc) :libm))
     (is equal '("exp") (getf (ac:ugen-metadata 'onepole) :libm))
-    (is eq :signal (input 'sin-osc "freq" :role))
     (is equal '(0d0 24000d0) (input 'sin-osc "freq" :range))
     (is equal '("FREQ" "WIDTH")
         (mapcar (lambda (i) (symbol-name (first i))) (getf (ac:ugen-metadata 'pulse) :inputs)))
-    (is eq :signal (input 'pulse "width" :role))
     (is equal '(0d0 1d0) (input 'pulse "width" :range))
     (is = 0.5d0 (input 'pulse "width" :default))
     (dolist (u '(hpf bpf))
       (is equal '("IN" "FREQ" "Q")
           (mapcar (lambda (i) (symbol-name (first i))) (getf (ac:ugen-metadata u) :inputs)))
-      (is eq :coef (input u "freq" :role))
       (is equal '(10d0 24000d0) (input u "freq" :range))
-      (is eq :coef (input u "q" :role))
       (is equal '(0.1d0 40d0) (input u "q" :range))
       (is = 0.707d0 (input u "q" :default)))
     (is equal '("IN" "FREQ")
         (mapcar (lambda (i) (symbol-name (first i))) (getf (ac:ugen-metadata 'onepole) :inputs)))
-    (is eq :coef (input 'onepole "freq" :role))
-    (is equal '(1d0 24000d0) (input 'onepole "freq" :range))))
+    (is equal '(1d0 24000d0) (input 'onepole "freq" :range))
+    (dolist (u '(sin-osc saw pulse lpf hpf bpf onepole))
+      (dolist (i (getf (ac:ugen-metadata u) :inputs))
+        (false (member :role (rest i)) "~A: ~S has a role" u i)))))
 
 (define-test subtraction-and-division-ir
   (ac:defsynth arith ((a 1) (b 2) (c 3))
@@ -478,8 +512,8 @@ string) of UGEN's metadata."
   (fail (ac:defsynth bad-div () (out 0 (/ 1 2 3))) 'ac:synth-compile-error)
   (fail (ac:defsynth bad-div () (out 0 (/))) 'ac:synth-compile-error)
   ;; - and / are reserved, like + and *.
-  (fail (ac::register-ugen '- '() :sample (lambda () '()) :reference (lambda (sr) sr)))
-  (fail (ac::register-ugen '/ '() :sample (lambda () '()) :reference (lambda (sr) sr))))
+  (fail (ac::register-ugen '- '() '(1d0)))
+  (fail (ac::register-ugen '/ '() '(1d0))))
 
 (define-test unary-minus-and-reciprocal-ir
   (ac:defsynth unary ((x 2))
@@ -524,30 +558,27 @@ string) of UGEN's metadata."
   (fail (ac:defsynth bad ((x 1)) (out 0 (/ x -0d0))) 'ac:synth-compile-error))
 
 ;;; The hash input prints strings by their characters, whatever their element
-;;; type: FORMAT makes base-strings, the reader character strings.
-
-(defun register-hash-probe (line)
-  "Registers the scratch ugen HASH-PROBE (one :signal input) whose sample code is LINE."
-  (ac::register-ugen 'hash-probe '((x))
-                     :sample (lambda (x) (declare (ignore x)) (list line))
-                     :reference (lambda (sr) (declare (ignore sr)) (lambda (inputs) (first inputs)))))
+;;; type: FORMAT makes base-strings, the reader character strings. Strings
+;;; reach it as parameter names in the IR and ugen names in the fingerprints.
 
 (define-test hash-ignores-string-element-type
-  (unwind-protect
-       (let ((literal "$out := 0.5 * <0>")
-             (formatted (format nil "$out := ~A * <~D>" "0.5" 0)))
-         (true (typep formatted 'base-string))
-         (false (typep literal 'base-string))
-         (is string= literal formatted)
-         (register-hash-probe literal)
-         (eval '(ac:defsynth hash-probe-synth () (out 0 (hash-probe 1d0))))
-         (let ((a (ac:synthdef-hash 'hash-probe-synth 64)))
-           (register-hash-probe formatted)
-           (is string= a (ac:synthdef-hash 'hash-probe-synth 64))
-           ;; Different code still hashes differently.
-           (register-hash-probe "$out := 0.25 * <0>")
-           (isnt string= a (ac:synthdef-hash 'hash-probe-synth 64))))
-    (remhash "HASH-PROBE" ac::*ugens*)))
+  (let ((literal "probe")
+        (formatted (format nil "~A" "probe")))
+    (true (typep formatted 'base-string))
+    (false (typep literal 'base-string))
+    (is string= literal formatted)
+    (flet ((hash (name)
+             ;; A synthdef whose parameter and (fake) ugen are named NAME.
+             (ac:synthdef-hash (ac::%make-synthdef
+                                :name 'hash-probe-synth
+                                :ir (list (list 0 :param 0 name 1d0) (list 1 :out 0 0))
+                                :params '((probe 1d0)) :num-outputs 1
+                                :ugen-fingerprints (list (list name 1 '(:nodes ((0 :const 1d0))))))
+                               64)))
+      (let ((a (hash literal)))
+        (is string= a (hash formatted))
+        ;; A different name still hashes differently.
+        (isnt string= a (hash "probf"))))))
 
 (define-test hash-of-nan-literal
   ;; A NaN or infinite literal in the IR prints in the hash input (not
@@ -1104,7 +1135,7 @@ added to the test running it or that test's report."
   ;; The new operators are reserved names.
   (dolist (name '(let let* min max abs floor sqrt sin cos tan exp log < <= > >= = /= if pi
                   sample-rate))
-    (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))
+    (fail (ac::register-ugen name '() '(1d0))
         'error)))
 
 ;;; Three-phase init (Task 8): LOAD builds the initial state image, PREPARE
@@ -1148,20 +1179,26 @@ declaration line."
   (define-test-tone)
   (let* ((ir (ac:synthdef-ir 'test-tone))
          (lir (ac::lower-to-loop-ir ir))
-         (saw (first (first (ir-ops ir :saw))))
-         (lpf (first (first (ir-ops ir :lpf)))))
-    (is equal (list (format nil "n~D_phase" saw) (format nil "n~D_ic1" lpf) (format nil "n~D_ic2" lpf))
-        (ac::loop-ir-ugen-state-fields lir))
-    ;; The cutoff and q are parameters: the coefficients are block-rate, in the state.
-    (is equal '() (ac::loop-ir-load-coefficient-fields lir))
-    (true (ac::loop-ir-update-coefficient-fields lir))
-    (true (every (lambda (f) (search (format nil "n~D_" lpf) f))
-                 (ac::loop-ir-update-coefficient-fields lir)))
-    (is equal (append (ac::loop-ir-ugen-state-fields lir)
-                      (ac::loop-ir-update-coefficient-fields lir)
-                      (ac::loop-ir-block-value-fields lir))
+         (classes (ac::node-rate-classes ir))
+         ;; The saw's phase, then the lpf's ic1 and ic2.
+         (vars (mapcar #'first (ir-ops ir :fb-var)))
+         (tan (first (first (ir-ops ir :tan)))))
+    (is = 3 (length vars))
+    (is equal (mapcar (lambda (id) (format nil "n~D_prev" id)) vars)
+        (ac::loop-ir-node-state-fields lir))
+    ;; The cutoff and q are parameters: the coefficients are block values,
+    ;; in the state (in UPDATE order).
+    (is equal (loop for (nil id) in (ac::loop-ir-update-steps lir) collect (format nil "n~D" id))
+        (ac::loop-ir-block-value-fields lir))
+    (true (member (format nil "n~D" tan) (ac::loop-ir-block-value-fields lir) :test #'string=))
+    (is eq :block (aref classes tan))
+    (is equal (append (ac::loop-ir-node-state-fields lir) (ac::loop-ir-block-value-fields lir))
         (ac::loop-ir-state-fields lir))
-    (is equal '() (ac::loop-ir-state-initial-values lir))))
+    ;; Each state variable starts at its init, the constant 0, in the image.
+    (let ((zero (fourth (nth (first vars) ir))))
+      (is equal '(:const 0d0) (rest (nth zero ir)))
+      (is equal (mapcar (lambda (id) (list (format nil "n~D_prev" id) zero 0)) vars)
+          (ac::loop-ir-state-initial-values lir)))))
 
 (defun define-two-group-probe ()
   ;; 0.5 is a single float here; keep the log quiet.
@@ -1177,44 +1214,75 @@ declaration line."
          (lir (ac::lower-to-loop-ir ir))
          (update (ac::loop-ir-update lir)))
     (is equal '((0) (0 1)) (mapcar #'first update))
-    (is equal (mapcar #'first (ir-ops ir :*))
-        (loop for (kind id) in (second (first update)) when (eq kind :value) collect id))
-    (is equal (list (list :value (first (first (ir-ops ir :+))))
-                    (list :coefficients (first (first (ir-ops ir :lpf)))))
-        (second (second update)))
+    ;; {a}: (* a 2), the saw's (/ (* a 2) sr), and (* a 3), in IR order.
+    (let* ((a*2 (find-if (lambda (n) (and (eq :* (second n)) (eql 0 (third n))
+                                          (equal '(:const 2d0) (rest (nth (fourth n) ir)))))
+                         ir))
+           (a*3 (find-if (lambda (n) (and (eq :* (second n)) (eql 0 (third n))
+                                          (equal '(:const 3d0) (rest (nth (fourth n) ir)))))
+                         ir))
+           (step (find-if (lambda (n) (and (eq :/ (second n)) (eql (first a*2) (third n)))) ir)))
+      (true (and a*2 a*3 step))
+      (is equal (list (list :value (first a*2)) (list :value (first step)) (list :value (first a*3)))
+          (second (first update)))
+      ;; {a, b}: the cutoff (+ (* a 3) b) first, then the lpf's coefficients
+      ;; (its tan among them).
+      (is equal (list :value (first (find (list :+ (first a*3) 1) ir :key #'rest :test #'equal)))
+          (first (second (second update)))))
+    (true (member (list :value (first (first (ir-ops ir :tan)))) (second (second update)) :test #'equal))
+    (true (every (lambda (step) (equal '(0 1) (sort (copy-list (aref (ac::node-param-deps ir) (second step))) #'<)))
+                 (second (second update))))
     ;; Emitted in that order.
     (let ((text (proc-text (emitted-source 'two-group-probe) "update")))
       (true (< (search "changed == 0 {" text) (search "changed == 0 || changed == 1 {" text))))))
 
-;;; Multichannel expansion (Task 9): an expanded call is one node of width N
-;;; (the bit-exact checks through the harness are in measure-tests.lisp).
+;;; Multichannel expansion (Task 9): an expanded operation is one node of
+;;; width N, and an expanded ugen call its template inlined once, N wide (the
+;;; bit-exact checks through the harness are in measure-tests.lisp).
 
 (defun node-width (ir id)
   (ac::value-type-width (aref (ac::ir-value-types ir) id)))
 
+(defun svf-freq (ir tan)
+  "The freq operand of the inlined SVF whose g is the :tan node TAN:
+tan((pi * min(freq, 0.49 sr)) / sr)."
+  (let* ((div (nth (third tan) ir))
+         (mul (nth (third div) ir))
+         (min (nth (fourth mul) ir)))
+    (third min)))
+
 (define-test multichannel-expansion-ir
   (ac:defsynth expand-ugen-ir () (out 0 (lpf (saw 100) (list 500 1000 2000) 0.7d0)))
   (let* ((ir (ac:synthdef-ir 'expand-ugen-ir))
-         (lpfs (ir-ops ir :lpf))
+         (tans (ir-ops ir :tan))
+         (vars (ir-ops ir :fb-var))
          (packs (ir-ops ir :pack))
          (out (first (ir-ops ir :out))))
-    (is = 1 (length lpfs) "an expanded call is one node")
-    (is = 3 (node-width ir (first (first lpfs))))
-    (is = 1 (node-width ir (first (first (ir-ops ir :saw)))))
+    ;; The lpf is inlined once, three channels wide: one tan, ic1 and ic2
+    ;; three wide; the saw (one channel) has one phase.
+    (is = 1 (length tans) "an expanded call is inlined once")
+    (is = 3 (node-width ir (first (first tans))))
+    (is equal '(1 3 3) (mapcar (lambda (n) (node-width ir (first n))) vars))
     ;; freq is a :pack of the three constants; in and q are width 1.
     (is = 1 (length packs))
-    (is equal (list (first (first packs))) (list (fourth (first lpfs))))
+    (is equal (first (first packs)) (svf-freq ir (first tans)))
     (is equal '(500d0 1000d0 2000d0) (mapcar (lambda (i) (third (nth i ir))) (cddr (first packs))))
-    (is equal (list (first (first lpfs))) (cdddr out))
+    (is = 1 (length (cdddr out)))
+    (is = 3 (node-width ir (fourth out)))
     (is = 3 (ac:synthdef-num-outputs 'expand-ugen-ir))
     ;; Every type's layout is reserved: NIL.
     (true (every (lambda (type) (null (ac::value-type-layout type)))
                  (remove nil (ac::ir-value-types ir)))))
   ;; Arithmetic expands the same way: one width-2 node.
   (ac:defsynth expand-list-ir () (out 0 (* (list 1 2) (sin-osc 440))))
-  (let ((ir (ac:synthdef-ir 'expand-list-ir)))
-    (is = 1 (length (ir-ops ir :*)))
-    (is = 2 (node-width ir (first (first (ir-ops ir :*)))))
+  (let* ((ir (ac:synthdef-ir 'expand-list-ir))
+         (product (nth (fourth (first (ir-ops ir :out))) ir)))
+    (is eq :* (second product))
+    (is eq :pack (second (nth (third product) ir)))
+    (is = 2 (node-width ir (first product)))
+    ;; The other products are the sin-osc's own, one channel.
+    (is equal '(1) (remove-duplicates (mapcar (lambda (n) (node-width ir (first n)))
+                                              (remove product (ir-ops ir :*)))))
     (is = 2 (ac:synthdef-num-outputs 'expand-list-ir)))
   ;; Lists of different lengths wrap the shorter: (x y) is repacked as (x y x).
   (ac:defsynth expand-wraps-ir ((a 1) (b 2) (c 3) (x 4) (y 5))
@@ -1242,13 +1310,18 @@ declaration line."
   ;; CHAN of a flat value is one channel; MIX sums the channels left to right.
   (ac:defsynth mix-ir () (out 0 (mix (sin-osc (list 100 200 300)))))
   (let* ((ir (ac:synthdef-ir 'mix-ir))
-         (sums (ir-ops ir :+))
-         (chans (ir-ops ir :chan)))
+         (outer (nth (fourth (first (ir-ops ir :out))) ir))
+         (inner (nth (third outer) ir))
+         (chans (ir-ops ir :chan))
+         (sine (third (first chans))))
     (is = 1 (ac:synthdef-num-outputs 'mix-ir))
+    ;; The sin-osc is one three-channel value; mix sums its channels left to
+    ;; right: (c0 + c1) + c2.
+    (is = 3 (node-width ir sine))
     (is equal '(0 1 2) (mapcar #'fourth chans))
-    (is = 2 (length sums))
-    (is equal (list (first (first chans)) (first (second chans))) (cddr (first sums)))
-    (is equal (list (first (first sums)) (first (third chans))) (cddr (second sums))))
+    (true (every (lambda (c) (eql sine (third c))) chans))
+    (is equal (list :+ (first (first chans)) (first (second chans))) (rest inner))
+    (is equal (list :+ (first inner) (first (third chans))) (rest outer)))
   ;; A flat argument wider than 1 expands element by element beside a nested
   ;; one: (+ (list 1 2 3) (list 10 (list 20 30))) is (11 (22 32) 13).
   (ac:defsynth expand-flat-and-nested-ir ()
@@ -1266,14 +1339,18 @@ declaration line."
         (is equal '(20d0 30d0) (mapcar #'value-of (cddr (nth (fourth wide) ir))))))
     (is = 4 (ac:synthdef-num-outputs 'expand-flat-and-nested-ir)))
   ;; The same for ugens: (lpf in (list 500 1000) (list 0.5 (list 0.7 0.9))) is
-  ;; (lpf(500, 0.5) (lpf(1000, 0.7) lpf(1000, 0.9))).
+  ;; (lpf(500, 0.5) (lpf(1000, 0.7) lpf(1000, 0.9))): two inlined lpfs, one
+  ;; and two channels wide. The second's g, from its one freq, is one
+  ;; channel; its state (ic1, ic2) two.
   (ac:defsynth expand-flat-and-nested-lpf ()
     (out 0 (chan (lpf (saw 100) (list 500 1000) (list 0.5d0 (list 0.7d0 0.9d0))) 0))
     (out 1 (chan (lpf (saw 100) (list 500 1000) (list 0.5d0 (list 0.7d0 0.9d0))) 1)))
   (let* ((ir (ac:synthdef-ir 'expand-flat-and-nested-lpf))
-         (lpfs (ir-ops ir :lpf)))
-    (is equal '(1 2) (mapcar (lambda (n) (node-width ir (first n))) lpfs))
-    (is equal '(500d0 1000d0) (mapcar (lambda (n) (third (nth (fourth n) ir))) lpfs))
+         (tans (ir-ops ir :tan)))
+    (is equal '(1 1) (mapcar (lambda (n) (node-width ir (first n))) tans))
+    (is equal '(500d0 1000d0) (mapcar (lambda (n) (third (nth (svf-freq ir n) ir))) tans))
+    ;; The saw's phase, the first lpf's ic1 and ic2, the second's.
+    (is equal '(1 1 1 2 2) (mapcar (lambda (n) (node-width ir (first n))) (ir-ops ir :fb-var)))
     (is = 3 (ac:synthdef-num-outputs 'expand-flat-and-nested-lpf)))
   ;; SPLAY is width 2 whatever the width of its input.
   (dolist (n '(1 2 5))
@@ -1325,21 +1402,18 @@ declaration line."
                   (ac:synth-compile-error-message c))))
   (fail (ac:defsynth bad-list () (out 0 (list))) 'ac:synth-compile-error)
   (dolist (name '(chan mix splay))
-    (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))
+    (fail (ac::register-ugen name '() '(1d0))
         'error)))
 
-;;; A ugen input declared :expand nil receives the whole value (the internal
-;;; registry; DEFUGEN comes in Task 11).
+;;; A ugen input declared :expand nil receives the whole value.
 
 (defun register-sum-all ()
-  "Registers the scratch ugen SUM-ALL: the sum of the channels of its one
+  "Defines the scratch ugen SUM-ALL: the sum of the channels of its one
 non-expanding input, left to right."
-  (ac::register-ugen 'sum-all '((xs :expand nil))
-                     :sample (lambda (xs)
-                               (list (format nil "$out := ~A"
-                                             (reduce (lambda (a b) (format nil "(~A + ~A)" a b)) xs))))
-                     :reference (lambda (sr) (declare (ignore sr))
-                                  (lambda (inputs) (reduce #'+ (first inputs))))))
+  (eval '(ac:defugen sum-all ((xs :expand nil))
+          :reference (lambda (sr) (declare (ignore sr))
+                       (lambda (inputs) (reduce #'+ (first inputs))))
+          (mix xs))))
 
 (define-test expand-nil-input-ir
   (unwind-protect
@@ -1347,11 +1421,16 @@ non-expanding input, left to right."
          (register-sum-all)
          (eval '(ac:defsynth sum-all-ir ((a 1) (b 2) (c 3)) (out 0 (sum-all (list a b c)))))
          (let* ((ir (ac:synthdef-ir 'sum-all-ir))
-                (node (first (ir-ops ir :sum-all))))
-           (is = 1 (length (ir-ops ir :sum-all)))
-           (is = 1 (node-width ir (first node)))
-           (is = 3 (node-width ir (third node)))
-           (is = 1 (ac:synthdef-num-outputs 'sum-all-ir)))
+                (out (first (ir-ops ir :out)))
+                (sum (nth (fourth out) ir)))
+           ;; One channel: (a + b) + c, left to right.
+           (is = 1 (node-width ir (first sum)))
+           (is = 1 (ac:synthdef-num-outputs 'sum-all-ir))
+           (is equal (list :+ (third sum) 2) (rest sum))
+           (is equal '(:+ 0 1) (rest (nth (third sum) ir)))
+           (is = 2 (length (ir-ops ir :+)))
+           ;; The template for a three-channel argument is its own, cached.
+           (is = 2 (hash-table-count (ac::ugen-templates (ac::find-ugen 'sum-all)))))
          ;; Its value cannot be nested.
          (fail (eval '(ac:defsynth sum-all-nested () (out 0 (sum-all (list 1 (list 2 3))))))
              'ac:synth-compile-error))
@@ -1375,13 +1454,21 @@ non-expanding input, left to right."
                          :internal t))
   (let* ((ir (ac:synthdef-ir 'regions-two))
          (regions (ac:synthdef-regions 'regions-two))
-         (id-of (lambda (op) (first (first (ir-ops ir op))))))
+         (classes (ac::node-rate-classes ir))
+         (input (first (first (ir-ops ir :input))))
+         (scaled (first (find-if (lambda (n) (and (eq :* (second n)) (eql input (third n)))) ir))))
     (is = 2 (length regions))
     (is equal '(:per-sample :vector) (sort (region-kinds 'regions-two) #'string<))
     (let ((per-sample (find :per-sample regions :key (lambda (r) (getf r :kind))))
           (vector (find :vector regions :key (lambda (r) (getf r :kind)))))
-      (is equal (list (funcall id-of :saw) (funcall id-of :lpf)) (getf per-sample :nodes))
-      (is equal (list (funcall id-of :input) (funcall id-of :*)) (getf vector :nodes))
+      ;; The inlined saw and lpf: every :sample node but the input and its product.
+      (is equal (loop for node in ir
+                      when (and (eq :sample (aref classes (first node)))
+                                (not (member (first node) (list input scaled))))
+                        collect (first node))
+          (getf per-sample :nodes))
+      (is = 3 (count-if (lambda (id) (eq :fb-var (second (nth id ir)))) (getf per-sample :nodes)))
+      (is equal (list input scaled) (getf vector :nodes))
       (is = 1 (getf per-sample :width))
       (is = 1 (getf vector :width))))
   ;; Joined by +: one region, per-sample (it holds the lpf).
@@ -1390,7 +1477,7 @@ non-expanding input, left to right."
     (is = 1 (length regions))
     (is eq :per-sample (getf (first regions) :kind))
     (is equal (loop for node in ir
-                    when (member (second node) '(:saw :lpf :input :* :+)) collect (first node))
+                    when (eq :sample (aref (ac::node-rate-classes ir) (first node))) collect (first node))
         (getf (first regions) :nodes)))
   ;; z1 and fb make their region per-sample; a :pack joins its operands to
   ;; its reader; the width is the widest node's.
@@ -1476,7 +1563,7 @@ non-expanding input, left to right."
   (fail (ac:defsynth z1-bad () (out 0 (z1))) 'ac:synth-compile-error)
   (fail (ac:defsynth z1-bad () (out 0 (z1 1d0 2d0))) 'ac:synth-compile-error)
   (dolist (name '(z1 fb))
-    (fail (ac::register-ugen name '() :sample (lambda () '()) :reference (lambda (sr) sr))
+    (fail (ac::register-ugen name '() '(1d0))
         'error)))
 
 (define-test vectorize-is-part-of-the-hash
@@ -1494,3 +1581,207 @@ non-expanding input, left to right."
     (true (search "f64x4" (segment t)))
     (false (search "i += 4" (segment nil)))
     (false (search "f64x4" (segment nil)))))
+
+;;; DEFUGEN (Task 11): ugens written in the language, compiled once into an
+;;; IR template and inlined at each call (the bit-exact checks through the
+;;; harness are in measure-tests.lisp). Scratch ugens are removed after each
+;;; test, so the contract tests never see them.
+
+(defmacro with-scratch-ugens ((&rest names) &body body)
+  `(unwind-protect (progn ,@body)
+     (dolist (name ',names) (remhash (symbol-name name) ac::*ugens*))))
+
+(defun define-dc-block ()
+  "DC-BLOCK: y = (x - x[n-1]) + 0.995 y[n-1]."
+  (eval '(ac:defugen dc-block ((x))
+          :description "Test only: a DC blocker."
+          (fb (y) (+ (- x (z1 x)) (* 0.995d0 y))))))
+
+(defun define-leaky ()
+  "LEAKY, y = x + g y[n-1], and DC-LEAKY, LEAKY of DC-BLOCK with g 0.25."
+  (eval '(ac:defugen leaky ((x) (g :default 0.5d0)) (fb (y) (+ x (* g y)))))
+  (eval '(ac:defugen dc-leaky ((x)) (leaky (dc-block x) :g 0.25d0))))
+
+(defun define-state-probe ()
+  "STATE-PROBE: three state variables, a starting at the constant 0.25, b at
+1 / sr and c at sin(0.5) (init-rate), each output, then increased by STEP."
+  (eval '(ac:defugen state-probe ((step :default 1d0))
+          (state (a 0.25d0) (b (/ 1d0 (sample-rate))) (c (sin 0.5d0)))
+          (let ((value (list a b c)))
+            (setf a (+ a step) b (+ b step))
+            (setf c (+ c step))
+            value))))
+
+(define-test defugen-keywords-defaults
+  ;; (lpf x :q 2) is (lpf x 1000 2): freq takes its default. Same IR, so the
+  ;; same code; inputs by keyword in any order.
+  (ac::define-synthdef 'kw-a '() '((out 0 (lpf (%input 0) :q 2))) :internal t)
+  (ac::define-synthdef 'kw-b '() '((out 0 (lpf (%input 0) 1000 2))) :internal t)
+  (ac::define-synthdef 'kw-c '() '((out 0 (lpf :q 2 :in (%input 0)))) :internal t)
+  (is equal (ac:synthdef-ir 'kw-b) (ac:synthdef-ir 'kw-a))
+  (is equal (ac:synthdef-ir 'kw-b) (ac:synthdef-ir 'kw-c))
+  (is string= (ac:synthdef-hash 'kw-b 64) (ac:synthdef-hash 'kw-a 64))
+  ;; Errors name the ugen and the form.
+  (flet ((check (body &rest parts)
+           (let ((c (compile-error-of
+                     (lambda () (ac::define-synthdef 'kw-bad '() `((out 0 ,body)) :internal t)))))
+             (true c "~S: no synth-compile-error" body)
+             (when c
+               (is equal body (ac:synth-compile-error-form c))
+               (dolist (part (cons "LPF" parts))
+                 (true (search part (ac:synth-compile-error-message c)) "~S: ~S not in ~S"
+                       body part (ac:synth-compile-error-message c)))))))
+    (check '(lpf :q 2) "in" "required")
+    (check '(lpf (%input 0) :cutoff 3) ":CUTOFF")
+    (check '(lpf (%input 0) 1000 :freq 3) "freq" "twice")
+    (check '(lpf (%input 0) 1 2 3) "at most 3")
+    (check '(lpf (%input 0) :q) ":Q" "no value")
+    (check '(lpf :q 2 (%input 0)) "keyword"))
+  (fail (ac:defsynth kw-bad () (out 0 (lpf :freq 100))) 'ac:synth-compile-error))
+
+(define-test defugen-template-and-calls-ir
+  (with-scratch-ugens (dc-block)
+    (define-dc-block)
+    (let* ((meta (ac:ugen-metadata 'dc-block))
+           (nodes (getf (getf meta :template) :nodes)))
+      (is equal '(0 :arg 0 1) (first nodes))
+      (is = 1 (count :z1 nodes :key #'second))
+      (is = 1 (count :fb nodes :key #'second))
+      (is equal '() (getf meta :state))
+      (is equal "Test only: a DC blocker." (getf meta :description))
+      (false (getf meta :reference))
+      (is = 1 (getf meta :version)))
+    ;; Two calls on different inputs: two inlined copies, each with its state.
+    (ac::define-synthdef 'dc-two '() '((out 0 (list (dc-block (%input 0)) (dc-block (%input 1)))))
+                         :internal t)
+    (let ((ir (ac:synthdef-ir 'dc-two)))
+      (is = 2 (length (ir-ops ir :fb)))
+      (is = 2 (length (ir-ops ir :fb-var)))
+      (is = 2 (length (ir-ops ir :z1)))
+      (is = 0 (length (ir-ops ir :arg)) "a template placeholder is left"))
+    ;; Two identical calls (the same values) are inlined once.
+    (ac::define-synthdef 'dc-same '() '((out 0 (list (dc-block (%input 0)) (dc-block (%input 0)))))
+                         :internal t)
+    (is = 1 (length (ir-ops (ac:synthdef-ir 'dc-same) :fb)))
+    ;; A two-channel argument: one copy, two channels wide, each channel
+    ;; with its own state.
+    (ac::define-synthdef 'dc-wide '() '((out 0 (dc-block (list (%input 0) (%input 1))))) :internal t)
+    (let ((ir (ac:synthdef-ir 'dc-wide)))
+      (is = 2 (ac:synthdef-num-outputs 'dc-wide))
+      (dolist (op '(:fb :fb-var :z1))
+        (is = 1 (length (ir-ops ir op)) "~S" op)
+        (is = 2 (node-width ir (first (first (ir-ops ir op)))) "~S width" op)))))
+
+(define-test defugen-nested-ir
+  (with-scratch-ugens (dc-block leaky dc-leaky self-call)
+    (define-dc-block)
+    (define-leaky)
+    (ac::define-synthdef 'dc-leaky-ir '() '((out 0 (dc-leaky (%input 0)))) :internal t)
+    (let ((ir (ac:synthdef-ir 'dc-leaky-ir)))
+      (is = 2 (length (ir-ops ir :fb)) "the two fb loops"))
+    ;; The synthdef records the fingerprint of every ugen it inlines, the
+    ;; inner ones too; each is the ugen's name, version and template.
+    (let ((fingerprints (ac::%synthdef-ugen-fingerprints (ac::find-synthdef 'dc-leaky-ir))))
+      (is equal '("DC-BLOCK" "DC-LEAKY" "LEAKY") (mapcar #'first fingerprints))
+      (is equal (list "LEAKY" 1 (getf (ac:ugen-metadata 'leaky) :template))
+          (third fingerprints)))
+    ;; A ugen cannot call itself: not when new (it is not defined yet)...
+    (fail (eval '(ac:defugen self-call ((x)) (self-call x))) 'ac:synth-compile-error)
+    (false (ac::find-ugen 'self-call))
+    ;; ...nor when redefined; the old definition stays.
+    (let ((c (handler-case (progn (eval '(ac:defugen leaky ((x)) (leaky x))) nil)
+               (ac:synth-compile-error (e) e))))
+      (true c "a recursive redefinition compiled")
+      (when c (true (search "itself" (ac:synth-compile-error-message c)))))
+    (is = 2 (length (getf (ac:ugen-metadata 'leaky) :inputs)))))
+
+(define-test defugen-fingerprint-in-hash
+  (with-scratch-ugens (probe-gain)
+    (eval '(ac:defugen probe-gain ((x)) (* 0.5d0 x)))
+    (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
+    (let ((ir (ac:synthdef-ir 'probe-gain-synth))
+          (a (ac:synthdef-hash 'probe-gain-synth 64)))
+      ;; The same body at a new version: the synthdef keeps the fingerprint
+      ;; it was compiled with until it is compiled again; then only the
+      ;; version differs, not the IR, and the hash changes.
+      (eval '(ac:defugen probe-gain ((x)) :version 2 (* 0.5d0 x)))
+      (is string= a (ac:synthdef-hash 'probe-gain-synth 64))
+      (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
+      (is equal ir (ac:synthdef-ir 'probe-gain-synth))
+      (let ((b (ac:synthdef-hash 'probe-gain-synth 64)))
+        (isnt string= a b)
+        ;; A different template changes it too.
+        (eval '(ac:defugen probe-gain ((x)) :version 2 (* 0.25d0 x)))
+        (ac::define-synthdef 'probe-gain-synth '() '((out 0 (probe-gain (%input 0)))) :internal t)
+        (isnt string= b (ac:synthdef-hash 'probe-gain-synth 64))))))
+
+(define-test defugen-errors
+  (with-scratch-ugens (bad-ugen)
+    (flet ((bad (form &rest parts)
+             (let ((c (handler-case (progn (eval form) nil)
+                        (ac:synth-compile-error (e) e))))
+               (true c "~S compiled" form)
+               (when c
+                 (true (search "ugen BAD-UGEN" (princ-to-string c)) "~A" c)
+                 (dolist (part parts)
+                   (true (search part (ac:synth-compile-error-message c)) "~S not in ~S"
+                         part (ac:synth-compile-error-message c)))))))
+      ;; INIT is a constant or init-rate expression, one channel.
+      (bad '(ac:defugen bad-ugen ((x)) (state (a x)) a) "init-rate")
+      (bad '(ac:defugen bad-ugen ((x)) (state (a (z1 1d0))) a) "init-rate")
+      (bad '(ac:defugen bad-ugen ((x)) (state (a (list 1d0 2d0))) a) "one channel")
+      ;; SETF: at the top level only, of a state variable, one channel.
+      (bad '(ac:defugen bad-ugen ((x)) (state (a 0d0)) (+ x (setf a 1d0))) "top level")
+      (bad '(ac:defugen bad-ugen ((x)) (setf x 1d0) x) "not a state variable")
+      (bad '(ac:defugen bad-ugen ((x)) (state (a 0d0)) (let ((a 1d0)) (setf a 2d0)) x)
+           "not a state variable")
+      (bad '(ac:defugen bad-ugen ((x)) (state (a 0d0)) (setf a (list x x)) a) "one channel")
+      (bad '(ac:defugen bad-ugen ((x)) (state (a 0d0)) (setf a) a))
+      ;; STATE: first, each variable once, then a value.
+      (bad '(ac:defugen bad-ugen ((x)) x (state (a 0d0))) "first form")
+      (bad '(ac:defugen bad-ugen ((x)) (state (a 0d0) (a 1d0)) a) "twice")
+      (bad '(ac:defugen bad-ugen ((x)) (state (x 0d0)) x) "name of an input")
+      (bad '(ac:defugen bad-ugen ((x)) (state (a 0d0))) "needs a form")
+      ;; The value is flat; OUT is for synthdefs.
+      (bad '(ac:defugen bad-ugen ((x)) (list x (list x x))) "flat")
+      (bad '(ac:defugen bad-ugen ((x)) (out 0 x)))
+      (bad '(ac:defugen bad-ugen ((x)) (+ x undefined-thing)) "UNDEFINED-THING"))
+    (false (ac::find-ugen 'bad-ugen))
+    ;; Malformed definitions are errors too.
+    (fail (eval '(ac:defugen bad-ugen ((x :role :coef)) x)))
+    (fail (eval '(ac:defugen bad-ugen ((x)) :nope 1 x)))
+    (fail (eval '(ac:defugen bad-ugen ((x) (x)) x)))
+    (fail (eval '(ac:defugen bad-ugen ((x)) :characteristic (:cutoff y) x)))
+    (fail (eval '(ac:defugen bad-ugen ((x)))))
+    (fail (eval '(ac:defugen let ((x)) x)))
+    (false (ac::find-ugen 'bad-ugen)))
+  ;; STATE and SETF are not part of DEFSYNTH bodies.
+  (fail (ac:defsynth bad-setf ((a 1d0)) (out 0 (setf a 2d0))) 'ac:synth-compile-error)
+  (fail (ac:defsynth bad-state () (out 0 (state (a 1d0)))) 'ac:synth-compile-error))
+
+(define-test state-init-in-image-emitted
+  ;; A state variable's init, :constant (a) or :init-rate (b from the sample
+  ;; rate, c a libm call on a constant), is written into the image in LOAD;
+  ;; START never assigns it.
+  (with-scratch-ugens (state-probe)
+    (define-state-probe)
+    (ac::define-synthdef 'state-probe-synth '((step 1d0)) '((out 0 (state-probe step))) :internal t)
+    (let* ((ir (ac:synthdef-ir 'state-probe-synth))
+           (classes (ac::node-rate-classes ir))
+           (vars (ir-ops ir :fb-var))
+           (inits (mapcar #'fourth vars))
+           (lir (ac::lower-to-loop-ir ir))
+           (source (emitted-source 'state-probe-synth)))
+      (is = 3 (length vars))
+      (is equal '(:constant :init :init) (mapcar (lambda (i) (aref classes i)) inits))
+      (is equal (loop for v in vars for i in inits collect (list (format nil "n~D_prev" (first v)) i 0))
+          (ac::loop-ir-state-initial-values lir))
+      (let ((load (proc-text source "load")))
+        (loop for v in vars
+              for i in inits
+              do (true (search (format nil "sh.image.n~D_prev = n~D" (first v) i) load)
+                       "the init of n~D is not in the image: ~A" (first v) load))
+        ;; Before UPDATE, which may read the image.
+        (true (< (search "_prev = " load) (search "update(&sh.image" load))))
+      (dolist (proc '("start" "update" "prepare" "reset"))
+        (is = 0 (count-of "_prev" (proc-text source proc)) "~A assigns state" proc)))))

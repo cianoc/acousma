@@ -7,16 +7,17 @@
 ;;;; It prints the loop IR (loop-ir.lisp). Initialisation has three phases
 ;;;; (spec, "Initialisation in three phases"):
 ;;;;
-;;;;   LOAD     computes the init values and init-rate ugen coefficients once
-;;;;            into Shared, then builds Shared.image, the initial state: the
-;;;;            parameter defaults, UPDATE run for every parameter, and the
-;;;;            ugen state (0 unless the loop IR gives an initial value).
+;;;;   LOAD     computes the init values once into Shared, then builds
+;;;;            Shared.image, the initial state: the parameter defaults,
+;;;;            UPDATE run for every parameter, and the state of z1, fb and
+;;;;            ugen state variables (0 unless the loop IR gives an initial
+;;;;            value).
 ;;;;   PREPARE  copies the image into the instance (RESET does the same).
 ;;;;   START    writes the start arguments into s.p and runs UPDATE for each
 ;;;;            parameter whose value now differs, in bits, from its default.
 ;;;;
-;;;; UPDATE recomputes the block values and block-rate coefficients, kept in
-;;;; the state, after an event for a parameter they depend on; PROCESS splits
+;;;; UPDATE recomputes the block values, kept in the state, after an event for
+;;;; a parameter they depend on; PROCESS splits
 ;;;; the block at each parameter event (the event's frac is ignored in this
 ;;;; plan) and runs SEGMENT over each piece [from, to): one fused loop per
 ;;;; region (loop-ir.lisp), its state loaded before the loop and stored after
@@ -92,38 +93,12 @@ over the operand expressions ARGS: f64, or f64x4 when VECTOR."
     ((:+ :- :* :/) (format nil "(~A ~A ~A)" (first args) (symbol-name op) (second args)))
     (t (if vector (vector-expression-code op args) (expression-code op args)))))
 
-(defun node-ugen-code (lir id k ref)
-  "For channel K of the ugen node ID: (values coefficient-lines sample-lines),
-localized to that channel, from the operand expressions (FUNCALL REF
-operand-id channel). An input that does not expand gets the list of the
-expressions of all its operand's channels. (Its kept coefficients are in
-the loop IR.)"
-  (destructuring-bind (op &rest operands) (rest (loop-ir-node lir id))
-    (let ((ugen (find-ugen-by-op op)))
-      (flet ((operands (role)
-               (loop for i in (ugen-inputs-with-role ugen role)
-                     for operand = (nth i operands)
-                     collect (if (input-expands-p (nth i (ugen-inputs ugen)))
-                                 (funcall ref operand k)
-                                 (loop for j below (loop-ir-width lir operand)
-                                       collect (funcall ref operand j))))))
-        (multiple-value-bind (coefficient-lines sample-lines)
-            (ugen-code ugen (operands :coef) (operands :signal))
-          (let ((base (channel-base lir id k)))
-            (values (localize base coefficient-lines)
-                    (localize base sample-lines))))))))
-
 (defun scalar-node-lines (lir id k ref)
   "The per-sample lines of channel K of the :sample node ID, one sample at
 index i, with operands (FUNCALL REF operand-id channel)."
   (destructuring-bind (op &rest operands) (rest (loop-ir-node lir id))
     (let ((base (channel-base lir id k)))
       (cond ((eq op :input) (list (format nil "~A := i~D[i]" base (first operands))))
-            ((find-ugen-by-op op)
-             (multiple-value-bind (coefficient-lines sample-lines) (node-ugen-code lir id k ref)
-               (append (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
-                         coefficient-lines)
-                       sample-lines)))
             ;; z1: the value kept from the last sample, then keep this one's.
             ((eq op :z1) (list (format nil "~A := ~A_prev" base base)
                                (format nil "~A_prev = ~A" base (funcall ref (first operands) k))))
@@ -266,8 +241,6 @@ library."
                            (cond ((eq (second node) :param) (format nil "s.p[~D]" (third node)))
                                  ((eq (aref rates id) :block) (format nil "s.~A" (channel-base lir id k)))
                                  (t (channel-base lir id k)))))))
-         (load-coefficients (loop-ir-load-coefficient-fields lir))
-         (update-coefficients (loop-ir-update-coefficient-fields lir))
          (initial-values (loop-ir-state-initial-values lir))
          (shared-fields (loop-ir-shared-fields lir))
          (state-fields (loop-ir-state-fields lir)))
@@ -294,9 +267,7 @@ library."
                                                   (if (eq (aref rates id) :block) "=" ":=")
                                                   (node-expression
                                                    (second node)
-                                                   (mapcar (lambda (o) (funcall ref o k)) (cddr node)))))))
-                       (:coefficients
-                        (emit-lines stream indent (nth-value 0 (node-ugen-code lir id k ref))))))))))
+                                                   (mapcar (lambda (o) (funcall ref o k)) (cddr node)))))))))))))
       (out "// Synthdef ~A, block size ~D, hash ~A.~%" (odin-string-literal name) block-size hash)
       (out "$BLOCK_SIZE :: ~D~%$NUM_PARAMS :: ~D~%$NUM_IN :: ~D~%$NUM_OUT :: ~D~%~%"
            block-size num-params num-inputs num-outputs)
@@ -358,22 +329,22 @@ library."
       (out "$state_size :: proc \"c\" (sample_rate: f64) -> int {return size_of($State)}~%")
       (out "$shared_size :: proc \"c\" (sample_rate: f64) -> int {return size_of($Shared)}~%~%")
 
-      ;; LOAD: init values and init-rate coefficients, once, into Shared;
-      ;; then the initial state image. (The loader zeroes Shared, so every
-      ;; image field not written here is 0.)
+      ;; LOAD: init values, once, into Shared; then the initial state image.
+      ;; (The loader zeroes Shared, so every image field not written here is 0.)
       (out "$load :: proc \"c\" (shared: rawptr, env: ^abi.Load_Env) {~%")
       (out "	sh := (^$Shared)(shared)~%")
       (out "	sr := env.sample_rate~%")
       (out "	sh.sample_rate = sr~%")
       (emit-constant-locals (sort (remove-duplicates (append (reads-of (loop-ir-load lir))
-                                                             (mapcar #'cdr initial-values)))
+                                                             (mapcar #'second initial-values)))
                                   #'<)
                             :opaque t)
       (dolist (step (loop-ir-load lir)) (emit-step step local 1))
       (dolist (f shared-fields) (out "	sh.~A = ~A~%" f f))
       (when params
         (out "	for i in 0 ..< $NUM_PARAMS {sh.image.p[i] = opaque($params[i].default_value)}~%"))
-      (loop for (f . id) in initial-values do (out "	sh.image.~A = n~D~%" f id))
+      (loop for (f id k) in initial-values
+            do (out "	sh.image.~A = ~A~%" f (channel-base lir id k)))
       (out "	$update(&sh.image, sh, -1)~%")
       (out "}~%~%")
 
@@ -393,11 +364,9 @@ library."
         (out "	}~%"))
       (out "}~%~%")
 
-      ;; UPDATE: block values and block-rate coefficients, held in the state.
+      ;; UPDATE: block values, held in the state.
       (out "// Recomputes what depends on parameter `changed` (-1: everything).~%")
       (out "$update :: proc \"contextless\" (s: ^$State, sh: ^$Shared, changed: int) {~%")
-      (when (steps-coefficient-ugens update-steps)
-        (out "	sr := sh.sample_rate~%"))
       (let ((reads (reads-of update-steps)))
         (emit-constant-locals reads)
         (dolist (i reads)
@@ -406,10 +375,7 @@ library."
       (loop for (deps steps) in (loop-ir-update lir)
             do (out "	if changed < 0~{ || changed == ~D~} {~%" deps)
                (dolist (step steps)
-                 (emit-step step update-ref 2)
-                 (when (eq (first step) :coefficients)
-                   (dolist (f (loop-ir-kept-coefficient-fields lir (second step)))
-                     (out "		s.~A = ~A~%" f f))))
+                 (emit-step step update-ref 2))
                (out "	}~%"))
       (out "}~%~%")
 
@@ -430,8 +396,6 @@ library."
                         (out "	n~D := s.p[~D]~%" i (third node))
                         (dolist (f (node-channel-bases lir i)) (out "	~A := s.~A~%" f f))))
             (:sample))))
-      (dolist (f load-coefficients) (out "	~A := sh.~A~%" f f))
-      (dolist (f update-coefficients) (out "	~A := s.~A~%" f f))
       (let* ((regions (loop-ir-regions lir))
              ;; Each output channel as (channel node-id node-channel), the
              ;; node the one a phase computes (through :pack and :chan).

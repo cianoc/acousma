@@ -51,19 +51,14 @@
 
 (defun define-bad-ugens ()
   ;; y = 1e7 * x: white noise makes it exceed :max-output (1e6).
-  (ac::define-ugen bad-gain ((in))
-    :sample (lambda (x) (list (format nil "$out := ~A * ~A" (ac::odin-f64 1d7) x)))
+  (ac:defugen bad-gain ((in))
     :reference (lambda (sr)
                  (declare (ignore sr))
                  (lambda (inputs) (* 1d7 (first inputs))))
-    :description "Test only: a gain of 1e7.")
+    :description "Test only: a gain of 1e7."
+    (* 1d7 in))
   ;; A saw whose phase advances by freq/48000, whatever the sample rate.
-  (ac::define-ugen drifting-osc ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
-    :state (phase)
-    :sample (lambda (freq)
-              (list "$out := (2 * $phase) - 1"
-                    (format nil "$phase += ~A / ~A" freq (ac::odin-f64 48000d0))
-                    "$phase -= m_floor($phase)"))
+  (ac:defugen drifting-osc ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
     :reference (lambda (sr)
                  (declare (ignore sr))
                  (let ((phase 0d0))
@@ -73,8 +68,12 @@
                        (decf phase (ffloor phase))
                        y))))
     :characteristic (:fundamental freq)
-    :libm ("floor")
-    :description "Test only: a saw that ignores the sample rate."))
+    :description "Test only: a saw that ignores the sample rate."
+    (state (phase 0d0))
+    (let ((y (- (* 2d0 phase) 1d0)))
+      (setf phase (+ phase (/ freq 48000d0)))
+      (setf phase (- phase (floor phase)))
+      y)))
 
 (defun remove-bad-ugens ()
   (remhash "BAD-GAIN" ac::*ugens*)

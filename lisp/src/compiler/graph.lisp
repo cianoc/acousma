@@ -7,8 +7,6 @@
 ;;;;   (id :param index name default min max)  the same, with a range (internal synthdefs)
 ;;;;   (id :const value)                a double-float constant
 ;;;;   (id :input k)                    audio input channel K (internal synthdefs: (%input k))
-;;;;   (id :<ugen> input ...)           a ugen (see ugen-library.lisp), e.g. (id :lpf in freq q);
-;;;;                                    inputs are node ids
 ;;;;   (id :+ a b)  (id :* a b)         n-ary + and * fold left into binary nodes
 ;;;;   (id :- a b)                      n-ary - (two or more arguments) folds left too
 ;;;;   (id :neg a)                      unary -, a sign flip (not 0 - a: (- 0d0) is -0d0)
@@ -33,21 +31,30 @@
 ;;;;                                    form's value one sample earlier, 0 at the first sample
 ;;;;                                    (state, per channel); never interned, so each fb form
 ;;;;                                    has its own
+;;;;   (id :fb-var w init)              a state variable of an inlined ugen (defugen.lisp): the
+;;;;                                    same, but INIT (the id of a one-channel constant or
+;;;;                                    init-rate node) at the first sample, on every channel
 ;;;;   (id :fb var expr)                the value of EXPR, which is also stored into VAR (an
-;;;;                                    :fb-var node of EXPR's width) for the next sample.
-;;;;                                    Every node reading VAR is part of EXPR, so comes
-;;;;                                    between VAR and this node
+;;;;                                    :fb-var node of EXPR's width, or of width W when EXPR
+;;;;                                    is one channel) for the next sample. Every node
+;;;;                                    reading VAR comes between VAR and this node
+;;;;
+;;;; A ugen call (defugen.lisp) is not a node: the ugen's IR template is
+;;;; inlined, each state variable a fresh :fb-var. Templates have one more op,
+;;;; (id :arg i w), input I of the ugen, W channels wide; it is replaced by the
+;;;; argument's value when the template is inlined, so no synthdef IR holds it.
 ;;;;
 ;;;; Multichannel expansion (spec, compiler stage 1; SuperCollider's rules).
 ;;;; Every node has a type, a VALUE-TYPE: its width (channel count) and a
 ;;;; layout, reserved for channel layouts (spec, Spatial audio) and always
 ;;;; NIL. The width follows from the node (NODE-WIDTH): 1 for :const, :param,
 ;;;; :input, :sample-rate and :chan; N for a :pack of N; otherwise the widest
-;;;; of the operands (for a ugen, of the operands of inputs that expand). An
-;;;; expanded call is ONE node of width N whose operands are width N or width
-;;;; 1 (used on every channel), not N nodes: an operand of another width is
-;;;; repacked to width N first, by a :pack of its channels, wrapping. :pack
-;;;; and :chan compute nothing: they name channels of other nodes.
+;;;; of the operands. An expanded operation is ONE node of width N whose
+;;;; operands are width N or width 1 (used on every channel), not N nodes: an
+;;;; operand of another width is repacked to width N first, by a :pack of its
+;;;; channels, wrapping. An expanded ugen call is its template inlined once
+;;;; with nodes of width N where it can be (see INLINE-UGEN). :pack and :chan
+;;;; compute nothing: they name channels of other nodes.
 ;;;;
 ;;;; While compiling, a value is a node id (a flat value) or a nested value:
 ;;;; a list of values, of which at least one is not width 1. (list a b ...)
@@ -66,10 +73,12 @@
 
 (define-condition synth-compile-error (error)
   ((name :initarg :name :initform nil :reader synth-compile-error-name)
+   (kind :initarg :kind :initform "synthdef" :reader synth-compile-error-kind)
    (form :initarg :form :initform nil :reader synth-compile-error-form)
    (message :initarg :message :reader synth-compile-error-message))
   (:report (lambda (c s)
-             (format s "Cannot compile synthdef ~S: ~A~@[~%  in: ~S~]"
+             (format s "Cannot compile ~A ~S: ~A~@[~%  in: ~S~]"
+                     (synth-compile-error-kind c)
                      (synth-compile-error-name c)
                      (synth-compile-error-message c)
                      (synth-compile-error-form c)))))
@@ -85,12 +94,16 @@
                        (single-float-literal-name c) (length values) values (rest values)
                        '*read-default-float-format* 'double-float)))))
 
-(defvar *graph-name*)                   ; the synthdef being compiled, for errors
+(defvar *graph-name*)                   ; the synthdef (or ugen) being compiled, for errors
+(defvar *graph-kind* "synthdef")        ; "synthdef" or "ugen", for errors
+(defvar *statement* nil)                ; true for a form where SETF is allowed (defugen.lisp)
+(defvar *ugens-used* '())               ; names (strings) of the ugens inlined so far
+(defvar *inlining* '())                 ; names of the ugens whose bodies are being compiled
 (defvar *single-floats*)                ; single-float literals seen, for the warning
 (defvar *internal-ops* nil)             ; true while compiling an internal synthdef (wrap.lisp)
 
 (defun compile-error (form control &rest args)
-  (error 'synth-compile-error :name *graph-name* :form form
+  (error 'synth-compile-error :name *graph-name* :kind *graph-kind* :form form
                               :message (apply #'format nil control args)))
 
 (defun real-to-double (x)
@@ -133,14 +146,9 @@ operand id; NIL for :out."
     ((:const :param :input :sample-rate :chan) 1)
     (:pack (length operands))
     (:fb-var (first operands))
+    (:arg (second operands))
     (:out nil)
-    (t (let ((ugen (find-ugen-by-op op)))
-         (reduce #'max (if ugen
-                           (loop for o in operands
-                                 for input in (ugen-inputs ugen)
-                                 when (input-expands-p input) collect o)
-                           operands)
-                 :key width-of :initial-value 1)))))
+    (t (reduce #'max operands :key width-of :initial-value 1))))
 
 (defun ir-value-types (ir)
   "A vector of the VALUE-TYPE of each node of IR, by id (NIL for :out)."
@@ -292,13 +300,20 @@ elements of a nested value summed left to right, expanding."
 
 (defun compile-expression (graph form)
   "Adds FORM's nodes to GRAPH; returns its value: a node id, or a nested
-value (a list of values; see the file comment)."
+value (a list of values; see the file comment). SETF is allowed in FORM
+itself only when *STATEMENT* is true (and then in the body of a LET there),
+never in its arguments."
+  (let ((statement *statement*)
+        (*statement* nil))
+    (compile-form graph form statement)))
+
+(defun compile-form (graph form statement)
   (cond
     ((realp form)
      (add-node graph :const (list (literal-double form form))))
     ((and (symbolp form) form (not (eq form t)) (not (keywordp form)))
      (let ((p (assoc form (graph-params graph))))
-       (cond (p (cdr p))
+       (cond (p (binding-value (cdr p)))
              ((string= (symbol-name form) "PI") (add-node graph :const (list pi)))
              (t (compile-error form "~S is not bound: it is neither a parameter nor a let variable."
                                form)))))
@@ -335,7 +350,11 @@ value (a list of values; see the file comment)."
               (setf values (list (const-node graph 1d0) (first values))))
             (divide graph form (first values) (second values))))
          ((or (string= name "LET") (string= name "LET*"))
-          (compile-let graph form (string= name "LET*")))
+          (compile-let graph form (string= name "LET*") statement))
+         ((string= name "SETF")
+          (compile-setf graph form statement))
+         ((string= name "STATE")
+          (compile-error form "STATE is only valid as the first form of a DEFUGEN body."))
          ((find name *expression-operators* :key #'first :test #'string=)
           (destructuring-bind (op-name arity kop)
               (find name *expression-operators* :key #'first :test #'string=)
@@ -370,25 +389,6 @@ value (a list of values; see the file comment)."
           (compile-error form "OUT is only valid as a top-level form of the body."))
          (t
           (compile-error form "Unknown operator ~S." op)))))))
-
-(defun compile-ugen-call (graph form ugen)
-  "The value of FORM, a call of UGEN: one node per flat call (see
-EXPAND-CALL); inputs declared :EXPAND NIL get their whole value, which must
-be flat."
-  (let ((arity (length (ugen-inputs ugen)))
-        (args (cdr form)))
-    (unless (= (length args) arity)
-      (compile-error form "~A takes ~D argument~:P, got ~D."
-                     (symbol-name (ugen-name ugen)) arity (length args)))
-    (let ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
-          (values (mapcar (lambda (a) (compile-expression graph a)) args)))
-      (loop for v in values
-            for input in (ugen-inputs ugen)
-            unless (or (input-expands-p input) (integerp v))
-              do (compile-error form "Input ~A of ~A does not expand, so its value cannot be nested."
-                                (symbol-name (input-name input)) (symbol-name (ugen-name ugen))))
-      (expand-call graph values expands
-                   (lambda (flat) (flat-call graph (ugen-op ugen) flat expands))))))
 
 (defun compile-chan (graph form)
   "(chan value i), I a literal: element I of a nested value, channel I of a flat one."
@@ -519,11 +519,12 @@ with Y as wide as that gives (see below)."
             (compile-error form "The width of FB's value depends on the width of its variable."))
           (add-node graph :fb (list var value)))))))
 
-(defun compile-let (graph form sequential)
+(defun compile-let (graph form sequential &optional statement)
   "Compiles (let ((name value) ...) body...), or let* when SEQUENTIAL; returns
 the id of the last body form. A variable names the node of its value, so
 no node is created for the binding itself. let values see the names bound
-outside; let* values see the earlier bindings too."
+outside; let* values see the earlier bindings too. The body forms are
+statements (SETF is allowed in them) when STATEMENT is true."
   (let ((operator (symbol-name (car form))))
     (unless (and (cdr form) (proper-list-p (second form)))
       (compile-error form "~A needs a list of (name value) bindings." operator))
@@ -547,7 +548,8 @@ outside; let* values see the earlier bindings too."
                 (push (cons (first binding) id) new))))
         (dolist (b (reverse new)) (push b (graph-params graph))))
       (let ((last nil))
-        (dolist (f (cddr form)) (setf last (compile-expression graph f)))
+        (let ((*statement* statement))
+          (dolist (f (cddr form)) (setf last (compile-expression graph f))))
         (setf (graph-params graph) outer)
         last))))
 
@@ -601,16 +603,21 @@ channels from BUS. (out bus (list a b ...)) of width-1 values writes a, b,
 
 (defun build-graph (name params body &key param-ranges internal)
   "Compiles a defsynth's PARAMS and BODY forms. Returns (values ir params
-num-outputs), where PARAMS is ((symbol default) ...) and NUM-OUTPUTS counts
-the channels of the OUT values. Signals
+num-outputs ugens), where PARAMS is ((symbol default) ...), NUM-OUTPUTS counts
+the channels of the OUT values and UGENS names (strings, sorted) the ugens
+inlined, directly or through other ugens. Signals
 SYNTH-COMPILE-ERROR, and one SINGLE-FLOAT-LITERAL style warning if the
 definition has single-float literals.
 
 Internal synthdefs only: PARAM-RANGES is an alist (symbol lo hi) giving
 parameters a range, and INTERNAL allows the internal op (%INPUT k)."
   (let ((*graph-name* name)
+        (*graph-kind* "synthdef")
         (*single-floats* '())
-        (*internal-ops* internal))
+        (*internal-ops* internal)
+        (*statement* nil)
+        (*inlining* '())
+        (*ugens-used* '()))
     (let* ((params (parse-params params))
            (graph (make-graph))
            (num-outputs 0))
@@ -626,4 +633,5 @@ parameters a range, and INTERNAL allows the internal op (%INPUT k)."
         (incf num-outputs (compile-out graph form)))
       (when *single-floats*
         (warn 'single-float-literal :name name :values (reverse *single-floats*)))
-      (values (coerce (graph-nodes graph) 'list) params num-outputs))))
+      (values (coerce (graph-nodes graph) 'list) params num-outputs
+              (sort (copy-list *ugens-used*) #'string<)))))

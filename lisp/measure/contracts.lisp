@@ -44,12 +44,9 @@ that name within BODY. Wrappers are built on demand."
 ;;; Contract runs
 
 (defun ugen-param-inputs (ugen)
-  "The inputs of UGEN that are parameters of its test wrapper (each :coef
-input and each ranged :signal input; see ACOUSMA::UGEN-TEST-SYNTHDEF), in
-declaration order."
-  (remove-if-not (lambda (input)
-                   (or (eq (ac::input-role input) :coef) (ac::input-range input)))
-                 (ac::ugen-inputs (ac::find-ugen ugen))))
+  "The inputs of UGEN that are parameters of its test wrapper (each input
+with a range; see ACOUSMA::UGEN-TEST-SYNTHDEF), in declaration order."
+  (remove-if-not #'ac::input-range (ac::ugen-inputs (ac::find-ugen ugen))))
 
 (defun ugen-audio-input-count (ugen)
   (- (length (ac::ugen-inputs (ac::find-ugen ugen))) (length (ugen-param-inputs ugen))))
@@ -66,8 +63,7 @@ declaration order."
 (defun draw-params (ugen count seed)
   "COUNT parameter plists for UGEN's wrapper, each value drawn from its
 input's range by the xoshiro256** of WHITE-NOISE seeded with SEED:
-log-uniform for frequency-like inputs (LOG-UNIFORM-P), else uniform; an
-unranged :coef input keeps its default."
+log-uniform for frequency-like inputs (LOG-UNIFORM-P), else uniform."
   (let* ((inputs (ugen-param-inputs ugen))
          (u (white-noise (* count (max 1 (length inputs))) :seed seed))
          (k 0))
@@ -77,8 +73,7 @@ unranged :coef input keeps its default."
                         for range = (ac::input-range input)
                         do (incf k)
                         append (list (input-keyword input)
-                                     (cond ((null range) (ac::ugen-input-default input))
-                                           ((log-uniform-p input)
+                                     (cond ((log-uniform-p input)
                                             (* (first range)
                                                (expt (/ (second range) (first range)) x)))
                                            (t (+ (first range) (* x (- (second range) (first range)))))))))))

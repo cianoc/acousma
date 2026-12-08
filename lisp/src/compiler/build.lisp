@@ -20,6 +20,15 @@ NIL means (uiop:xdg-cache-home \"acousma\" \"synthdefs\").")
   "Test only: NIL, or a function of the synthdef's name (a symbol) returning
 extra odin flags for that build; not part of the hash.")
 
+(defvar *synthdef-source-hook* nil
+  "Test only: NIL, or a function of the synthdef's name (a symbol) returning
+NIL or Odin text appended to the synthdef's source, in its own build and in
+a batch; not part of the hash. (A way to make one synthdef's build fail.)")
+
+(defun synthdef-source-extra (synthdef)
+  (or (and *synthdef-source-hook* (funcall *synthdef-source-hook* (%synthdef-name synthdef)))
+      ""))
+
 (defvar *build-qos* :utility
   "macOS only: the QoS clamp builds run under, :UTILITY or :BACKGROUND
 (taskpolicy -c). :BACKGROUND also throttles disk and network I/O, and is
@@ -173,7 +182,7 @@ instead of signalling PRINT-NOT-READABLE."
       (let ((*print-readably* nil))
         (prin1-to-string
          (list :ir (%synthdef-ir synthdef)
-               :ugens (mapcar #'ugen-fingerprint (ugens-used (%synthdef-ir synthdef)))
+               :ugens (%synthdef-ugen-fingerprints synthdef)
                :compiler *compiler-version*
                :vectorize (and *vectorize-across-time* t)
                :abi +synth-abi-version+
@@ -184,7 +193,8 @@ instead of signalling PRINT-NOT-READABLE."
 
 (defun synthdef-hash (name block-size)
   "The content hash of synthdef NAME built for BLOCK-SIZE: lowercase hex
-SHA-256 of its graph IR, the version and code of every ugen it uses, *COMPILER-VERSION*,
+SHA-256 of its graph IR, the fingerprint (version and IR template) of every
+ugen it inlines, *COMPILER-VERSION*,
 *VECTORIZE-ACROSS-TIME*, the ABI version, the Odin
 version, the flags file, the block size and the target. The name is not
 part of it, so identical bodies under different names have one hash."
@@ -375,7 +385,8 @@ holds no user-chosen name."
                             :loop-ir (lower-to-loop-ir (%synthdef-ir synthdef))
                             :num-outputs (%synthdef-num-outputs synthdef)
                             :hash hash
-                            :block-size block-size))))
+                            :block-size block-size)
+         (write-string (synthdef-source-extra synthdef) s))))
       (values (run-odin-build :dir dir :source source :library library
                               :name (%synthdef-name synthdef) :flags-text flags-text
                               :extra-flags (and *build-flags-hook*
@@ -429,10 +440,11 @@ BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
                   for lir in loop-irs
                   for hash in hashes
                   for k from 0
-                  collect (emit-synthdef-body s :name hash :loop-ir lir
-                                                :num-outputs (%synthdef-num-outputs d)
-                                                :hash hash :block-size block-size
-                                                :prefix (format nil "s~D_" k)))))))
+                  collect (prog1 (emit-synthdef-body s :name hash :loop-ir lir
+                                                     :num-outputs (%synthdef-num-outputs d)
+                                                     :hash hash :block-size block-size
+                                                     :prefix (format nil "s~D_" k))
+                            (write-string (synthdef-source-extra d) s)))))))
     (run-odin-build :dir dir :source source :library library
                     :name (format nil "batch of ~{~S~^ ~}" (mapcar #'%synthdef-name synthdefs))
                     :flags-text flags-text

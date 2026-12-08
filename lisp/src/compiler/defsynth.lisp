@@ -6,7 +6,9 @@
   (name nil :type symbol :read-only t)
   (ir '() :read-only t)
   (params '() :read-only t)             ; ((symbol default) ...) in index order
-  (num-outputs 0 :read-only t))         ; channels, counted from the widths of the OUT values
+  (num-outputs 0 :read-only t)          ; channels, counted from the widths of the OUT values
+  (ugen-fingerprints '() :read-only t)) ; UGEN-FINGERPRINT of each ugen it inlines, by name,
+                                        ; taken when it was defined
 
 (defvar *synthdefs* (make-hash-table :test 'eq)
   "Defined synthdefs by name (a symbol).")
@@ -21,10 +23,12 @@
   "Compiles and registers synthdef NAME; the function behind DEFSYNTH.
 PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH)."
   (check-type name (and symbol (not null)))
-  (multiple-value-bind (ir params num-outputs)
+  (multiple-value-bind (ir params num-outputs ugens)
       (build-graph name params body :param-ranges param-ranges :internal internal)
     (setf (gethash name *synthdefs*)
-          (%make-synthdef :name name :ir ir :params params :num-outputs num-outputs))
+          (%make-synthdef :name name :ir ir :params params :num-outputs num-outputs
+                          :ugen-fingerprints (mapcar (lambda (u) (ugen-fingerprint (gethash u *ugens*)))
+                                                     ugens)))
     name))
 
 (defmacro defsynth (name (&rest params) &body body)
@@ -34,7 +38,8 @@ are double-floats, numbered from 0 in the order written. The BODY forms are
 consecutive channels from BUS. Signals are numbers, parameter names,
 ugen calls such as (SAW freq), (SIN-OSC freq), (PULSE freq width), (LPF in
 freq q), (HPF in freq q), (BPF in freq q) and (ONEPOLE in freq) (see
-ugen-library.lisp), (+ a b ...), (- a b ...), (- a) (a sign flip), (* a b ...), (/ a b) and (/ a)
+ugen-library.lisp; inputs by position, then by keyword, as (LPF x :q 2), a
+missing one taking its default) or of ugens defined with DEFUGEN, (+ a b ...), (- a b ...), (- a) (a sign flip), (* a b ...), (/ a b) and (/ a)
 (the reciprocal); (min a b), (max a b), (abs x), (floor x), (sqrt x), (sin x), (cos x),
 (tan x), (exp x), (log x); the comparisons (< a b), (<= a b), (> a b), (>= a b), (= a b)
 and (/= a b), giving 1 or 0; (if c a b), a where c is not 0 (NaN included) and b

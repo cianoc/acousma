@@ -149,7 +149,7 @@ something affecting the hash is bound differently in build threads"
                    (dolist (batch batches)
                      (push (bt2:make-thread
                             (with-captured-specials (*synthdef-cache-directory*
-                                                     *extra-odin-flags* *build-flags-hook*
+                                                     *extra-odin-flags* *build-flags-hook* *synthdef-source-hook*
                                                      *build-qos* *odin-path*
                                                      *vectorize-across-time*)
                               (handler-case (build batch)
@@ -243,7 +243,7 @@ something affecting the hash is bound differently in build threads" hash (car jo
                     (loop repeat count
                           collect (bt2:make-thread
                                    (with-captured-specials (*synthdef-cache-directory*
-                                                            *extra-odin-flags* *build-flags-hook*
+                                                            *extra-odin-flags* *build-flags-hook* *synthdef-source-hook*
                                                             *build-qos* *odin-path*
                                                             *vectorize-across-time*)
                                      (work))

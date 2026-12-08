@@ -63,7 +63,9 @@
    #:batched-build-fallback
    #:batched-build-fallback-names
    #:batched-build-fallback-error
-   ;; Ugens (compiler/ugens.lisp) and their test wrappers (compiler/wrap.lisp)
+   ;; Ugens (compiler/ugens.lisp, compiler/defugen.lisp) and their test
+   ;; wrappers (compiler/wrap.lisp)
+   #:defugen
    #:ugen-metadata
    #:ugen-test-synthdef
    ;; Nodes and times (nodes.lisp), offline rendering (render.lisp)

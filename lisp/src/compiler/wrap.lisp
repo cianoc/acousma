@@ -3,11 +3,10 @@
 ;;;; Test wrappers: a generated synthdef around one ugen, for the harness
 ;;;; (acousma/measure) and the contract tests.
 ;;;;
-;;;; The wrapper of ugen U has a parameter for each :coef input of U and for
-;;;; each :signal input that has a range (in declaration order), with the
-;;;; input's default and its range as the parameter's min and max. Its other
-;;;; :signal inputs read audio input channels 0, 1, ... in declaration order,
-;;;; and U's output goes to channel 0 of bus 0.
+;;;; The wrapper of ugen U has a parameter for each input of U that has a
+;;;; range (in declaration order), with the input's default and its range as
+;;;; the parameter's min and max. Its other inputs read audio input channels
+;;;; 0, 1, ... in declaration order, and U's output goes to channel 0 of bus 0.
 
 (defun ugen-input-default (input)
   "INPUT's default, else 0 clamped into its range."
@@ -32,11 +31,10 @@ build is cached by content hash like any synthdef's."
         (channel 0))
     (dolist (input (ugen-inputs ugen))
       (let ((name (input-name input)))
-        (if (or (eq (input-role input) :coef) (input-range input))
+        (if (input-range input)
             (progn
               (push (list name (ugen-input-default input)) params)
-              (when (input-range input)
-                (push (cons name (input-range input)) ranges))
+              (push (cons name (input-range input)) ranges)
               (push name args))
             (progn
               (push `(%input ,channel) args)
