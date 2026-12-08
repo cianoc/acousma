@@ -1389,26 +1389,72 @@ Checks it against a saw run from sample 0 and returns the output."
           (loop for a in fresh for b in reused for c from 0
                 do (check-bit-equal b a (format nil "channel ~D" c))))))))
 
+(defun two-group-reference (frames &key args events (start-offset 0))
+  "TWO-GROUP-PROBE by the ugens' Lisp references: 0 before START-OFFSET,
+then a and b from ARGS (else their defaults), set by EVENTS (position a
+sample from the start of the run, after START-OFFSET)."
+  (let ((want (make-array frames :element-type 'double-float :initial-element 0d0))
+        (saw (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
+        (lpf (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
+        (a (getf args :a 100d0))
+        (b (getf args :b 200d0)))
+    (loop for i from start-offset below frames
+          do (loop for (pos param value) in events
+                   when (= pos i) do (ecase param (:a (setf a value)) (:b (setf b value))))
+             (setf (aref want i)
+                   (funcall lpf (list (funcall saw (list (* a 2d0))) (+ (* a 3d0) b) 0.5d0))))
+    want))
+
+(defmacro with-two-group-probe ((lib) &body body)
+  `(at::with-scratch-synthdef-cache (cache)
+     (at::define-two-group-probe)
+     (let ((,lib (am:open-synthdef-library (ac:build-synthdef 'at::two-group-probe :block-size 64)
+                                           :block-size 64)))
+       (unwind-protect (progn ,@body)
+         (am:close-synthdef-library ,lib)))))
+
 (define-test update-groups-through-events
   ;; (lpf (saw (* a 2)) (+ (* a 3) b) 0.5): the {a} group feeds the {a, b}
   ;; group. Events on each parameter, against the ugens' Lisp references.
+  (with-two-group-probe (lib)
+    (let* ((frames 6000)
+           (events '((1000 :a 150d0) (2500 :b 700d0) (4000 :a 80d0) (4000 :b 300d0) (4001 :a 60d0)))
+           (got (first (am:run-synthdef lib :frames frames :events events))))
+      (true (> (reduce #'max got :key #'abs) 0.05d0) "the output is silent")
+      (check-bit-equal got (two-group-reference frames :events events) "two-group-probe"))))
+
+(define-test start-arguments-against-reference
+  ;; START runs UPDATE only for arguments that differ from their defaults:
+  ;; b alone (the {a, b} group), a alone (both groups, {a} first) and both.
+  ;; Fresh and reused instances, with a start offset, against the references.
+  (with-two-group-probe (lib)
+    (let ((frames 4000)
+          (offset 37)
+          (events '((2000 :b 300d0))))
+      (dolist (args '((:b 700d0) (:a 150d0) (:a 150d0 :b 700d0)))
+        (let ((want (two-group-reference frames :args args :events events :start-offset offset))
+              (fresh (first (am:run-synthdef lib :frames frames :args args :events events
+                                                 :start-offset offset)))
+              (reused (am:with-synthdef-instance (inst lib)
+                        (am:start-synthdef-instance inst :args '(:a 90d0 :b 1000d0) :start-offset 5)
+                        (am:render-synthdef-instance inst :frames 1500 :events '((700 :a 120d0)))
+                        (am:reset-synthdef-instance inst)
+                        (am:start-synthdef-instance inst :args args :start-offset offset)
+                        (first (am:render-synthdef-instance inst :frames frames :events events)))))
+          (true (> (reduce #'max fresh :key #'abs) 0.05d0) "~S: the output is silent" args)
+          (check-bit-equal fresh want (format nil "fresh ~S" args))
+          (check-bit-equal reused want (format nil "reused ~S" args)))))))
+
+(define-test start-argument-signed-zero
+  ;; Arguments are compared with the default in bits: -0 against a +0
+  ;; default (and the reverse) runs UPDATE, so 1 / z is -inf (+inf).
   (at::with-scratch-synthdef-cache (cache)
-    (at::define-two-group-probe)
-    (let ((lib (am:open-synthdef-library (ac:build-synthdef 'at::two-group-probe :block-size 64)
-                                         :block-size 64))
-          (frames 6000)
-          (events '((1000 :a 150d0) (2500 :b 700d0) (4000 :a 80d0) (4000 :b 300d0) (4001 :a 60d0))))
-      (unwind-protect
-           (let ((got (first (am:run-synthdef lib :frames frames :events events)))
-                 (want (make-array frames :element-type 'double-float))
-                 (saw (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
-                 (lpf (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
-                 (a 100d0) (b 200d0))
-             (dotimes (i frames)
-               (loop for (pos param value) in events
-                     when (= pos i) do (ecase param (:a (setf a value)) (:b (setf b value))))
-               (setf (aref want i)
-                     (funcall lpf (list (funcall saw (list (* a 2d0))) (+ (* a 3d0) b) 0.5d0))))
-             (true (> (reduce #'max got :key #'abs) 0.05d0) "the output is silent")
-             (check-bit-equal got want "two-group-probe"))
-        (am:close-synthdef-library lib)))))
+    (loop for (name default arg want) in
+          `((recip-plus-zero 0d0 -0d0 ,sb-ext:double-float-negative-infinity)
+            (recip-minus-zero -0d0 0d0 ,sb-ext:double-float-positive-infinity))
+          do (let ((given (first (run-unary-synthdef name `((z ,default)) '((out 0 (/ 1d0 z)))
+                                                     :args (list :z arg))))
+                   (none (first (run-unary-synthdef name `((z ,default)) '((out 0 (/ 1d0 z)))))))
+               (true (every (lambda (x) (eql x want)) given) "~A: ~S" name (aref given 0))
+               (true (every (lambda (x) (eql x (- want))) none) "~A without arguments: ~S"
+                     name (aref none 0))))))

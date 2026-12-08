@@ -253,36 +253,37 @@ harness calls."
         (harness-error "~A: start offset ~S out of range." what start-offset))
       (values arg-list offset frac))))
 
-(defun parse-run (lib info frames inputs events block-size)
+(defun parse-run (lib info frames inputs events block-size what)
   "Checks a run of FRAMES frames; returns (values in-vectors event-list),
-event-list sorted, each (pos index double single-frac)."
+event-list sorted, each (pos index double single-frac). WHAT names the
+caller in errors."
   (unless (eql block-size (library-block-size lib))
-    (harness-error "run-synthdef: ~A was built for block size ~D, not ~D."
+    (harness-error "~A: ~A was built for block size ~D, not ~D." what
                    (file-namestring (library-path lib)) (library-block-size lib) block-size))
   (unless (typep frames '(integer 0 #.(1- (expt 2 31))))
-    (harness-error "run-synthdef: :frames must be a non-negative integer below 2^31, got ~S." frames))
+    (harness-error "~A: :frames must be a non-negative integer below 2^31, got ~S." what frames))
   (let ((num-in (synthdef-info-num-in info)))
     (values
      (when inputs
        (unless (= (length inputs) num-in)
-         (harness-error "run-synthdef: ~D inputs given, the synthdef has ~D."
+         (harness-error "~A: ~D inputs given, the synthdef has ~D." what
                         (length inputs) num-in))
        (loop for x in inputs
-             for v = (double-vector x "run-synthdef input")
+             for v = (double-vector x (format nil "~A input" what))
              do (when (< (length v) frames)
-                  (harness-error "run-synthdef: an input has ~D frames, need ~D."
+                  (harness-error "~A: an input has ~D frames, need ~D." what
                                  (length v) frames))
              collect v))
      (stable-sort
       (mapcar (lambda (e)
                 (destructuring-bind (pos param value &optional (frac 0)) e
                   (unless (typep pos '(integer 0))
-                    (harness-error "run-synthdef: event ~S: position must be a non-negative integer." e))
+                    (harness-error "~A: event ~S: position must be a non-negative integer." what e))
                   (unless (< pos frames)
-                    (harness-error "run-synthdef: event ~S: position ~D is not below :frames ~D."
+                    (harness-error "~A: event ~S: position ~D is not below :frames ~D." what
                                    e pos frames))
                   (unless (and (realp frac) (<= 0 frac) (< frac 1))
-                    (harness-error "run-synthdef: event ~S: frac must be a real in [0, 1)." e))
+                    (harness-error "~A: event ~S: frac must be a real in [0, 1)." what e))
                   (list pos (param-index info param)
                         (arg-double value param)
                         (min (coerce frac 'single-float) +largest-single-below-one+))))
@@ -396,11 +397,12 @@ RUN-SYNTHDEF's (event positions from the start of this call); returns the
 outputs and the wall time as RUN-SYNTHDEF does."
   (multiple-value-bind (in-vectors event-list)
       (parse-run (synthdef-instance-lib inst) (synthdef-instance-info inst)
-                 frames inputs events block-size)
+                 frames inputs events block-size "render-synthdef-instance")
     (%render-instance inst frames block-size in-vectors event-list)))
 
 (defun reset-synthdef-instance (inst)
-  "Test-only: runs `reset` on INST (restoring its initial state image) and
+  "Test-only: runs `reset` on INST (restoring its initial state image; with
+flush-to-zero, as `prepare`) and
 returns it to its state after NEW-SYNTHDEF-INSTANCE, ready to be started
 again."
   (check-status (ah-call "ah_reset" :pointer (live-instance-pointer inst) :int32) "ah_reset")
@@ -436,16 +438,12 @@ harness sets the mode for the duration of ah_start and ah_run and restores the
 caller's, so SBCL's own mode never changes. With FTZ NIL the harness forces
 flush-to-zero off for those calls, whatever the caller's mode, so subnormal
 values appear. (The synthdef's `load` and `prepare` always run flushing, as
-the engine's do.)"
-  (unless (eql block-size (library-block-size lib))
-    (harness-error "run-synthdef: ~A was built for block size ~D, not ~D."
-                   (file-namestring (library-path lib)) (library-block-size lib) block-size))
-  (unless (typep frames '(integer 0 #.(1- (expt 2 31))))
-    (harness-error "run-synthdef: :frames must be a non-negative integer below 2^31, got ~S." frames))
-  (live-pointer lib)
+the engine's do, so with FTZ NIL the block values no start argument changes
+are still the ones `load` computed, flushing, into the initial state image.)"
   (let ((info (library-def-info lib def "run-synthdef")))
     ;; Every check before any foreign call.
-    (multiple-value-bind (in-vectors event-list) (parse-run lib info frames inputs events block-size)
+    (multiple-value-bind (in-vectors event-list)
+        (parse-run lib info frames inputs events block-size "run-synthdef")
       (multiple-value-bind (arg-list offset frac) (parse-start-args info args start-offset "run-synthdef")
         (with-synthdef-instance (inst lib :def def :ftz ftz)
           (%start-instance inst arg-list offset frac)

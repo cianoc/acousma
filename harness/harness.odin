@@ -57,7 +57,7 @@ package harness
 // before ah_run. ah_block_size reads it back from the Load_Env given to load.
 //
 // Reuse (spec, "Initialisation in three phases"). ah_reset calls the
-// synthdef's `reset` (with the instance's flush-to-zero mode) and returns the
+// synthdef's `reset` (with flush-to-zero, as ah_new runs `prepare`) and returns the
 // instance to the state ah_new left it in: not started, its sample counter at
 // 0, no held events. Then ah_start runs `start` again; `prepare` is not rerun.
 //
@@ -263,7 +263,8 @@ ah_reset :: proc "c" (inst: rawptr) -> i32 {
 	defer free_all(context.temp_allocator)
 	n := (^Instance)(inst)
 	if n == nil {return set_error(AH_ERR_ARG, "ah_reset: instance is null")}
-	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	// As `prepare` in ah_new: always with flush-to-zero.
+	old_fp := fpenv.enable_ftz()
 	n.def.desc.reset(n.state, n.def.shared)
 	fpenv.restore(old_fp)
 	n.started = false
@@ -298,7 +299,7 @@ ah_state_equals_image :: proc "c" (inst: rawptr) -> i32 {
 // Sets the mode of this instance's ah_start and ah_run: flush-to-zero on
 // (enabled nonzero, the default) or forced off, whatever the caller's mode;
 // the caller's mode is restored on return. (ah_new always runs prepare with
-// flush-to-zero, as the engine does.)
+// flush-to-zero, as the engine does; ah_reset runs reset the same way.)
 @(export)
 ah_set_ftz :: proc "c" (inst: rawptr, enabled: i32) -> i32 {
 	context = runtime.default_context()
