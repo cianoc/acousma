@@ -370,7 +370,7 @@ holds no user-chosen name."
        (with-output-to-string (s)
          (with-standard-io-syntax
            (emit-synthdef s :name hash
-                            :ir (%synthdef-ir synthdef)
+                            :loop-ir (lower-to-loop-ir (%synthdef-ir synthdef))
                             :num-outputs (%synthdef-num-outputs synthdef)
                             :hash hash
                             :block-size block-size))))
@@ -421,7 +421,7 @@ BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
           s (loop for d in synthdefs
                   for hash in hashes
                   for k from 0
-                  collect (emit-synthdef-body s :name hash :ir (%synthdef-ir d)
+                  collect (emit-synthdef-body s :name hash :loop-ir (lower-to-loop-ir (%synthdef-ir d))
                                                 :num-outputs (%synthdef-num-outputs d)
                                                 :hash hash :block-size block-size
                                                 :prefix (format nil "s~D_" k)))))))

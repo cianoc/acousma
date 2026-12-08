@@ -1181,8 +1181,8 @@ LIB holds no descriptor HASH."
           do (check-expression-operator name arity fn signals))))
 
 (define-test expression-operators-on-control-and-const
-  ;; The same operators on a parameter (computed once per segment) and on
-  ;; constants (computed by the emitted code, not folded in Lisp).
+  ;; The same operators on a parameter (computed in UPDATE) and on
+  ;; constants (computed by the emitted code in LOAD, not folded in Lisp).
   (at::with-scratch-synthdef-cache (cache)
     (let ((outs (run-unary-synthdef 'expr-control '((a 0.3d0) (b -1.25d0))
                                     '((out 0 (list (sin a) (min a b) (< b a) (floor b)

@@ -1,53 +1,21 @@
 (in-package #:acousma)
 
-;;;; Graph IR -> Odin source for one synthdef library (synthdef ABI v1, see
+;;;; Loop IR -> Odin source for one synthdef library (synthdef ABI v1, see
 ;;;; engine/abi/abi.odin). Every exported proc is "c" and every helper
 ;;;; "contextless": nothing touches Odin's context or allocates.
 ;;;;
-;;;; Rate classes: :const (a :const node), :control (parameters and
-;;;; arithmetic on parameters and constants: constant between parameter
-;;;; events) and :audio (ugens, audio inputs, and arithmetic on them).
-;;;; PROCESS splits the block at each parameter event (the event's frac is
-;;;; ignored in this plan) and runs SEGMENT, one fused per-sample loop, over
-;;;; each piece. Control values are computed once per segment, which gives the
-;;;; same values as computing them per sample. A ugen whose :coef inputs are
-;;;; not audio keeps the coefficients its per-sample code reads in the state,
-;;;; computed at start and after an event for a parameter they depend on
-;;;; (UPDATE); otherwise it computes them every sample.
-
-(defun node-rates (ir)
-  "A vector of the rate class of each node, by id."
-  (let ((rates (make-array (length ir))))
-    (dolist (node ir rates)
-      (destructuring-bind (id op &rest operands) node
-        (setf (aref rates id)
-              (case op
-                (:const :const)
-                (:param :control)
-                (:input :audio)
-                (:sample-rate :control)
-                ((:+ :- :* :/ :neg :min :max :abs :floor :sqrt :sin :cos :tan :exp :log
-                  :< :<= :> :>= := :/= :if)
-                 (let ((rs (mapcar (lambda (i) (aref rates i)) operands)))
-                                 (cond ((member :audio rs) :audio)
-                                       ((member :control rs) :control)
-                                       (t :const))))
-                (:out nil)
-                (t (if (find-ugen-by-op op)
-                       :audio
-                       (error "Unknown IR op ~S." op)))))))))
-
-(defun node-param-deps (ir)
-  "A vector of the parameter indices each node depends on, by id."
-  (let ((deps (make-array (length ir) :initial-element '())))
-    (dolist (node ir deps)
-      (destructuring-bind (id op &rest operands) node
-        (setf (aref deps id)
-              (case op
-                (:param (list (first operands)))
-                ((:const :out :input) '())
-                (t (reduce #'union (mapcar (lambda (i) (aref deps i)) operands)
-                           :initial-value '()))))))))
+;;;; It prints the loop IR (loop-ir.lisp): LOAD computes the init values and
+;;;; init-rate ugen coefficients once into Shared; UPDATE recomputes the block
+;;;; values and block-rate coefficients, kept in the state, at start and after
+;;;; an event for a parameter they depend on; PROCESS splits the block at each
+;;;; parameter event (the event's frac is ignored in this plan) and runs
+;;;; SEGMENT, one fused per-sample loop, over each piece.
+;;;;
+;;;; Every node's value is the local n<id>, except in UPDATE, which reads
+;;;; parameters as s.p[index] and block values as s.n<id>. A :const node is
+;;;; the package-level constant $c<id>, read through a local copy, so no
+;;;; emitted expression is an Odin constant expression: Odin would fold it at
+;;;; compile time (and reject a division by a zero it computes).
 
 ;;; The expression-language operators (graph.lisp), as Odin expressions of
 ;;; their operand expressions. Parenthesised, so they nest anywhere.
@@ -72,34 +40,25 @@ expressions ARGS. (The libm functions are declared by EMIT-HEADER as m_<name>.)"
       ;; Where c is not 0 (NaN is not 0); both a and b are already computed.
       (:if (format nil "(~A if ~A != 0 else ~A)" (second args) (first args) (third args))))))
 
-(defun control-expression (ir id &optional (prefix ""))
-  "An Odin expression for the :const or :control node ID in terms of s.p
-and the constants (package-level, named with PREFIX), nested in IR order (one
-operation per node)."
-  (destructuring-bind (op &rest operands) (rest (nth id ir))
-    (ecase op
-      (:const (format nil "~An~D" prefix id))
-      (:param (format nil "s.p[~D]" (first operands)))
-      (:neg (format nil "(-~A)" (control-expression ir (first operands) prefix)))
-      ((:+ :- :* :/) (format nil "(~A ~A ~A)"
-                             (control-expression ir (first operands) prefix)
-                             (symbol-name op)
-                             (control-expression ir (second operands) prefix)))
-      ((:min :max :abs :floor :sqrt :sin :cos :tan :exp :log :< :<= :> :>= := :/= :if :sample-rate)
-       (expression-code op (mapcar (lambda (i) (control-expression ir i prefix)) operands))))))
+(defun node-expression (op args)
+  "The Odin expression of the arithmetic or expression-language IR op OP
+over the operand expressions ARGS."
+  (case op
+    (:neg (format nil "(-~A)" (first args)))
+    ((:+ :- :* :/) (format nil "(~A ~A ~A)" (first args) (symbol-name op) (second args)))
+    (t (expression-code op args))))
 
-(defun node-ugen-code (node ref &optional (coef-ref ref))
+(defun node-ugen-code (node ref)
   "For the ugen NODE (id op . operands): (values coefficient-lines
 sample-lines kept-coefficients), the lines localized to the node, from the
-operand expressions (FUNCALL REF operand-id), or for :COEF inputs (FUNCALL
-COEF-REF operand-id)."
+operand expressions (FUNCALL REF operand-id)."
   (destructuring-bind (id op &rest operands) node
     (let ((ugen (find-ugen-by-op op)))
-      (flet ((operands (role ref)
+      (flet ((operands (role)
                (mapcar (lambda (i) (funcall ref (nth i operands)))
                        (ugen-inputs-with-role ugen role))))
         (multiple-value-bind (coefficient-lines sample-lines kept)
-            (ugen-code ugen (operands :coef coef-ref) (operands :signal ref))
+            (ugen-code ugen (operands :coef) (operands :signal))
           (values (localize id coefficient-lines)
                   (localize id sample-lines)
                   (mapcar (lambda (name) (format nil "n~D_~A" id name)) kept)))))))
@@ -150,21 +109,25 @@ written $name in the templates of EMIT-SYNTHDEF-BODY."
   (format stream "@(export)~%synth_descriptors :: proc \"c\" (count: ^int) -> [^]^abi.Synth_Desc {~%")
   (format stream "	count^ = len(descs)~%	return raw_data(descs[:])~%}~%~%"))
 
-(defun emit-synthdef (stream &key name ir num-outputs hash block-size)
-  "Writes the Odin source of a library holding synthdef NAME (a string) to
-STREAM. HASH is the 64-digit hex content hash."
-  (emit-header stream (libm-functions-used ir))
-  (let ((descriptor (emit-synthdef-body stream :name name :ir ir :num-outputs num-outputs
+
+(defun emit-synthdef (stream &key name loop-ir num-outputs hash block-size)
+  "Writes the Odin source of a library holding synthdef NAME (a string),
+whose LOOP-IR is LOWER-TO-LOOP-IR's, to STREAM. HASH is the 64-digit hex
+content hash."
+  (emit-header stream (libm-functions-used (loop-ir-ir loop-ir)))
+  (let ((descriptor (emit-synthdef-body stream :name name :loop-ir loop-ir :num-outputs num-outputs
                                                :hash hash :block-size block-size)))
     (emit-descriptor-table stream (list descriptor))))
 
-(defun emit-synthdef-body (stream &key name ir num-outputs hash block-size (prefix ""))
-  "Writes synthdef NAME's code, package-level names starting with PREFIX
-(a valid Odin identifier start, \"\" for a library of one), and returns the
-name of its descriptor variable. HASH is the 64-digit hex content hash.
-EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
-  (let* ((rates (node-rates ir))
-         (deps (node-param-deps ir))
+(defun emit-synthdef-body (stream &key name loop-ir num-outputs hash block-size (prefix ""))
+  "Writes synthdef NAME's code from its LOOP-IR, package-level names
+starting with PREFIX (a valid Odin identifier start, \"\" for a library of
+one), and returns the name of its descriptor variable. HASH is the 64-digit
+hex content hash. EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a
+library."
+  (let* ((lir loop-ir)
+         (ir (loop-ir-ir lir))
+         (rates (loop-ir-rates lir))
          (params (remove :param ir :key #'second :test-not #'eq))
          (consts (remove :const ir :key #'second :test-not #'eq))
          (outs (remove :out ir :key #'second :test-not #'eq))
@@ -172,46 +135,57 @@ EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
          (num-params (length params))
          (num-inputs (if inputs (1+ (reduce #'max inputs :key #'third)) 0))
          (ident (odin-identifier name))
-         (ref (lambda (id)                  ; a :const node is a package-level constant
-                (format nil (if (eq (second (nth id ir)) :const) "~An~D" "~*n~D") prefix id)))
-         (ugen-of (lambda (node) (find-ugen-by-op (second node))))
-         (coef-operands (lambda (node)
-                          (let ((u (funcall ugen-of node)))
-                            (mapcar (lambda (i) (nth i (cddr node)))
-                                    (ugen-inputs-with-role u :coef)))))
-         (signal-operands (lambda (node)
-                            (let ((u (funcall ugen-of node)))
-                              (mapcar (lambda (i) (nth i (cddr node)))
-                                      (ugen-inputs-with-role u :signal)))))
-         ;; Coefficients in the state: the ugen has coefficients and none of
-         ;; its :coef inputs is audio.
-         (state-coefficients-p (lambda (node)
-                                 (let ((u (funcall ugen-of node)))
-                                   (and u (ugen-coefficients u)
-                                        (notany (lambda (i) (eq (aref rates i) :audio))
-                                                (funcall coef-operands node))))))
-         (state-fields '())
-         (loop-locals '()))           ; state fields loaded before the loop and stored after
-    (flet ((out (control &rest args)
-             (apply #'format stream (substitute-prefix control prefix) args)))
-      ;; State fields
-      (dolist (node ir)
-        (let ((u (funcall ugen-of node)))
-          (when u
-            (let ((f (append (mapcar (lambda (s) (format nil "n~D_~(~A~)" (first node) (symbol-name s)))
-                                     (ugen-state u))
-                             (when (funcall state-coefficients-p node)
-                               (nth-value 2 (node-ugen-code node ref))))))
-              (setf state-fields (append state-fields f)
-                    loop-locals (append loop-locals f))))))
-
+         (update-steps (loop-ir-update-steps lir))
+         (local (lambda (id) (format nil "n~D" id)))
+         ;; UPDATE reads parameters and block values from the state.
+         (update-ref (lambda (id)
+                       (let ((node (nth id ir)))
+                         (cond ((eq (second node) :param) (format nil "s.p[~D]" (third node)))
+                               ((eq (aref rates id) :block) (format nil "s.n~D" id))
+                               (t (format nil "n~D" id))))))
+         (kept (lambda (id) (nth-value 2 (node-ugen-code (nth id ir) local))))
+         (coefficient-ugens (lambda (steps)
+                              (loop for (kind id) in steps when (eq kind :coefficients) collect id)))
+         (load-coefficients (loop for id in (funcall coefficient-ugens (loop-ir-load lir))
+                                  append (funcall kept id)))
+         (update-coefficients (loop for id in (funcall coefficient-ugens update-steps)
+                                    append (funcall kept id)))
+         (ugen-state (loop for id in (loop-ir-segment lir)
+                           for u = (find-ugen-by-op (second (nth id ir)))
+                           when u append (mapcar (lambda (f) (format nil "n~D_~(~A~)" id (symbol-name f)))
+                                                 (ugen-state u))))
+         (block-values (loop for (kind id) in update-steps when (eq kind :value) collect (funcall local id)))
+         (shared-fields (append (mapcar local (loop-ir-shared-values lir)) load-coefficients))
+         (state-fields (append ugen-state update-coefficients block-values)))
+    (labels ((out (control &rest args)
+               (apply #'format stream (substitute-prefix control prefix) args))
+             (reads-of (steps)
+               (sort (remove-duplicates (loop for step in steps append (step-reads lir step))) #'<))
+             (emit-constant-locals (ids)
+               ;; Local copies of the constants among IDS (see the file comment).
+               (dolist (i ids)
+                 (when (eq (aref rates i) :constant)
+                   (out "	n~D := $c~D~%" i i))))
+             (emit-step (step ref indent)
+               ;; A LOAD or UPDATE step: its lines, with operands (FUNCALL REF id).
+               (destructuring-bind (kind id) step
+                 (let ((node (nth id ir)))
+                   (ecase kind
+                     (:value
+                      (emit-lines stream indent
+                                  (list (format nil "~A ~A ~A" (funcall ref id)
+                                                (if (eq (aref rates id) :block) "=" ":=")
+                                                (node-expression (second node)
+                                                                 (mapcar ref (cddr node)))))))
+                     (:coefficients
+                      (emit-lines stream indent (nth-value 0 (node-ugen-code node ref)))))))))
       (out "// Synthdef ~A, block size ~D, hash ~A.~%" (odin-string-literal name) block-size hash)
       (out "$BLOCK_SIZE :: ~D~%$NUM_PARAMS :: ~D~%$NUM_IN :: ~D~%$NUM_OUT :: ~D~%~%"
            block-size num-params num-inputs num-outputs)
 
       ;; Constants
       (dolist (c consts)
-        (out "$n~D :: ~A // ~S~%" (first c) (odin-f64 (third c)) (third c)))
+        (out "$c~D :: ~A // ~S~%" (first c) (odin-f64 (third c)) (third c)))
       (when consts (out "~%"))
 
       ;; Tables
@@ -233,7 +207,9 @@ EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
       ;; State and shared data
       (out "$State :: struct #align(64) {~%	p: [$NUM_PARAMS]f64,~%")
       (dolist (f state-fields) (out "	~A: f64,~%" f))
-      (out "}~%~%$Shared :: struct {~%	sample_rate: f64,~%}~%~%")
+      (out "}~%~%$Shared :: struct {~%	sample_rate: f64,~%")
+      (dolist (f shared-fields) (out "	~A: f64,~%" f))
+      (out "}~%~%")
 
       ;; Descriptor
       (out "~A_desc := abi.Synth_Desc {~%" ident)
@@ -261,8 +237,17 @@ EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
       ;; Lifecycle
       (out "$state_size :: proc \"c\" (sample_rate: f64) -> int {return size_of($State)}~%")
       (out "$shared_size :: proc \"c\" (sample_rate: f64) -> int {return size_of($Shared)}~%~%")
+
+      ;; LOAD: init values and init-rate coefficients, once, into Shared.
       (out "$load :: proc \"c\" (shared: rawptr, env: ^abi.Load_Env) {~%")
-      (out "	(^$Shared)(shared).sample_rate = env.sample_rate~%}~%~%")
+      (out "	sh := (^$Shared)(shared)~%")
+      (out "	sr := env.sample_rate~%")
+      (out "	sh.sample_rate = sr~%")
+      (emit-constant-locals (reads-of (loop-ir-load lir)))
+      (dolist (step (loop-ir-load lir)) (emit-step step local 1))
+      (dolist (f shared-fields) (out "	sh.~A = ~A~%" f f))
+      (out "}~%~%")
+
       (out "$prepare :: proc \"c\" (state: rawptr, shared: rawptr) {~%	(^$State)(state)^ = {}~%}~%~%")
       (out "$reset :: proc \"c\" (state: rawptr) {~%	(^$State)(state)^ = {}~%}~%~%")
       (out "$start :: proc \"c\" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {~%")
@@ -273,81 +258,74 @@ EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
         (out "		for i in 0 ..< args.count {~%")
         (out "			if idx := int(args.indices[i]); idx < $NUM_PARAMS {s.p[idx] = args.values[i]}~%")
         (out "		}~%	}~%"))
-      (out "	$update(s, (^$Shared)(shared).sample_rate, -1)~%}~%~%")
+      (out "	$update(s, (^$Shared)(shared), -1)~%}~%~%")
 
-      ;; UPDATE: ugen coefficients held in the state.
+      ;; UPDATE: block values and block-rate coefficients, held in the state.
       (out "// Recomputes what depends on parameter `changed` (-1: everything).~%")
-      (out "$update :: proc \"contextless\" (s: ^$State, sr: f64, changed: int) {~%")
-      (dolist (node ir)
-        (when (funcall state-coefficients-p node)
-          (let ((d (reduce #'union (mapcar (lambda (i) (aref deps i)) (funcall coef-operands node))
-                           :initial-value '())))
-            (multiple-value-bind (coefficient-lines sample-lines kept)
-                (node-ugen-code node ref (lambda (i) (control-expression ir i prefix)))
-              (declare (ignore sample-lines))
-              (out "	if changed < 0~{ || changed == ~D~} {~%" (sort (copy-list d) #'<))
-              (emit-lines stream 2 coefficient-lines)
-              (dolist (k kept) (out "		s.~A = ~A~%" k k))
-              (out "	}~%")))))
+      (out "$update :: proc \"contextless\" (s: ^$State, sh: ^$Shared, changed: int) {~%")
+      (when (funcall coefficient-ugens update-steps)
+        (out "	sr := sh.sample_rate~%"))
+      (let ((reads (reads-of update-steps)))
+        (emit-constant-locals reads)
+        (dolist (i reads)
+          (when (eq (aref rates i) :init)
+            (out "	n~D := sh.n~D~%" i i))))
+      (loop for (deps steps) in (loop-ir-update lir)
+            do (out "	if changed < 0~{ || changed == ~D~} {~%" deps)
+               (dolist (step steps)
+                 (emit-step step update-ref 2)
+                 (when (eq (first step) :coefficients)
+                   (dolist (k (funcall kept (second step))) (out "		s.~A = ~A~%" k k))))
+               (out "	}~%"))
       (out "}~%~%")
 
       ;; SEGMENT: the fused per-sample loop over [from, to).
-      (out "$segment :: #force_inline proc \"contextless\" (s: ^$State, sr: f64, ctx: ^abi.Process_Ctx, from, to: int) {~%")
+      (out "$segment :: #force_inline proc \"contextless\" (s: ^$State, sh: ^$Shared, ctx: ^abi.Process_Ctx, from, to: int) {~%")
+      (out "	sr := sh.sample_rate~%")
       (loop for c below num-outputs
             do (out "	o~D := ctx.outputs[~D]~%" c c))
       (dolist (k (sort (mapcar #'third inputs) #'<))
         (out "	i~D := ctx.inputs[~D]~%" k k))
-      ;; Control values used by the loop.
-      (let ((used '()))
-        (dolist (node ir)
-          (destructuring-bind (id op &rest operands) node
-            (declare (ignore id))
-            (when (or (eq op :out) (eq (aref rates (first node)) :audio))
-              (dolist (i (cond ((eq op :out) (rest operands))
-                               ((eq op :input) '())
-                               ;; Coefficients in the state: only :signal inputs are read per sample.
-                               ((funcall state-coefficients-p node)
-                                (funcall signal-operands node))
-                               (t operands)))
-                ;; Control nodes, and arithmetic on constants only (rate :const
-                ;; but not a :const node, which is a package constant), are
-                ;; computed once per segment, in IR order (no folding here).
-                (when (or (eq (aref rates i) :control)
-                          (and (eq (aref rates i) :const)
-                               (not (eq (second (nth i ir)) :const))))
-                  (pushnew i used))))))
-        (dolist (i (sort used #'<))
-          (out "	n~D := ~A~%" i (control-expression ir i prefix))))
-      (dolist (f loop-locals) (out "	~A := s.~A~%" f f))
+      ;; Values from the slower phases, read by the loop.
+      (dolist (i (sort (loop-ir-segment-reads lir) #'<))
+        (let ((node (nth i ir)))
+          (ecase (aref rates i)
+            (:constant (out "	n~D := $c~D~%" i i))
+            (:init (out "	n~D := sh.n~D~%" i i))
+            (:block (if (eq (second node) :param)
+                        (out "	n~D := s.p[~D]~%" i (third node))
+                        (out "	n~D := s.n~D~%" i i)))
+            (:sample))))
+      (dolist (f load-coefficients) (out "	~A := sh.~A~%" f f))
+      (dolist (f update-coefficients) (out "	~A := s.~A~%" f f))
+      (dolist (f ugen-state) (out "	~A := s.~A~%" f f))
       (out "	for i in from ..< to {~%")
-      (dolist (node ir)
-        (destructuring-bind (id op &rest operands) node
-          (when (eq (aref rates id) :audio)
-            (emit-lines
-             stream 2
-             (case op
-               (:input (list (format nil "n~D := i~D[i]" id (first operands))))
-               (:neg (list (format nil "n~D := -~A" id (funcall ref (first operands)))))
-               ((:min :max :abs :floor :sqrt :sin :cos :tan :exp :log :< :<= :> :>= := :/= :if)
-                (list (format nil "n~D := ~A" id (expression-code op (mapcar ref operands)))))
-               ((:+ :- :* :/) (list (format nil "n~D := ~A ~A ~A" id (funcall ref (first operands))
-                                            (symbol-name op) (funcall ref (second operands)))))
-               (t (multiple-value-bind (coefficient-lines sample-lines) (node-ugen-code node ref)
-                    (append (unless (funcall state-coefficients-p node) coefficient-lines)
-                            sample-lines))))))))
+      (dolist (id (loop-ir-segment lir))
+        (destructuring-bind (op &rest operands) (rest (nth id ir))
+          (emit-lines
+           stream 2
+           (cond ((eq op :input) (list (format nil "n~D := i~D[i]" id (first operands))))
+                 ((find-ugen-by-op op)
+                  (multiple-value-bind (coefficient-lines sample-lines)
+                      (node-ugen-code (nth id ir) local)
+                    (append (when (eq (aref (loop-ir-coefficient-rates lir) id) :sample)
+                              coefficient-lines)
+                            sample-lines)))
+                 (t (list (format nil "n~D := ~A" id
+                                  (node-expression op (mapcar local operands)))))))))
       (let ((channel 0))
         (dolist (o outs)
           (dolist (src (cdddr o))
-            (out "		o~D[i] = ~A~%" channel (funcall ref src))
+            (out "		o~D[i] = n~D~%" channel src)
             (incf channel))))
       (out "	}~%")
-      (dolist (f loop-locals) (out "	s.~A = ~A~%" f f))
+      (dolist (f ugen-state) (out "	s.~A = ~A~%" f f))
       (out "}~%~%")
 
       ;; PROCESS: segments between parameter events.
       (out "$process :: proc \"c\" (state: rawptr, shared: rawptr, ctx: ^abi.Process_Ctx) {~%")
       (out "	s := (^$State)(state)~%")
-      (out "	sr := (^$Shared)(shared).sample_rate~%")
+      (out "	sh := (^$Shared)(shared)~%")
       (out "	end := ctx.start + ctx.frames~%")
       (out "	pos := ctx.start~%")
       (when params
@@ -356,13 +334,13 @@ EMIT-HEADER and EMIT-DESCRIPTOR-TABLE write the rest of a library."
         (out "		h := (^abi.Event_Header)(ev)~%")
         (out "		if h.type == abi.EVENT_PARAM && int(h.port) < $NUM_PARAMS {~%")
         (out "			off := clamp(int(h.offset), pos, end)~%")
-        (out "			$segment(s, sr, ctx, pos, off)~%")
+        (out "			$segment(s, sh, ctx, pos, off)~%")
         (out "			pos = off~%")
         (out "			s.p[h.port] = (^f64)(rawptr(uintptr(ev) + size_of(abi.Event_Header)))^~%")
-        (out "			$update(s, sr, int(h.port))~%")
+        (out "			$update(s, sh, int(h.port))~%")
         (out "		}~%")
         (out "		ev = ev[h.size:]~%")
         (out "	}~%"))
-      (out "	$segment(s, sr, ctx, pos, end)~%")
+      (out "	$segment(s, sh, ctx, pos, end)~%")
       (out "}~%~%"))
     (format nil "~A_desc" ident)))

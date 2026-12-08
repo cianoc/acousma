@@ -19,6 +19,7 @@
                (:file "compiler/ugen-library")
                (:file "compiler/graph")
                (:file "compiler/defsynth")
+               (:file "compiler/loop-ir")
                (:file "compiler/emit")
                (:file "compiler/build")
                (:file "compiler/jobs")

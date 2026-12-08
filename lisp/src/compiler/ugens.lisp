@@ -12,7 +12,7 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.8.0"
+(defparameter *compiler-version* "0.9.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
 
 ;;; Odin text helpers
@@ -175,9 +175,11 @@ they work from any package.")
   "Defines ugen NAME, usable in DEFSYNTH bodies as (NAME input ...). Internal.
 
 INPUTS: each (name &key (role :signal) range default units). A :SIGNAL input
-is read every sample; a :COEF input is constant per segment, and the
-coefficients that depend on it are recomputed at start and when it changes
-(every sample if it is audio-rate). RANGE is (lo hi).
+is read every sample; the coefficients computed from the :COEF inputs take
+the rate class of the fastest of them (loop-ir.lisp). They are computed
+once in load when every one is constant or init-rate, every sample when one
+is sample-rate, and otherwise at start and after an event for a parameter
+they depend on. RANGE is (lo hi).
 
 STATE: names of the per-instance state fields (zero at start).
 
@@ -186,8 +188,8 @@ COEFFICIENTS: (lambda (coef-input ...) -> lines) and SAMPLE: (lambda
 :COEF (resp. :SIGNAL) inputs in declaration order, returning lines of Odin.
 In those lines $name is a node-local name (a state field, a coefficient or a
 temporary) and $out is the ugen's output, which SAMPLE must declare. sr (the
-sample rate) is in scope. Coefficients that SAMPLE reads are kept in the
-state when every :COEF input is constant per segment.
+sample rate) is in scope. Coefficients that SAMPLE reads are kept in Shared
+(init-rate) or in the state (block-rate).
 
 REFERENCE: (lambda (sample-rate) -> (lambda (inputs) -> y)), a fresh closure
 per run taking the list of every input's value at one sample, in declaration

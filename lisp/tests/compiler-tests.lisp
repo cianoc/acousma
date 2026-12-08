@@ -211,6 +211,129 @@
                (true (loop for i below 256 by 2 always (= 0.25d0 (aref samples i))))))
         (uiop:delete-file-if-exists wav)))))
 
+;;; Rate classes (loop-ir.lisp): constant, init, block, sample.
+
+(defun define-rate-probe ()
+  ;; Internal: it reads (%input 0). 0.7 is a single float here; keep the log quiet.
+  (handler-bind ((ac:single-float-literal #'muffle-warning))
+    (ac::define-synthdef 'rate-probe '((f 440))
+                         '((out 0 (+ (* 2 pi) (* (sample-rate) 0.5) f
+                                     (lpf (%input 0) f 0.7) (lpf (%input 0) 1000 0.7))))
+                         :internal t)))
+
+(define-test rate-classes
+  (define-rate-probe)
+  (let* ((ir (ac:synthdef-ir 'rate-probe))
+         (classes (ac::node-rate-classes ir)))
+    (flet ((rate-of (node) (aref classes (first node))))
+      (is = (length ir) (length classes))
+      (destructuring-bind (two-pi half-sr) (ir-ops ir :*)
+        ;; (* 2 pi) multiplies two constants; (* (sample-rate) 0.5) the sample rate.
+        (is equal '(:const :const) (mapcar (lambda (i) (second (nth i ir))) (cddr two-pi)))
+        (is eq :sample-rate (second (nth (third half-sr) ir)))
+        (is eq :init (rate-of two-pi))
+        (is eq :init (rate-of half-sr)))
+      (is eq :init (rate-of (first (ir-ops ir :sample-rate))))
+      (is eq :block (rate-of (first (ir-ops ir :param))))
+      (let ((lpfs (ir-ops ir :lpf)))
+        (is = 2 (length lpfs))
+        (dolist (node lpfs) (is eq :sample (rate-of node))))
+      (is eq :sample (rate-of (first (ir-ops ir :input))))
+      (dolist (node (ir-ops ir :const)) (is eq :constant (rate-of node)))
+      ;; The sum folds left: init + init, then + f, then + each lpf.
+      (is equal '(:init :block :sample :sample) (mapcar #'rate-of (ir-ops ir :+))))))
+
+(define-test loop-ir-phases
+  (define-rate-probe)
+  (let* ((ir (ac:synthdef-ir 'rate-probe))
+         (lir (ac::lower-to-loop-ir ir))
+         (classes (ac::node-rate-classes ir))
+         (lpfs (mapcar #'first (ir-ops ir :lpf))))
+    (flet ((values-in (steps)
+             (loop for (kind id) in steps when (eq kind :value) collect id))
+           (coefficients-in (steps)
+             (loop for (kind id) in steps when (eq kind :coefficients) collect id)))
+      ;; LOAD: every init node, in IR order, and the coefficients of the lpf
+      ;; with a constant cutoff.
+      (is equal (loop for node in ir when (eq :init (aref classes (first node))) collect (first node))
+          (values-in (ac::loop-ir-load lir)))
+      (is equal (list (second lpfs)) (coefficients-in (ac::loop-ir-load lir)))
+      ;; UPDATE: one group, for parameter 0: the block sum and the first lpf's coefficients.
+      (let ((update (ac::loop-ir-update lir)))
+        (is = 1 (length update))
+        (is equal '(0) (first (first update)))
+        (is equal (mapcar #'first (remove :block (ir-ops ir :+)
+                                          :key (lambda (n) (aref classes (first n)))
+                                          :test-not #'eq))
+            (values-in (second (first update))))
+        (is equal (list (first lpfs)) (coefficients-in (second (first update)))))
+      ;; SEGMENT: the sample nodes, in IR order.
+      (is equal (loop for node in ir when (eq :sample (aref classes (first node))) collect (first node))
+          (ac::loop-ir-segment lir)))))
+
+(defun emitted-source (name)
+  (with-output-to-string (s)
+    (with-standard-io-syntax
+      (ac::emit-synthdef s :name (string-downcase (symbol-name name))
+                           :loop-ir (ac::lower-to-loop-ir (ac:synthdef-ir name))
+                           :num-outputs (ac:synthdef-num-outputs name)
+                           :hash (make-string 64 :initial-element #\0) :block-size 64))))
+
+(defun proc-text (source name)
+  "The text of the package-level proc NAME in SOURCE, from its declaration
+to the closing brace in column 0."
+  (let* ((start (search (format nil "~%~A :: " name) source))
+         (end (and start (search (format nil "~%}~%") source :start2 (1+ start)))))
+    (and start end (subseq source start end))))
+
+(defun count-of (needle haystack)
+  (loop with n = 0
+        for i = (search needle haystack) then (search needle haystack :start2 (1+ i))
+        while i do (incf n)
+        finally (return n)))
+
+(define-test constant-cutoff-hoisted
+  ;; Single floats here: 0.7 warns. Quiet.
+  (handler-bind ((ac:single-float-literal #'muffle-warning))
+    (ac:defsynth hoist-constant-cutoff () (out 0 (lpf (saw 100) 1000 0.7)))
+    (ac:defsynth hoist-param-cutoff ((cutoff 1000)) (out 0 (lpf (saw 100) cutoff 0.7))))
+  (let ((source (emitted-source 'hoist-constant-cutoff)))
+    (is = 1 (count-of "m_tan(" (proc-text source "load")))
+    (is = 1 (count-of "m_tan(" source) "m_tan is called outside load"))
+  (let ((source (emitted-source 'hoist-param-cutoff)))
+    (is = 0 (count-of "m_tan(" (proc-text source "load")))
+    (is = 1 (count-of "m_tan(" (proc-text source "update")))
+    (is = 1 (count-of "m_tan(" source) "m_tan is called outside update")))
+
+(defun render-mono (name frames)
+  "Renders FRAMES frames of a node of synthdef NAME (no arguments) in a null
+server; returns bus 0's samples."
+  (let ((wav (scratch-wav (string-downcase (symbol-name name)))))
+    (unwind-protect
+         (with-null-server (s)
+           (ac:await (ac:send-command s :load-synthdef (list (load-entry name))) :timeout 10)
+           (ac:await (ac:send-command s :new-node 1 (ac::synthdef-library-name name) -1 0 '()))
+           (ac:await (ac:send-command s :render frames (uiop:native-namestring wav) :f64) :timeout 10)
+           (let ((samples (read-wav-f64 wav)))
+             (loop for i below (length samples) by 2 collect (aref samples i))))
+      (uiop:delete-file-if-exists wav))))
+
+(define-test constant-zero-divisor-is-infinite
+  ;; A divisor that is zero only after constant arithmetic passes the Lisp
+  ;; check; the engine computes it (in load) as IEEE: 1/0 = +inf, 1/-0 = -inf.
+  (ac:defsynth zero-after-arithmetic () (out 0 (/ 1 (- 1 1))))
+  (ac:defsynth negative-zero-divisor () (out 0 (/ 1 (- 0d0))))
+  (with-scratch-synthdef-cache (cache)
+    (loop for (name expected) in `((zero-after-arithmetic ,sb-ext:double-float-positive-infinity)
+                                   (negative-zero-divisor ,sb-ext:double-float-negative-infinity))
+          do (let ((samples (handler-case (render-mono name 128)
+                              (error (e) (format nil "~A" e)))))
+               (true (listp samples) "~S: ~A" name samples)
+               (when (listp samples)
+                 (is = 128 (length samples))
+                 (true (every (lambda (x) (eql x expected)) samples)
+                       "~S: first sample ~S" name (first samples)))))))
+
 ;;; Identity: a synthdef's hash covers its body, not its name.
 
 (defun define-tone-pair ()
@@ -244,7 +367,7 @@
   (define-test-tone)
   (with-output-to-string (s)
     (with-standard-io-syntax
-      (ac::emit-synthdef s :name "test_tone" :ir (ac:synthdef-ir 'test-tone)
+      (ac::emit-synthdef s :name "test_tone" :loop-ir (ac::lower-to-loop-ir (ac:synthdef-ir 'test-tone))
                            :num-outputs 2 :hash (make-string 64 :initial-element #\0)
                            :block-size 64))))
 
