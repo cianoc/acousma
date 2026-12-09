@@ -92,6 +92,24 @@
     (false (probe-file sock))
     (fail (ac:send-command s :quit) 'ac:engine-gone)))
 
+(define-test boot-profile-and-overrides
+  ;; A live server answers PROFILE-SETTING from its own profile and
+  ;; overrides (also as *SERVER*); once quit, from *DEFAULT-PROFILE* and
+  ;; *PROFILE-OVERRIDES*.
+  (let ((ac:*profile-overrides* '())
+        (ac:*server* nil))
+    (let ((s (ac:boot :driver :null :profile :installation :overrides '(:compile-jobs 2))))
+      (unwind-protect
+           (progn
+             (is eq :explicit (ac:profile-setting :propagate s))
+             (is eql 2 (ac:profile-setting :compile-jobs s))
+             (let ((ac:*server* s))
+               (is eql 2 (ac:profile-setting :compile-jobs))
+               (is eq :explicit (ac:profile-setting :propagate))))
+        (ac:quit s))
+      (is eq :auto (ac:profile-setting :compile-jobs s))
+      (is eq :auto (ac:profile-setting :propagate s)))))
+
 (define-test shm-names-are-unique
   (with-null-server (a)
     (with-null-server (b)
