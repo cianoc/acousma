@@ -722,7 +722,7 @@ ah_now_ns around ah_run alone. Returns (values ns info), info a plist
 ;;; makes two runs of the same input (COST-DATA). The per-block run
 ;;; (ah_run_timed) times each block's `process` call: it gives
 ;;; :MAX-NS-PER-BLOCK and sizes the groups, but each reading also carries one
-;;; clock read (about 10 ns on macOS, about 120 ns in a Linux VM), too much to
+;;; clock read (about 15-20 ns on macOS, about 120 ns in a Linux VM), too much to
 ;;; take per-sample costs from. The grouped run (ah_run_grouped, after the
 ;;; warm-up blocks by ah_run) reads the clock once before and once after each
 ;;; group of consecutive blocks of at least +COST-GROUP-NS+, with only the

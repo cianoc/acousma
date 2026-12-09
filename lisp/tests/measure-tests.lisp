@@ -2298,11 +2298,12 @@ channel by channel; returns the SIMD outputs."
     (multiple-value-bind (small large)
         (am::alternate-costs 3
                              (lambda () (am:measure-cost '(onepole)))
-                             (lambda () (am:measure-cost '(onepole) :block-size 4096 :frames (* 4096 120))))
+                             (lambda () (am:measure-cost '(onepole) :block-size 4096 :frames (* 4096 200))))
       (let ((ratio (/ (cost-ns small) (cost-ns large))))
-        (format t "~&cost-grouped-matches-large-blocks (onepole): ~,3F ns/sample at 64-frame blocks, ~,3F at 4096, ratio ~,3F~%"
-                (cost-ns small) (cost-ns large) ratio)
+        (format t "~&cost-grouped-matches-large-blocks (onepole): ~,3F ns/sample at 64-frame blocks, ~,3F at 4096 (~D groups), ratio ~,3F~%"
+                (cost-ns small) (cost-ns large) (getf large :groups) ratio)
         (true (finite-positive-p ratio))
+        (true (>= (getf large :groups) 32) "~D groups at 4096-frame blocks" (getf large :groups))
         (if (at::ci-p)
             (format t "~&cost-grouped-matches-large-blocks: ratio ~,3F (not asserted on CI)~%" ratio)
             (true (< (/ 1 1.25d0) ratio 1.25d0)
