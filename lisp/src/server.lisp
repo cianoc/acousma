@@ -135,14 +135,17 @@ Example: (server-device-latency (boot :driver :null :report-latency 512)) => 512
 (setf (documentation 'server-callback-period 'function)
       "The callback period of SERVER's audio device, in frames at the engine's
 sample rate, as reported at HELLO. The null driver reports 0 unless SERVER
-was booted with :REPORT-PERIOD.
+was booted with :REPORT-PERIOD. With :MINIAUDIO, when the device reports no
+period, the block size is reported.
 
 Example: (server-callback-period (boot :driver :null :report-period 256)) => 256")
 
 (defun server-required-lead (&optional (server *server*))
   "The lead an event needs, in frames: SERVER's device latency D plus one
 callback period (SERVER-DEVICE-LATENCY plus SERVER-CALLBACK-PERIOD, both from
-HELLO). An event sent later than its onset minus this lead is late.
+HELLO). An event sent later than its onset minus this lead is late. Unlike
+this function, SERVER-DEVICE-LATENCY and SERVER-CALLBACK-PERIOD take the
+server explicitly (they are accessors of SERVER).
 
 Example:
   (boot :driver :null :report-latency 512 :report-period 256)

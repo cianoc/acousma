@@ -592,3 +592,21 @@ test_device_to_engine_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, device_to_engine_frames(960, 0, 48000), 960)
 	testing.expect_value(t, device_to_engine_frames(0, 44100, 48000), 0)
 }
+
+// D in engine frames: the CoreAudio figure when the query worked, else the
+// estimate period x periods; both are device frames, scaled to the engine rate.
+@(test)
+test_device_latency_engine_frames :: proc(t: ^testing.T) {
+	// 44.1 kHz device, 48 kHz engine: 559 x 48000 / 44100 = 608.43 -> 608.
+	testing.expect_value(t, device_latency_engine_frames(true, 559, 1024, 44100, 48000), 608)
+	// Fallback: 1024 x 48000 / 44100 = 1114.56 -> 1115.
+	testing.expect_value(t, device_latency_engine_frames(false, 559, 1024, 44100, 48000), 1115)
+	// 96 kHz device, 48 kHz engine: halved (561 -> 280.5 rounds away from zero to 281).
+	testing.expect_value(t, device_latency_engine_frames(true, 561, 2048, 96000, 48000), 281)
+	testing.expect_value(t, device_latency_engine_frames(false, 561, 2048, 96000, 48000), 1024)
+	// Equal rates: unchanged.
+	testing.expect_value(t, device_latency_engine_frames(true, 559, 1024, 48000, 48000), 559)
+	testing.expect_value(t, device_latency_engine_frames(false, 559, 1024, 48000, 48000), 1024)
+	// A device rate the device does not report (0): unchanged.
+	testing.expect_value(t, device_latency_engine_frames(true, 559, 1024, 0, 48000), 559)
+}

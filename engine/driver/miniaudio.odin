@@ -32,11 +32,14 @@ import "engine:fpenv"
 // + stream latency); if that query fails, D falls back to the estimate
 // period × periods, with a warning. On other platforms (Linux: miniaudio picks
 // PulseAudio, ALSA or JACK) there is no query and D is the estimate
-// period × periods. The estimate (like the period) is in the device's frames,
-// so it is scaled to the engine rate (device_to_engine_frames). The startup
-// line prints both.
+// period × periods. Both figures (like the period) are in the device's frames,
+// so D is scaled to the engine rate once, when it is chosen
+// (device_latency_engine_frames): D, L, HELLO and the printed ms all use
+// engine frames. (miniaudio's resampler adds a few frames of its own delay,
+// which D does not count.) The startup line prints both figures.
 // D and the scaled callback period (adapter.device_latency_frames and
-// adapter.period_frames) are what main reports at HELLO. The adapter's health
+// adapter.period_frames) are what main reports at HELLO; when the device
+// reports no period, the block size is reported. The adapter's health
 // counters go to the Device_Counters miniaudio_open is given (the engine's,
 // which STATUS reads).
 // The output latency L = D + FIFO depth + block (device_output_latency), which main passes to the
@@ -129,8 +132,8 @@ miniaudio_open :: proc(
 		engine_period = device_to_engine_frames(period, pb.internal_sample_rate, sample_rate)
 	}
 	adapter_init(&d.adapter, channels, block_size, sample_rate, period_frames = engine_period, periods = periods, counters = counters)
-	// The fallback D, in engine frames like the period.
-	estimated := device_to_engine_frames(period * periods, pb.internal_sample_rate, sample_rate)
+	estimated_device := period * periods // the fallback D, in device frames
+	estimated := device_to_engine_frames(estimated_device, pb.internal_sample_rate, sample_rate)
 	name := string(pb.name)
 
 	ms :: proc(frames: int, sr: f64) -> f64 {return 1000 * f64(frames) / sr}
@@ -142,13 +145,14 @@ miniaudio_open :: proc(
 		queried = coreaudio_latency_total(parts)
 		queried_text = "CoreAudio unavailable"
 		if queried_ok {
+			device_rate := f64(pb.internal_sample_rate) if pb.internal_sample_rate > 0 else sample_rate
 			queried_text = fmt.tprintf(
-				"CoreAudio %d samples (%.2f ms: latency %d + safety offset %d + buffer %d + stream %d)",
-				queried, ms(queried, sample_rate), parts.device, parts.safety_offset, parts.buffer_frames, parts.stream,
+				"CoreAudio %d device frames (%.2f ms: latency %d + safety offset %d + buffer %d + stream %d)",
+				queried, ms(queried, device_rate), parts.device, parts.safety_offset, parts.buffer_frames, parts.stream,
 			)
 		}
 	}
-	d.adapter.device_latency_frames = queried if queried_ok else estimated
+	d.adapter.device_latency_frames = device_latency_engine_frames(queried_ok, queried, estimated_device, pb.internal_sample_rate, sample_rate)
 	d.output_latency = device_output_latency(d.adapter.device_latency_frames, block_size)
 
 	eprintf(
@@ -165,7 +169,7 @@ miniaudio_open :: proc(
 	}
 	if pb.internal_sample_rate != rate {
 		eprintf(
-			"warning: miniaudio: the device runs at %d Hz, the engine at %d Hz: miniaudio resamples (callback sizes vary; the period and the estimate period x periods are scaled to the engine rate, a CoreAudio latency is not)",
+			"warning: miniaudio: the device runs at %d Hz, the engine at %d Hz: miniaudio resamples (callback sizes vary; the device latency D and the period are scaled to the engine rate)",
 			pb.internal_sample_rate, rate,
 		)
 	}
@@ -185,6 +189,18 @@ miniaudio_open :: proc(
 device_to_engine_frames :: proc "contextless" (frames: int, device_rate: u32, engine_rate: f64) -> int {
 	if device_rate == 0 {return frames}
 	return int(math.round(f64(frames) * engine_rate / f64(device_rate)))
+}
+
+// The device latency D in engine frames: `queried` (CoreAudio's figure) when
+// queried_ok, else `estimated` (period × periods); both are device frames at
+// device_rate, scaled with device_to_engine_frames.
+device_latency_engine_frames :: proc "contextless" (
+	queried_ok: bool,
+	queried, estimated: int,
+	device_rate: u32,
+	engine_rate: f64,
+) -> int {
+	return device_to_engine_frames(queried if queried_ok else estimated, device_rate, engine_rate)
 }
 
 // Starts the callback (the RT thread) driving `c`, which must have been
