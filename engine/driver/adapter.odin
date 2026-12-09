@@ -234,16 +234,43 @@ worst_case_load :: proc "contextless" (period, block_size: int) -> (blocks: int,
 	return blocks, f64(blocks * block_size) / f64(period)
 }
 
+// The reported period in engine frames from the device's (internal) period
+// and rate, and why there is none: `cause` is "" when there is a period, else
+// says whether the device reports no period or no rate to scale it with.
+// Pure; miniaudio passes both to resolve_callback_period.
+engine_callback_period :: proc "contextless" (
+	device_period: int,
+	device_rate: u32,
+	engine_rate: f64,
+) -> (
+	engine_period: int,
+	cause: string,
+) {
+	if device_period <= 0 {return 0, "the device reports no callback period"}
+	if device_rate == 0 {
+		return 0, "the device reports no callback period at the engine rate (it reports no sample rate to scale it with)"
+	}
+	return device_to_engine_frames(device_period, device_rate, engine_rate), ""
+}
+
 // The callback period to report and to give the adapter, in engine frames:
-// `period` when the device reports one (> 0), else block_size. The one place
-// this fallback is decided, for miniaudio (the device reports no period, or no
-// rate to scale it with) and for the null driver's --report-period none. A
-// fallback prints a warning on stderr: the required lead (D plus one period)
-// may be understated. Control side, at boot.
-resolve_callback_period :: proc(period, block_size: int) -> (reported: int, fell_back: bool) {
+// `period` when the device reports one (> 0), else block_size. This is where
+// the reported period's fallback is decided, for miniaudio and for the null
+// driver's --report-period none; adapter_init applies the same default (block
+// size) to a 0 period from callers that pass the adapter one directly (tests).
+// A fallback prints a warning on stderr naming `cause`: the required lead (D
+// plus one period) may be understated. Control side, at boot.
+resolve_callback_period :: proc(
+	period, block_size: int,
+	cause: string = "the device reports no callback period",
+) -> (
+	reported: int,
+	fell_back: bool,
+) {
 	if period > 0 {return period, false}
 	fmt.eprintf(
-		"acousma-engine: warning: the device reports no callback period; reporting the block size %d instead, so the required lead (D plus one period) may be understated\n",
+		"acousma-engine: warning: %s; reporting the block size %d instead, so the required lead (D plus one period) may be understated\n",
+		cause,
 		block_size,
 	)
 	return block_size, true

@@ -2,6 +2,7 @@ package driver
 
 import "base:runtime"
 import "core:mem"
+import "core:strings"
 import "core:testing"
 import "engine:core"
 
@@ -611,8 +612,8 @@ test_device_latency_engine_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, device_latency_engine_frames(true, 559, 1024, 0, 48000), 559)
 }
 
-// The one place a missing period becomes the block size (miniaudio and the
-// null driver's --report-period none).
+// A missing period becomes the block size (miniaudio and the null driver's
+// --report-period none).
 @(test)
 test_resolve_callback_period :: proc(t: ^testing.T) {
 	p, fell_back := resolve_callback_period(480, 64)
@@ -624,4 +625,21 @@ test_resolve_callback_period :: proc(t: ^testing.T) {
 	p, fell_back = resolve_callback_period(-1, 128)
 	testing.expect_value(t, p, 128)
 	testing.expect(t, fell_back)
+}
+
+// The cause the boot warning names: no period, or a period with no rate to
+// scale it with. Both keep the substring the engine-exe test checks.
+@(test)
+test_engine_callback_period_cause :: proc(t: ^testing.T) {
+	p, cause := engine_callback_period(441, 44100, 48000)
+	testing.expect_value(t, p, 480)
+	testing.expect_value(t, cause, "")
+	p, cause = engine_callback_period(0, 44100, 48000)
+	testing.expect_value(t, p, 0)
+	testing.expect(t, strings.contains(cause, "reports no callback period"))
+	testing.expect(t, !strings.contains(cause, "sample rate"))
+	p, cause = engine_callback_period(480, 0, 48000)
+	testing.expect_value(t, p, 0)
+	testing.expect(t, strings.contains(cause, "reports no callback period"))
+	testing.expect(t, strings.contains(cause, "no sample rate"))
 }

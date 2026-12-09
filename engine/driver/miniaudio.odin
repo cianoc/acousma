@@ -127,12 +127,10 @@ miniaudio_open :: proc(
 	// frames at the engine rate (miniaudio resamples when they differ), so scale
 	// the period to the engine rate. A period, period count or internal rate the
 	// device does not report (0) leaves 0; resolve_callback_period turns a 0
-	// period into block_size (with a warning), adapter_init a 0 count into 2.
-	engine_period := 0
-	if period > 0 && pb.internal_sample_rate > 0 {
-		engine_period = device_to_engine_frames(period, pb.internal_sample_rate, sample_rate)
-	}
-	engine_period, _ = resolve_callback_period(engine_period, block_size) // warns when it falls back
+	// period into block_size (with a warning naming the cause), adapter_init a
+	// 0 count into 2.
+	engine_period, cause := engine_callback_period(period, pb.internal_sample_rate, sample_rate)
+	engine_period, _ = resolve_callback_period(engine_period, block_size, cause) // warns when it falls back
 	adapter_init(&d.adapter, channels, block_size, sample_rate, period_frames = engine_period, periods = periods, counters = counters)
 	estimated_device := period * periods // the fallback D, in device frames
 	estimated := device_to_engine_frames(estimated_device, pb.internal_sample_rate, sample_rate)
