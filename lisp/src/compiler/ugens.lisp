@@ -115,9 +115,10 @@ digits becomes _, and a leading digit gets a s_ prefix."
   (widenable nil :read-only t)          ; true when every dependent node, and the output, is 1 wide
   (ugens '() :read-only t))             ; names of the ugens it inlines, transitively
 
-(defvar *ugens* (make-hash-table :test 'equal)
+(defvar *ugens* (make-hash-table :test 'equal :synchronized t)
   "Ugens by symbol name. Operators in a body are matched by symbol name, so
-they work from any package.")
+they work from any package. Synchronized: read from any thread (PLAY);
+written only under *DEFINITION-LOCK*.")
 
 (defvar *ugens-lock* (bt2:make-lock :name "acousma ugen registry")
   "Held while the registry or a template cache changes.")

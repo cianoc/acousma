@@ -15,8 +15,9 @@
   (test-wrapper nil :read-only t))      ; true for UGEN-TEST-SYNTHDEF's wrappers, which
                                         ; propagation drops instead of compiling again
 
-(defvar *synthdefs* (make-hash-table :test 'eq)
-  "Defined synthdefs by name (a symbol).")
+(defvar *synthdefs* (make-hash-table :test 'eq :synchronized t)
+  "Defined synthdefs by name (a symbol). Synchronized: read from any thread
+(PLAY); written only under *DEFINITION-LOCK*.")
 
 (defun find-synthdef (name &optional (errorp t))
   "The synthdef named NAME (a symbol, or a synthdef, returned as is)."

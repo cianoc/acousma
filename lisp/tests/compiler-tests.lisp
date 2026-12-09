@@ -648,6 +648,28 @@ string) of UGEN's metadata."
 
 (defun ci-p () (and (uiop:getenv "CI") t))
 
+(define-test registry-reads-during-definitions
+  ;; The registries are read from any thread (PLAY) while definitions write
+  ;; them: a lookup during 200 new definitions (which grow and rehash
+  ;; *SYNTHDEFS*) always finds the synthdef. The hazard it guards against is
+  ;; probabilistic, so a pass does not prove the tables safe; it is the
+  ;; :SYNCHRONIZED tables that do.
+  (let ((names (loop for i below 200
+                     collect (intern (format nil "REG-~D" i) '#:acousma/tests))))
+    (ac:defsynth reg-probe () (out 0 0.5d0))
+    (unwind-protect
+         (let* ((reader (acousma/test-run:make-test-thread
+                         (lambda ()
+                           (loop repeat 20000
+                                 count (ac::find-synthdef 'reg-probe nil)))
+                         :name "acousma registry reader")))
+           (loop for name in names
+                 for i from 1
+                 do (eval `(ac:defsynth ,name () (out 0 ,(* 0.001d0 i)))))
+           (is = 20000 (acousma/test-run:join-test-thread reader) "lookups that found REG-PROBE"))
+      (remhash 'reg-probe ac::*synthdefs*)
+      (dolist (name names) (remhash name ac::*synthdefs*)))))
+
 ;;; BUILD-SYNTHDEFS batches the uncached hashes of one call; the parallel
 ;;; per-synthdef path below is its fallback, BUILD-SYNTHDEFS-SEPARATELY.
 
