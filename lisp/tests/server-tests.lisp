@@ -1429,13 +1429,15 @@ each round. :RENDER takes the absolute frame to render up to."
              (true (wait-until (lambda () (>= (car count) 5)) 10))
              (true (getf (ac:engine-status s) :callbacks))
              (setf (ac::late-printer-pending ac::*late-printer*) 2
-                   (ac::late-printer-window-start ac::*late-printer*) (funcall ac::*late-clock*)))
+                   ;; The window starts 60 s from now, so the receiver's own flush can
+                   ;; never print: only QUIT's forced flush can.
+                   (ac::late-printer-window-start ac::*late-printer*) (+ (funcall ac::*late-clock*) 60d0)))
         (setf ac:*notification-hook* old-hook))
       (unwind-protect
            (let ((attempts (slot-value failing 'attempts)))
              (ac:quit s)
              (false (eq ac:*server* s) "QUIT left *SERVER* set")
-             ;; Either the receiver or QUIT's forced flush tried the summary.
+             ;; Only QUIT's forced flush can have tried the summary.
              (true (> (slot-value failing 'attempts) attempts) "no write was attempted")
              (is = 0 (ac::late-printer-pending ac::*late-printer*)))
         (setf ac::*late-print-stream* old-stream
