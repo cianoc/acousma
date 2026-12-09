@@ -7,6 +7,10 @@
 
 (define-condition synth-build-errors (error)
   ((failures :initarg :failures :reader synth-build-errors-failures))
+  (:documentation "Signalled by BUILD-SYNTHDEFS (and BUILD-SYNTHDEFS-SEPARATELY) once every
+build has finished, when one or more synthdefs failed to build;
+SYNTH-BUILD-ERRORS-FAILURES lists each one's SYNTH-BUILD-ERROR in the order
+of the names. The synthdefs that built are cached.")
   (:report (lambda (c s)
              (let ((failures (synth-build-errors-failures c)))
                (format s "~D synthdef build~:P failed: ~{~S~^, ~}."
