@@ -173,14 +173,15 @@ changes it."
         (declare (ignore mode nlink uid gid rdev atime))
         (and ok (list file dev ino size mtime ctime))))))
 
-(defun odin-version (&key (path (odin-path)))
+(defun odin-version (&key (path (odin-path)) recheck)
   "The version reported by `odin version` (e.g. \"dev-2026-12:709b1cf51\"),
 without the executable path Odin prints before it, for the Odin executable
 PATH (default: ODIN-PATH). Cached under the executable's ODIN-IDENTITY
 (its resolved path, size and times): `odin version` runs again only when
-that changes, so an Odin upgraded in place is asked again."
+that changes, so an Odin upgraded in place is asked again. RECHECK true
+runs `odin version` whatever the identity says."
   (let ((identity (odin-identity path)))
-    (if (and identity (equal identity (car *odin-version*)))
+    (if (and (not recheck) identity (equal identity (car *odin-version*)))
         (cdr *odin-version*)
         (multiple-value-bind (output error-output code)
             (handler-case
@@ -280,10 +281,11 @@ in this thread, or NIL. Conses nothing."
        (string= (build-environment-odin-version a) (build-environment-odin-version b))
        (equal (build-environment-cache-home a) (build-environment-cache-home b))))
 
-(defun read-build-environment ()
+(defun read-build-environment (&key recheck-odin)
   "Reads the build environment now: the flags file (ODIN-FLAGS-FILE), the
 Odin path (ODIN-PATH) and its version (ODIN-VERSION: one stat, and `odin
-version` only if the executable changed), and the default cache directory.
+version` only if the executable changed, or always with RECHECK-ODIN), and
+the default cache directory.
 Makes it the current snapshot for this thread's values of *ODIN-PATH* and
 *ODIN-FLAGS-FILE*, unless it equals the current one, which is kept (so
 memoized hashes stay valid). Returns the current snapshot. If the read
@@ -300,7 +302,7 @@ and by REFRESH-BUILD-ENVIRONMENT."
                :flags-file flags-file
                :flags-text (uiop:read-file-string flags-file :external-format :utf-8)
                :odin-path path
-               :odin-version (odin-version :path path)
+               :odin-version (odin-version :path path :recheck recheck-odin)
                :cache-home (uiop:xdg-cache-home "acousma" "synthdefs"))))
     (bt2:with-lock-held (*build-environments-lock*)
       (let ((old (find-build-environment)))
@@ -338,8 +340,9 @@ if there is none."
 
 (defun refresh-build-environment ()
   "Reads the build environment again now: the Odin flags file, the Odin path
-and version (asking `odin version` again if the executable changed), and
-the cache directory. Returns it as a plist (:FLAGS-FILE :FLAGS :ODIN-PATH
+and version, and the cache directory. It always runs `odin version` again,
+even when the executable looks unchanged (the automatic reads ask it again
+only when the executable's path, inode, size or times change). Returns it as a plist (:FLAGS-FILE :FLAGS :ODIN-PATH
 :ODIN-VERSION :CACHE-DIRECTORY).
 
 It is otherwise read only when a synthdef is defined or built (by
@@ -359,7 +362,7 @@ Example, after editing tools/odin-flags-darwin:
       :ODIN-PATH \"odin\" :ODIN-VERSION \"dev-2026-12:709b1cf51\"
       :CACHE-DIRECTORY #P\"/Users/me/.cache/acousma/synthdefs/\")
   (play 'test-tone)   ; built with the new flags, then played"
-  (build-environment-plist (read-build-environment)))
+  (build-environment-plist (read-build-environment :recheck-odin t)))
 
 (defun build-environment-save-hook ()
   "Forgets the build environment before saving an image (the image may run

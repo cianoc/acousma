@@ -1061,3 +1061,42 @@ max ~,1F us, ~,1F bytes consed~%"
                       (is string= h128 (gethash "test-tone" (ac::server-def-hashes s128)))))
                (ac:quit s128)))
         (ac:quit s64)))))
+
+(define-test refresh-always-asks-odin
+  ;; REFRESH-BUILD-ENVIRONMENT runs `odin version` whatever the executable's
+  ;; identity says; a DEFSYNTH asks again only when the identity changed.
+  ;; Here the fake odin is rewritten in place to the same size with its
+  ;; mtime restored, so its identity is unchanged (tried again if a second
+  ;; boundary changed its ctime meanwhile).
+  (with-play-scratch (cache "refresh-odin")
+    (let ((odin (merge-pathnames "odin" cache))
+          (ref (merge-pathnames "odin-ref" cache)))
+      (flet ((write-odin (version &key in-place)
+               (with-open-file (out odin :direction :output
+                                         :if-exists (if in-place :overwrite :supersede)
+                                         :if-does-not-exist :create)
+                 (format out "#!/bin/sh~%echo \"odin version ~A\"~%" version))
+               (uiop:run-program (list "chmod" "+x" (uiop:native-namestring odin))))
+             (version () (ac::build-environment-odin-version (ac::current-build-environment)))
+             (odin-id () (ac::odin-identity (uiop:native-namestring odin))))
+        (ensure-directories-exist odin)
+        (unwind-protect
+             (let ((ac:*odin-path* (uiop:native-namestring odin))
+                   (unchanged nil))
+               (loop repeat 5 until unchanged
+                     do (write-odin "dev-fake-A")
+                        (ac:defsynth refresh-odin-a () (out 0 0.5d0))
+                        (let ((before (odin-id)))
+                          (uiop:run-program (list "cp" "-p" (uiop:native-namestring odin)
+                                                  (uiop:native-namestring ref)))
+                          (write-odin "dev-fake-B" :in-place t)
+                          (uiop:run-program (list "touch" "-r" (uiop:native-namestring ref)
+                                                  (uiop:native-namestring odin)))
+                          (setf unchanged (equal before (odin-id)))))
+               (true unchanged "the fake odin's identity changed every time")
+               (when unchanged
+                 (ac:defsynth refresh-odin-a () (out 0 0.25d0))
+                 (is equal "dev-fake-A" (version) "DEFSYNTH asked an unchanged odin again")
+                 (is equal "dev-fake-B" (getf (ac:refresh-build-environment) :odin-version))
+                 (is equal "dev-fake-B" (version))))
+          (remhash 'refresh-odin-a ac::*synthdefs*))))))
