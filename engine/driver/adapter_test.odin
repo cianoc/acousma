@@ -27,7 +27,8 @@ check_reply :: proc(c: ^core.Control, request_id: u64, reply: core.Reply) {
 // channel 1 silence.
 ramp_control :: proc(t: ^testing.T, c: ^core.Control, rc: ^Reply_Check, block_size: int) -> bool {
 	core.control_init(c, {engine = {sample_rate = 48000, block_size = block_size, num_outputs = 2}}, check_reply, rc)
-	core.control_handle_command(c, 1, core.Cmd_Load_Synthdef{path = FIXTURE_PATH})
+	load, _ := core.make_load_cmd({{FIXTURE_PATH, "fixture_ramp", "fixture_ramp"}}, context.temp_allocator)
+	core.control_handle_command(c, 1, load)
 	core.control_handle_command(c, 2, core.Cmd_New_Node{node_id = 1, def_name = "fixture_ramp", time = 0})
 	return testing.expectf(t, rc.bad == 0, "fixture setup failed (run `make fixtures`): %d bad replies", rc.bad)
 }

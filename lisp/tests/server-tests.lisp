@@ -22,6 +22,20 @@
      (unwind-protect (progn ,@body)
        (ac:quit ,var))))
 
+(defun read-wav-f64 (path)
+  "The interleaved samples of a 64-bit float WAV written by the engine (56-byte header)."
+  (let* ((octets (with-open-file (s path :element-type '(unsigned-byte 8))
+                   (let ((v (make-array (file-length s) :element-type '(unsigned-byte 8))))
+                     (read-sequence v s)
+                     v)))
+         (n (floor (- (length octets) 56) 8))
+         (out (make-array n :element-type 'double-float)))
+    (dotimes (i n out)
+      (let ((u 0))
+        (dotimes (b 8)
+          (setf u (logior u (ash (aref octets (+ 56 (* 8 i) b)) (* 8 b)))))
+        (setf (aref out i) (ac::bits-double u))))))
+
 (define-test boot-hello
   (let ((s (ac:boot :driver :null)))
     (unwind-protect
@@ -77,6 +91,24 @@
     (false (shm-exists-p name))
     (false (probe-file sock))
     (fail (ac:send-command s :quit) 'ac:engine-gone)))
+
+(define-test boot-profile-and-overrides
+  ;; A live server answers PROFILE-SETTING from its own profile and
+  ;; overrides (also as *SERVER*); once quit, from *DEFAULT-PROFILE* and
+  ;; *PROFILE-OVERRIDES*.
+  (let ((ac:*profile-overrides* '())
+        (ac:*server* nil))
+    (let ((s (ac:boot :driver :null :profile :installation :overrides '(:compile-jobs 2))))
+      (unwind-protect
+           (progn
+             (is eq :explicit (ac:profile-setting :propagate s))
+             (is eql 2 (ac:profile-setting :compile-jobs s))
+             (let ((ac:*server* s))
+               (is eql 2 (ac:profile-setting :compile-jobs))
+               (is eq :explicit (ac:profile-setting :propagate))))
+        (ac:quit s))
+      (is eq :auto (ac:profile-setting :compile-jobs s))
+      (is eq :auto (ac:profile-setting :propagate s)))))
 
 (define-test shm-names-are-unique
   (with-null-server (a)
@@ -291,3 +323,443 @@
              (true (search "BOOTED 48000.0" out) "no BOOTED line:~%~A" out)))
       (uiop:delete-file-if-exists copy)
       (uiop:delete-file-if-exists core))))
+
+;;; LOAD_SYNTHDEF entries (protocol v3). The fixture library
+;;; build/fixtures/fixture.<ext> (make fixtures) holds two synthdefs,
+;;; fixture_level and fixture_ramp.
+
+(defun fixture-library ()
+  (uiop:native-namestring
+   (merge-pathnames (format nil "build/fixtures/fixture.~A" (ac:shared-library-extension))
+                    (ac:repository-root))))
+
+(define-test load-entries-bind-each-descriptor
+  (with-null-server (s)
+    (let* ((path (fixture-library))
+           (wav (scratch-wav "load-entries")))
+      (true (probe-file path) "~A is missing (run make fixtures)" path)
+      ;; Two descriptors of one library, under display names of our choosing.
+      (is eq t (ac:await (ac:load-synthdef-entries `((,path "fixture_level" "level")
+                                                     (,path "fixture_ramp" "ramp"))
+                                                   :server s)
+                         :timeout 10))
+      ;; Sent right after the LOAD, both names play.
+      (is eq t (ac:await (ac:send-command s :new-node 1 "level" -1 0 '())))
+      (is eq t (ac:await (ac:send-command s :new-node 2 "ramp" -1 0 '())))
+      ;; The descriptor names themselves were not bound.
+      (let ((c (handler-case (progn (ac:await (ac:send-command s :new-node 3 "fixture_ramp" -1 0 '()))
+                                    nil)
+                 (ac:engine-error (e) e))))
+        (true c "fixture_ramp is bound")
+        (when c (is eq :unknown-synthdef (ac:engine-error-kind c))))
+      ;; Both run on bus 0 (summed): fixture_level holds 0.5, fixture_ramp is the
+      ;; sample index, so output channel 0 at frame n is n + 0.5.
+      (unwind-protect
+           (progn
+             (is eq t (ac:await (ac:send-command s :render 64 (uiop:native-namestring wav) :f64)
+                                :timeout 10))
+             (let ((samples (read-wav-f64 wav)))
+               (is = 128 (length samples))
+               (dolist (n '(0 1 10 63))
+                 (is = (+ n 0.5d0) (aref samples (* 2 n)) "frame ~D" n))))
+        (uiop:delete-file-if-exists wav)))))
+
+(define-test load-entries-are-all-or-nothing
+  (with-null-server (s)
+    (let ((path (fixture-library)))
+      (let ((c (handler-case (progn (ac:await (ac:load-synthdef-entries
+                                               `((,path "fixture_level" "a")
+                                                 (,path "no_such_descriptor" "b")
+                                                 (,path "fixture_ramp" ""))
+                                               :server s)
+                                              :timeout 10)
+                                    nil)
+                 (ac:engine-error (e) e))))
+        (true c "no engine-error")
+        (when c
+          (is eq :invalid-argument (ac:engine-error-kind c))
+          (let ((msg (ac:engine-error-message c)))
+            (true (search "no_such_descriptor" msg) "~S does not name entry 1" msg)
+            (true (search "entry 2" msg) "~S does not name the empty name" msg)
+            (false (search "entry 0" msg) "~S names a valid entry" msg))))
+      ;; Nothing was bound.
+      (let ((c (handler-case (progn (ac:await (ac:send-command s :new-node 1 "a" -1 0 '())) nil)
+                 (ac:engine-error (e) e))))
+        (true c "a was bound")
+        (when c (is eq :unknown-synthdef (ac:engine-error-kind c)))))))
+
+(define-test now-never-steps-back
+  ;; The timing record's host time moves back by 1 ms between two reads: the
+  ;; second (NOW) is the first, not 1 ms earlier. Forward steps still count.
+  (let* ((sr 48000d0)
+         (server (ac::%make-server :sample-rate sr :output-latency 0))
+         (timing (list :seq 2 :sample-time 96000 :host-ns 5000000000 :output-latency 0))
+         (first-read (ac::now-at server timing 5250000000))
+         (back (ac::now-at server timing (- 5250000000 1000000)))
+         (forward (ac::now-at server timing 5251000000)))
+    (is = (/ (+ 96000 (* 0.25d0 sr)) sr) first-read)
+    (is = first-read back)
+    (is = (/ (+ 96000 (* 0.251d0 sr)) sr) forward)
+    (true (> forward first-read))))
+
+;;; Synthdefs built in one batch (ENSURE-SYNTHDEFS-LOADED): one LOAD, two
+;;; entries with one path; the hashes it sent are recorded, so PLAY sends no
+;;; LOAD for them until a definition changes.
+
+(define-test batch-load-and-play
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-batch-load-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache)
+         (wav (scratch-wav "batch-load")))
+    (ac:defsynth batch-play-a ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))
+    (ac:defsynth batch-play-b ((freq 550d0)) (out 1 (* 0.3d0 (sin-osc freq))))
+    (unwind-protect
+         (with-null-server (s)
+           (let* ((builds (ac::odin-build-count))
+                  (commands (ac::server-next-id s))
+                  (libraries (bt2:with-lock-held ((ac::server-load-lock s))
+                               (ac::ensure-synthdefs-loaded s '(batch-play-a batch-play-b)))))
+             (is = 1 (- (ac::odin-build-count) builds) "odin build ran ~D times"
+                 (- (ac::odin-build-count) builds))
+             (is equal (first libraries) (second libraries))
+             (is = 1 (- (ac::server-next-id s) commands) "not one LOAD"))
+           ;; Both bindings are recorded: each PLAY sends only its NEW_NODE.
+           (let ((commands (ac::server-next-id s)))
+             (ac:play 'batch-play-a :server s)
+             (ac:play 'batch-play-b :server s)
+             (is = 2 (- (ac::server-next-id s) commands) "PLAY sent a LOAD"))
+           ;; Both play at once: a saw on channel 0, a sine on channel 1.
+           (is eq t (ac:await (ac:send-command s :render 4800 (uiop:native-namestring wav) :f64)
+                              :timeout 10))
+           (let ((samples (read-wav-f64 wav)))
+             (is = 9600 (length samples))
+             (true (> (loop for i below 9600 by 2 maximize (abs (aref samples i))) 0.1d0)
+                   "batch-play-a is silent")
+             (true (> (loop for i from 1 below 9600 by 2 maximize (abs (aref samples i))) 0.1d0)
+                   "batch-play-b is silent"))
+           ;; A changed definition is loaded again: PLAY sends LOAD and NEW_NODE.
+           (ac:defsynth batch-play-b ((freq 550d0)) (out 1 (* 0.25d0 (sin-osc freq))))
+           (let ((commands (ac::server-next-id s)))
+             (ac:play 'batch-play-b :server s)
+             (is = 2 (- (ac::server-next-id s) commands) "PLAY sent no LOAD")))
+      (uiop:delete-file-if-exists wav)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+;;; Propagation while playing (Task 13): redefining a ugen loads its
+;;; dependents again on the server, in one LOAD. A node started before
+;;; keeps its library (the engine keeps libraries by hash); a node started
+;;; after uses the new one. Errors about a node name it display-name@<the
+;;; first 6 characters of its library's hash>, so an out-of-range SET_PARAM
+;;; shows which library a node runs.
+
+(defun node-label-message (server node)
+  "The engine's error message for an out-of-range SET_PARAM on NODE."
+  (handler-case (progn (ac:await (ac:send-command server :set-param node -1 0 99 0d0)) nil)
+    (ac:engine-error (e) (ac:engine-error-message e))))
+
+(define-test propagate-while-playing
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache)
+         (wav (scratch-wav "propagate")))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pw-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pw-b ((level 1d0)) (out 0 (pw-inner level)))
+           (with-null-server (s)
+             (let* ((old (ac:synthdef-hash 'pw-b (ac:server-block-size s)))
+                    (n1 (ac:play 'pw-b :server s))
+                    (commands (ac::server-next-id s)))
+               (eval '(ac:defugen pw-inner ((x)) (* 0.25d0 x)))
+               (is = 1 (- (ac::server-next-id s) commands) "not one LOAD")
+               (let ((new (ac:synthdef-hash 'pw-b (ac:server-block-size s))))
+                 (isnt string= old new)
+                 (is string= new (gethash "pw-b" (ac::server-def-hashes s)))
+                 ;; N1 keeps the old library.
+                 (let ((msg (node-label-message s n1)))
+                   (true (and msg (search (format nil "pw-b@~A" (subseq old 0 6)) msg))
+                         "~S does not name the old library" msg))
+                 ;; A new node uses the new one; PLAY sends no LOAD.
+                 (let* ((commands (ac::server-next-id s))
+                        (n2 (ac:play 'pw-b :server s)))
+                   (is = 1 (- (ac::server-next-id s) commands) "PLAY sent a LOAD")
+                   (let ((msg (node-label-message s n2)))
+                     (true (and msg (search (format nil "pw-b@~A" (subseq new 0 6)) msg))
+                           "~S does not name the new library" msg)))
+                 ;; Both play: 0.5 (old) + 0.25 (new) on channel 0.
+                 (is eq t (ac:await (ac:send-command s :render 64 (uiop:native-namestring wav) :f64)
+                                    :timeout 10))
+                 (let ((samples (read-wav-f64 wav)))
+                   (is = 0.75d0 (aref samples 0))
+                   (is = 0.75d0 (aref samples 126)))))))
+      (remhash "PW-INNER" ac::*ugens*)
+      (remhash 'pw-b ac::*synthdefs*)
+      (uiop:delete-file-if-exists wav)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(define-test propagate-load-rejected
+  ;; A server that rejects the LOAD does not stop the others, and does not
+  ;; undo the change: PROPAGATION-LOAD-FAILED names it, with its error, once
+  ;; the change is installed. The rejection is provoked with a synthdef
+  ;; whose display name is empty (the engine refuses an empty name),
+  ;; recorded as loaded on the server tried first (the newest).
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-load-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pl-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pl-good ((level 1d0)) (out 0 (pl-inner level)))
+           (ac::define-synthdef '|| '((level 1d0)) '((out 0 (pl-inner level))))
+           (with-null-server (good)
+             (ac:play 'pl-good :server good)
+             (with-null-server (bad)
+               (setf (gethash "" (ac::server-def-hashes bad)) "not-a-hash")
+               (let ((warnings '()))
+                 (handler-bind ((ac:propagation-load-failed
+                                  (lambda (w) (push w warnings) (muffle-warning w))))
+                   (eval '(ac:defugen pl-inner ((x)) (* 0.25d0 x))))
+                 (is = 1 (length warnings))
+                 (let ((w (first warnings)))
+                   (when w
+                     (is equal "PL-INNER" (symbol-name (ac:propagation-load-failed-ugen w)))
+                     (let ((failures (ac:propagation-load-failed-failures w)))
+                       (is equal (list bad) (mapcar #'car failures))
+                       (true (typep (cdr (first failures)) 'ac:engine-error)))
+                     (true (search "installed" (princ-to-string w)) "~A" w)))
+                 ;; Installed: the new body, and the good server has the new
+                 ;; library.
+                 (is equal '((* 0.25d0 x)) (ac::ugen-body (ac::find-ugen 'pl-inner)))
+                 (is string= (ac:synthdef-hash 'pl-good (ac:server-block-size good))
+                     (gethash "pl-good" (ac::server-def-hashes good)))
+                 ;; The rejecting server: PLAY retries the LOAD (one command),
+                 ;; is refused again, and starts no node: nothing else is
+                 ;; sent. (The engine has no node-count query yet; the
+                 ;; commands sent and the client's node table show it.)
+                 (let ((commands (ac::server-next-id bad))
+                       (nodes (hash-table-count (ac::server-node-synthdefs bad)))
+                       (c (handler-case (progn (ac:play '|| :server bad) nil)
+                            (ac:synthdef-load-refused (e) e)
+                            (error (e) (list :other e)))))
+                   (true (typep c 'ac:synthdef-load-refused) "not synthdef-load-refused: ~S" c)
+                   (when (typep c 'ac:synthdef-load-refused)
+                     (is eq bad (ac:synthdef-load-refused-server c))
+                     (is eq '|| (ac:synthdef-load-refused-synthdef c))
+                     (true (typep (ac:synthdef-load-refused-cause c) 'ac:engine-error))
+                     (true (search "cannot play there until a LOAD succeeds" (princ-to-string c))))
+                   (is = 1 (- (ac::server-next-id bad) commands) "not one LOAD and nothing else")
+                   (is = nodes (hash-table-count (ac::server-node-synthdefs bad)))
+                   ;; No loaded version is recorded for it there.
+                   (false (nth-value 1 (gethash "" (ac::server-def-hashes bad)))))
+                 ;; The good server plays the new version, with no LOAD.
+                 (let* ((commands (ac::server-next-id good))
+                        (n (ac:play 'pl-good :server good))
+                        (sent (- (ac::server-next-id good) commands))
+                        (new (ac:synthdef-hash 'pl-good (ac:server-block-size good)))
+                        (msg (node-label-message good n)))
+                   (is = 1 sent "PLAY sent a LOAD")
+                   (true (and msg (search (format nil "pl-good@~A" (subseq new 0 6)) msg))
+                         "~S does not name the new library" msg))))))
+      (remhash "PL-INNER" ac::*ugens*)
+      (remhash 'pl-good ac::*synthdefs*)
+      (remhash '|| ac::*synthdefs*)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(define-test propagate-load-retried
+  ;; A transient failure: the propagation's LOAD fails on the server (a
+  ;; test-only hook fails it once in the client), the change is installed,
+  ;; and the next PLAY there loads again and starts the new version.
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-retry-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pt-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pt-b ((level 1d0)) (out 0 (pt-inner level)))
+           (with-null-server (s)
+             (let* ((old (ac:synthdef-hash 'pt-b (ac:server-block-size s)))
+                    (n1 (ac:play 'pt-b :server s))
+                    (fail-once (list t))
+                    (warnings '()))
+               (let ((ac::*load-failure-hook* (lambda (name)
+                                                (and (string= name "pt-b") (pop fail-once)))))
+                 (handler-bind ((ac:propagation-load-failed
+                                  (lambda (w) (push w warnings) (muffle-warning w))))
+                   (eval '(ac:defugen pt-inner ((x)) (* 0.25d0 x)))))
+               (is = 1 (length warnings))
+               (let ((new (ac:synthdef-hash 'pt-b (ac:server-block-size s)))
+                     (commands (ac::server-next-id s)))
+                 (isnt string= old new)
+                 ;; LOAD, then NEW_NODE.
+                 (let ((n2 (ac:play 'pt-b :server s)))
+                   (is = 2 (- (ac::server-next-id s) commands) "PLAY did not load again")
+                   (let ((msg (node-label-message s n2)))
+                     (true (and msg (search (format nil "pt-b@~A" (subseq new 0 6)) msg))
+                           "~S does not name the new library" msg)))
+                 (let ((msg (node-label-message s n1)))
+                   (true (and msg (search (format nil "pt-b@~A" (subseq old 0 6)) msg))
+                         "~S does not name the old library" msg))))))
+      (remhash "PT-INNER" ac::*ugens*)
+      (remhash 'pt-b ac::*synthdefs*)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(define-test propagate-load-timeout-and-unreachable
+  ;; A LOAD that times out, or a server that cannot be reached, is like a
+  ;; rejection: the propagation installs the change and warns, no loaded
+  ;; version is recorded, a PLAY while it lasts signals that error and sends
+  ;; nothing (no NEW_NODE), and the next PLAY after recovery loads again and
+  ;; starts the new version. Both failures are simulated in the client by
+  ;; the test-only *LOAD-FAILURE-HOOK*, so the server recovers.
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-fail-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen px-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth px-b ((level 1d0)) (out 0 (px-inner level)))
+           (with-null-server (s)
+             (ac:play 'px-b :server s)
+             (loop for (failure type gain) in '((:timeout ac:future-timeout 0.25d0)
+                                                (:unreachable ac:engine-gone 0.125d0))
+                   do (let ((failing failure)
+                            (warnings '()))
+                        (let ((ac::*load-failure-hook*
+                                (lambda (name) (and (string= name "px-b") failing))))
+                          (handler-bind ((ac:propagation-load-failed
+                                           (lambda (w) (push w warnings) (muffle-warning w))))
+                            (eval `(ac:defugen px-inner ((x)) (* ,gain x))))
+                          (is = 1 (length warnings) "~S: no warning" failure)
+                          (when warnings
+                            (true (typep (cdr (first (ac:propagation-load-failed-failures
+                                                      (first warnings))))
+                                         type)
+                                  "~S: not a ~S" failure type))
+                          (false (nth-value 1 (gethash "px-b" (ac::server-def-hashes s)))
+                                 "~S: a loaded version is recorded" failure)
+                          ;; While it lasts: the error, and nothing sent.
+                          (let ((commands (ac::server-next-id s))
+                                (nodes (hash-table-count (ac::server-node-synthdefs s)))
+                                (c (handler-case (progn (ac:play 'px-b :server s) nil)
+                                     (error (e) e))))
+                            (true (typep c type) "~S: PLAY signalled ~S" failure c)
+                            (is = 0 (- (ac::server-next-id s) commands) "~S: sent a command" failure)
+                            (is = nodes (hash-table-count (ac::server-node-synthdefs s)))
+                            (false (nth-value 1 (gethash "px-b" (ac::server-def-hashes s))))))
+                        ;; Recovered: LOAD, then NEW_NODE, of the new version.
+                        (let* ((new (ac:synthdef-hash 'px-b (ac:server-block-size s)))
+                               (commands (ac::server-next-id s))
+                               (n (ac:play 'px-b :server s))
+                               (sent (- (ac::server-next-id s) commands))
+                               (msg (node-label-message s n)))
+                          (is = 2 sent "~S: PLAY did not load again" failure)
+                          (is string= new (gethash "px-b" (ac::server-def-hashes s)))
+                          (true (and msg (search (format nil "px-b@~A" (subseq new 0 6)) msg))
+                                "~S: ~S does not name the new library" failure msg))))))
+      (remhash "PX-INNER" ac::*ugens*)
+      (remhash 'px-b ac::*synthdefs*)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(defun check-two-block-size-propagation (old builds commands built-after-switch warnings wavs)
+  "The assertions of PROPAGATE-TWO-BLOCK-SIZES once PB-INNER is redefined.
+OLD is ((server (name old-hash node) ...) ...), BUILDS the ODIN-BUILD-COUNT
+and COMMANDS each server's SERVER-NEXT-ID before the change."
+  (let ((servers (mapcar #'first old))
+        (old-hashes (loop for (nil . entries) in old append (mapcar #'second entries))))
+    (is = 0 (length warnings) "propagation-load-failed: ~A" warnings)
+    ;; One batch per block size, both built before the switch.
+    (is = 2 (- (ac::odin-build-count) builds) "odin build ran ~D times"
+        (- (ac::odin-build-count) builds))
+    (is equal '() built-after-switch "built after the switch: ~S" built-after-switch)
+    ;; Each server: one command, its LOAD.
+    (loop for s in servers
+          for c in commands
+          do (is = 1 (- (ac::server-next-id s) c) "block size ~D: not one LOAD"
+                 (ac:server-block-size s)))
+    (dolist (n '(pb-b pb-c))
+      (isnt string= (ac:synthdef-hash n 64) (ac:synthdef-hash n 128)))
+    (loop for (s . entries) in old
+          for block-size = (ac:server-block-size s)
+          do (loop for (n old-hash node) in entries
+                   for label = (string-downcase (symbol-name n))
+                   for new = (ac:synthdef-hash n block-size)
+                   do (is string= new (gethash label (ac::server-def-hashes s)))
+                      (false (member new old-hashes :test #'string=)
+                             "~A@~D: the new hash is an old one" label block-size)
+                      ;; The old node keeps its library.
+                      (let ((msg (node-label-message s node)))
+                        (true (and msg (search (format nil "~A@~A" label (subseq old-hash 0 6)) msg))
+                              "~S does not name the old library" msg)))
+             ;; A new node uses the new library; PLAY sends no LOAD.
+             (let* ((new (ac:synthdef-hash 'pb-b block-size))
+                    (c (ac::server-next-id s))
+                    (node (ac:play 'pb-b :server s))
+                    (sent (- (ac::server-next-id s) c))
+                    (msg (node-label-message s node)))
+               (is = 1 sent "block size ~D: PLAY sent a LOAD" block-size)
+               (true (and msg (search (format nil "pb-b@~A" (subseq new 0 6)) msg))
+                     "~S does not name the new library" msg)))
+    ;; Each server plays old 0.5 + new 0.25 on channel 0, for one block.
+    (loop for s in servers
+          for wav in wavs
+          for frames = (ac:server-block-size s)
+          do (is eq t (ac:await (ac:send-command s :render frames (uiop:native-namestring wav) :f64)
+                                :timeout 10))
+             (let ((samples (read-wav-f64 wav)))
+               (is = 0.75d0 (aref samples 0))
+               (is = 0.75d0 (aref samples (* 2 (1- frames))))))))
+
+(define-test propagate-two-block-sizes
+  ;; Two servers at different block sizes, each with both dependents
+  ;; loaded: the propagation builds one batch per block size before the
+  ;; switch (no build once the new ugen is installed, so none at LOAD
+  ;; time), then sends each server one LOAD of its own block size's
+  ;; library. Old nodes keep their libraries; new nodes use the new ones.
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-bs-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache)
+         (wavs (list (scratch-wav "propagate-bs-64") (scratch-wav "propagate-bs-128"))))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pb-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pb-b ((level 1d0)) (out 0 (pb-inner level)))
+           (ac:defsynth pb-c ((level 1d0)) (out 1 (pb-inner level)))
+           (let ((s64 (ac:boot :driver :null :block-size 64)))
+             (unwind-protect
+                  (let ((s128 (ac:boot :driver :null :block-size 128)))
+                    (unwind-protect
+                         (let* ((old (loop for s in (list s64 s128)
+                                           collect (cons s (loop for n in '(pb-b pb-c)
+                                                                 collect (list n
+                                                                               (ac:synthdef-hash n (ac:server-block-size s))
+                                                                               (ac:play n :server s))))))
+                                (builds (ac::odin-build-count))
+                                (commands (list (ac::server-next-id s64) (ac::server-next-id s128)))
+                                (built-after-switch '())
+                                (warnings '()))
+                           (dolist (n '(pb-b pb-c))
+                             (isnt string= (ac:synthdef-hash n 64) (ac:synthdef-hash n 128)))
+                           ;; Not part of the hash; called for every build.
+                           (let ((ac::*build-flags-hook*
+                                   (lambda (name)
+                                     (when (equal '((* 0.25d0 x))
+                                                  (ac::ugen-body (ac::find-ugen 'pb-inner)))
+                                       (push name built-after-switch))
+                                     nil)))
+                             (handler-bind ((ac:propagation-load-failed
+                                              (lambda (w) (push w warnings) (muffle-warning w))))
+                               (eval '(ac:defugen pb-inner ((x)) (* 0.25d0 x)))))
+                           (check-two-block-size-propagation old builds commands
+                                                             built-after-switch warnings wavs))
+                      (ac:quit s128)))
+               (ac:quit s64))))
+      (remhash "PB-INNER" ac::*ugens*)
+      (remhash 'pb-b ac::*synthdefs*)
+      (remhash 'pb-c ac::*synthdefs*)
+      (dolist (wav wavs) (uiop:delete-file-if-exists wav))
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))

@@ -87,7 +87,7 @@ Every engine thread masks all asynchronous signals and sets its floating-point s
 
 | Setting | `:live` | `:installation` |
 | --- | --- | --- |
-| Propagate ugen/synthdef changes to dependents | Automatic | Off (explicit only) |
+| Propagate ugen/synthdef changes to dependents (`:propagate`) | `:auto` | `:explicit` (call `propagate-ugen`) |
 | Engine crash | Restart and restore | Restart, restore, log, optional alert |
 | Errors on the audio thread | Mute node, report | Mute node, report, log to file |
 | OSC | Off | Off |
@@ -98,6 +98,9 @@ Every engine thread masks all asynchronous signals and sets its floating-point s
 | Node starts above the per-block cap | Next block, late notification | Refused, logged |
 | Memory locking | Buffers up to 64 MB | Everything it can |
 | Audio device lost | Null driver, notify | Null driver, notify, reconnect automatically |
+| Concurrent synthdef builds (`:compile-jobs`) | `:auto` | `:auto` |
+
+`:auto` is 1 on machines with 4 cores or fewer, else cores − audio threads − 2, at most 8.
 
 ## Engine core
 
@@ -312,7 +315,7 @@ Synthdefs are C-ABI shared libraries that never allocate; the engine owns every 
 **Synthdef ABI**
 
 ```odin
-SYNTH_ABI_VERSION :: 1
+SYNTH_ABI_VERSION :: 2
 
 Synth_Desc :: struct {
     struct_size:   u32,                 // size_of(Synth_Desc) when built; fields are only ever appended
@@ -332,7 +335,7 @@ Synth_Desc :: struct {
     prepare: proc "c" (state: rawptr, shared: rawptr),                 // per instance, ignores arguments (usually copies the image)
     start:   proc "c" (state: rawptr, shared: rawptr, args: ^Start_Args), // per instance, uses arguments; bounded
     process: proc "c" (state: rawptr, shared: rawptr, ctx: ^Process_Ctx),
-    reset:   proc "c" (state: rawptr),           // for pooled reuse
+    reset:   proc "c" (state: rawptr, shared: rawptr),                 // for pooled reuse: restores the initial state image
 }
 
 Port_Desc :: struct {     // a run of consecutive channels read from or written to one bus
@@ -454,6 +457,7 @@ Stolen voices fade out over a configurable few milliseconds rather than cutting.
 - **Load** (once per synthdef, control thread, when the synthdef is loaded): everything that depends only on the sample rate and block size, not on arguments or the instance, such as lookup tables, generated wavetables, filter coefficients for fixed settings and window functions. It is computed once and shared read-only by every instance. Load also builds a ready-made initial state image. The compiler hoists all argument-independent init code here automatically. Load-phase data lives in memory for the session and is rebuilt at the next boot, which normally takes milliseconds; a synthdef whose load work is expensive can opt into an on-disk cache keyed by content hash, sample rate and block size (:cache-load t).
 - **Prepare** (per instance, independent of arguments) runs on the control thread: for a node created from Lisp, as soon as its command arrives (ahead of its start time); for pooled synthdefs, when the pool is filled at load and whenever it is refilled in the background. Synthdefs whose prepare work the compiler judges light are not pooled; for their server-side spawns, prepare runs on the audio thread together with start. Prepare covers: allocating the instance and copying in the initial state image (usually all there is, and cheap), plus any per-instance work that ignores arguments, such as instantiating a plugin.
 - **Start** (light, depends on arguments) runs on the RT thread at spawn and must be bounded.
+- **Reuse** of a pooled instance: `reset` restores its state from the initial state image in Shared. Per-instance resources created by prepare (for example an instantiated plugin) are kept, not recreated, and prepare is not run again; how a hosted plugin's own internal state is reset is left to plugin hosting. `start` then runs again with the new instance's arguments before `process`.
 - The compiler classifies init-time code by whether it depends on parameters, and warns when start-phase work is heavy. Nodes created from Lisp do prepare and start on the control thread.
 
 **Spawn memory and instance pools.** Server-side spawns allocate instance memory from an O(1) TLSF allocator over arenas. The control thread keeps free headroom above a watermark by adding arenas (no restart needed, unlike SuperCollider's fixed `-m` pool) and reports growth. The spawn's start-phase init runs on the audio thread. Synthdefs whose prepare work is heavy (flagged by the compiler) and synthdefs containing plugins use preinitialised pools instead, `:pool '(:size 8 :spare 2 :max 32)`: created at load, refilled in the background below `:spare`, capped at `:max`, trimmed back to `:size` after idling; returned instances are reset and restored to their starting state in the background before reuse. When arena headroom or a pool runs out, Lisp-started nodes wait (with a late notification if scheduled), and RT-started spawns follow the synthdef's policy: `:refuse` (default), `:steal` or `:defer`. `(engine-status)` reports arena use, pool size, free count, memory and how often each ran dry; `(prepare 'def)` returns a ready node to start later. Whether pools are ever worth using for light synthdefs too is to be measured (see Build order).
@@ -539,7 +543,7 @@ Synthdefs compile in Lisp through three layers of intermediate representation to
 5. **Insert conversions and compensation:** resamplers, STFT/ISTFT, latency-compensating delays (on by default, switchable off), copies only where a spectrum fans out.
 6. **Check legality.** Illegal feedback cycles, missing `:max`, `:done :silent` with no bus writes and similar are compile errors with a clear explanation and fix.
 7. **Lower to loop IR:** fuse each region into one loop, pack SIMD across time, across channels or across loop iterations, specialise on rate class.
-8. **Emit Odin, build, cache.** One `odin build` per batch, run at low OS priority with -thread-count:1 and kept off the cores used by the RT and worker threads, so compiling during a performance doesn't take CPU from the audio; libraries cached by content hash, so re-evaluating an unchanged definition is instant.
+8. **Emit Odin, build, cache.** Each synthdef becomes Odin source built into a shared library, at low OS priority (utility QoS on macOS, `nice` on Linux) with -thread-count:1 and kept off the cores used by the RT and worker threads, so compiling during a performance doesn't take CPU from the audio. Builds that arrive together (a ugen change recompiling its dependents, a new block size, restoring a project) go into one batched library, each synthdef registered under its own hash. Builds use one batch by default; a caller can ask for the batch to be split into as many batches as `:compile-jobs` allows, built in parallel. If a batched build fails, its synthdefs are rebuilt one by one, in parallel up to `:compile-jobs`, so only the failing ones are reported and the rest are kept; a ugen change still switches its dependents all or nothing. Independent builds run in parallel up to the profile's `:compile-jobs`. Libraries are cached by content hash, so re-evaluating an unchanged definition is instant.
 
 **Why fusion matters.** Without it each ugen is its own loop, writing to memory and reading back:
 
@@ -567,11 +571,12 @@ s.phase = ph; s.z1 = z1
 
 **Updating ugens and synthdefs while running**
 
-- Compilation is asynchronous; nothing changes until the new version is compiled and cached.
-- Changing ugen X recompiles every dependent synthdef (transitively) in one batch and switches them atomically.
+- Compiling never blocks the engine or running synths, and nothing switches until a build is done. `defugen` and propagation run on the calling Lisp thread and return when the dependents are rebuilt.
+- Changing ugen X recompiles every dependent synthdef (transitively) in one batch per block size in use and switches them atomically.
 - All-or-nothing: if any dependent fails, nothing switches; the error names every broken call site and the old versions keep playing.
 - Running normal synths keep their code. Proxies crossfade to the new version, carrying parameter values by name (new parameters get defaults, removed ones are dropped with a warning).
 - New synths use the new version once it is ready. Swaps can be quantised (`:quant :bar`).
+- If a LOAD fails (the server rejects it, it times out, or the server cannot be reached), the client records no loaded version for that synthdef on that server. The next `play` there sends the LOAD again and starts the node only if it succeeds. Otherwise `play` signals an error and starts no node: `synthdef-load-refused`, naming the server and the synthdef, when the server rejects the LOAD, or the timeout or connection error otherwise. A node started through `play` never starts on a version the client has not successfully loaded on that server, even though the server still holds the previous library. The raw protocol functions (`send-command`, `load-synthdef-entries`) bypass this check.
 - Redefining a synthdef follows the same rules.
 - Old libraries unload through deferred reclamation. The `:installation` profile turns automatic propagation off.
 
@@ -583,7 +588,7 @@ One s-expression language serves both ugens and synthdefs: a synthdef is a ugen 
 
 **Ugens are a function library.** Defined once, parsed and type-checked into IR once (a compile cache), recorded by version in each synthdef that uses them, generic over width and domain, and carrying a declared signature that gives good call-site errors.
 
-**Sample rate and block size.** Ugens are cached as IR, not machine code, so they never need recompiling for either. Compiled synthdefs do not depend on sample rate: rate-dependent values are computed in the load phase. They do depend on block size, which is compiled in for speed and is part of the hash, so the first boot at a new block size recompiles the synthdefs it uses (batched, about 150 ms per build plus a few ms per synthdef) and caches them alongside the others. A baked installation can ship libraries for every block size it may use.
+**Sample rate and block size.** Ugens are cached as IR, not machine code, so they never need recompiling for either. Compiled synthdefs do not depend on sample rate: rate-dependent values are computed in the load phase. They do depend on block size, which is compiled in for speed and is part of the hash, so the first boot at a new block size recompiles the synthdefs it uses (in one batched library: about 200 ms plus about 11 ms per synthdef on a 10-core Mac, 90 ms plus 12 ms in a Linux arm64 VM) and caches them alongside the others. A baked installation can ship libraries for every block size it may use.
 
 **Float literals.** Lisp reads `440.1` as a single float by default (440.1000061), and a `defsynth` body has already been read by the time the macro sees it. So the compiler converts every single-float literal through its printed form, giving the double the user typed (`440.1` becomes 440.1, not 440.1000061), with a style warning suggesting `(setf *read-default-float-format* 'double-float)`. The client API converts every number it sends to `double-float`; a single float that reaches it at run time is converted exactly, with a style warning naming the form.
 
@@ -599,7 +604,13 @@ One s-expression language serves both ugens and synthdefs: a synthdef is a ugen 
 
 A ugen's external contract is its domain signature; inside, it may use any domains, oversampling or FFT sections as long as the contract holds.
 
-**Arithmetic broadcasts** across scalar, block, stream and multichannel values: `+` just works. Multichannel expansion follows SuperCollider's rules for every operation, arithmetic included: a list argument expands the call into one per element, lists of different lengths wrap the shorter ones, and nested lists expand recursively. (mix ...) and (splay ...) collapse channels. A ugen can mark an argument as an array input that does not expand (like Klank's specs) with :expand nil. There are no control-rate ugens; rate inference (constant, init, block, sample) is the compiler's job.
+**Arithmetic broadcasts** across scalar, block, stream and multichannel values: `+` just works. Multichannel expansion follows SuperCollider's rules for every operation, arithmetic included: a list argument expands the call into one per element, lists of different lengths wrap the shorter ones, and nested lists expand recursively. A ugen can mark an argument as an array input that does not expand (like Klank's specs) with :expand nil. There are no control-rate ugens; rate inference (constant, init, block, sample) is the compiler's job.
+
+`(mix sig)` sums channels left to right: a flat value's channels to one channel, a nested value's elements to one value (expanding). `(splay sig &key (spread 1) (level 1) (center 0) (level-comp t))` spreads a flat value's N channels across a stereo pair as SuperCollider's Splay.ar does: channel i sits at position (i · (2 / (N − 1)) − 1) · spread + center, evaluated in that order (center alone when N = 1), clipped to [−1, 1] as Pan2 clips, and is panned equal-power with gains cos(((pos + 1) · π) / 4) left and sin(((pos + 1) · π) / 4) right; each side is summed left to right and scaled by level · √(1/N) with :level-comp, by level without it. Its :spread, :level and :center are single channels and :level-comp is a literal t or nil; a nested value is an error. `(chan sig i)` picks channel i of a flat value, or element i of a nested one; i is a literal integer and out of range is a compile error. `out` of a nested value is a compile error that suggests `chan`.
+
+**`if`** is a function, as in SuperCollider: `(if c a b)` evaluates both branches on every sample and selects between them per sample (a where c is not 0, NaN included, otherwise b). Stateful ugens in either branch keep advancing whether or not their branch is selected, and `if` vectorises like any other operator.
+
+`min` and `max` follow IEEE 754-2019 minimum and maximum: the result is NaN if either input is NaN, and -0 is below +0, whatever the argument order, so clipping with them never hides a NaN.
 
 **Feedback**
 
@@ -1190,12 +1201,12 @@ An offline framework, outside the engine, for unit tests, measurements and test 
 - Frequency domain: magnitude, phase and group delay; impulse response; THD and THD+N; SNR; intermodulation.
 - Aliasing: energy that isn't harmonic under a sweep, for checking oversampling and anti-aliased oscillators and nonlinearities.
 - Time domain: DC offset; measured latency against declared latency (delay compensation relies on it); envelope timing; trigger onsets on the scheduled sample; zipper noise under parameter changes.
-- Cost: cycles per sample and per block, scalar against SIMD, and cost spikes from denormals on decaying input.
+- Cost: nanoseconds per sample and per block, scalar against SIMD, and cost spikes from denormals on decaying input. Absolute timings are specific to the machine and its clock speed. Tests assert ratios only, apart from one loose sanity bound (cost below 10,000 ns per sample) that catches gross breakage such as a debug build or the wrong library.
 - Stability: bounded output and no NaN over long runs and parameter sweeps.
 
 **Kinds of test.** Assertions with tolerances; golden files compared within a tolerance or bit for bit; comparisons with a reference (a plain scalar version, a stored scipy result or a Faust implementation); property tests that draw random parameter values from their declared ranges; benchmarks tracked over time to catch performance regressions.
 
-**Contract tests for every ugen.** Generated from each ugen's metadata, with no test code written: measured latency equals declared latency; no NaN or unbounded output anywhere in the parameter ranges; identical output at block size 64 and at the smallest block size the ugen allows (forms that depend on block size by design, such as :block feedback, excepted); sensible scaling with sample rate (a 1 kHz cutoff stays at 1 kHz at 44.1, 48 and 96 kHz); SIMD output matches scalar output within a tight tolerance; repeated offline runs are bit-identical. User tests then cover only what is specific to the ugen.
+**Contract tests for every ugen.** Generated from each ugen's metadata, with no test code written: measured latency equals declared latency; no NaN or unbounded output anywhere in the parameter ranges; identical output at block size 64 and at the smallest block size the ugen allows (forms that depend on block size by design, such as :block feedback, excepted); sensible scaling with sample rate (a 1 kHz cutoff stays at 1 kHz at 44.1, 48 and 96 kHz); SIMD output matches scalar output bit for bit (the compiler never reorders arithmetic for SIMD); repeated offline runs are bit-identical. An optimisation that reorders arithmetic would be an explicit opt-in, with its own tolerance tests; the default stays bit for bit. User tests then cover only what is specific to the ugen.
 
 ```lisp
 (deftest-ugen lpf-basics
@@ -1310,7 +1321,9 @@ Compile latency was the main risk and measures at about 150 ms per optimised syn
 | Empty library, lean flags | 150 ms |
 | 30 synthdefs in one library, lean flags | 265 ms |
 
-Nearly all the time is fixed overhead (Odin regenerating its runtime); each extra synthdef in a batch adds about 4 ms. A typical desktop should land around 70–120 ms. Further cuts, if ever needed: batching, and trimming or caching the runtime.
+Nearly all the time is fixed overhead (Odin regenerating its runtime). A typical desktop should land around 70–120 ms.
+
+**Measured again in plan 3a** (Odin dev-2026-12; 10-core Mac / 9-core Linux arm64 VM): a single build takes about 220 / 100 ms. Twenty synthdefs take 4.4 / 2.0 s one at a time, 1.18 / 0.47 s in parallel at 7 / 6 jobs, and 0.44 / 0.33 s batched into one library; each extra synthdef in a batch adds about 12 ms. Background QoS on macOS is about 10× slower than utility, so builds use utility. Further cuts, if ever needed: building large batches in parallel, and trimming or caching the runtime.
 
 **Build order**
 

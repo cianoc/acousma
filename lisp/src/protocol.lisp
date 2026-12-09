@@ -1,6 +1,6 @@
 (in-package #:acousma)
 
-;;;; Wire protocol v2, the Lisp side of engine/core/protocol.odin, which it
+;;;; Wire protocol v3, the Lisp side of engine/core/protocol.odin, which it
 ;;;; must match byte for byte.
 ;;;;
 ;;;; Little-endian, packed (no alignment). Header, 16 bytes: size u32 (whole
@@ -10,7 +10,7 @@
 ;;;; equal the length, every field must fit and the payload must be consumed
 ;;;; exactly; anything else signals MALFORMED-MESSAGE.
 
-(defconstant +protocol-version+ 2)
+(defconstant +protocol-version+ 3)
 (defconstant +header-size+ 16)
 
 (defparameter *command-types*
@@ -25,8 +25,8 @@
 
 (defparameter *error-kinds*
   #(nil :bad-message :protocol-version :load-failed :unknown-synthdef
-    :unknown-node :bad-param :not-offline :io-error)
-  "Error_Kind codes 1..8 as keywords, indexed by code.")
+    :unknown-node :bad-param :not-offline :io-error :invalid-argument)
+  "Error_Kind codes 1..9 as keywords, indexed by code.")
 
 (define-condition malformed-message (error)
   ((reason :initarg :reason :reader malformed-message-reason))
@@ -82,7 +82,8 @@
 keyword; FIELDS are, in order:
 
   1 :hello          protocol-version
-  2 :load-synthdef  path (string or pathname) display-name
+  2 :load-synthdef  entries: a non-empty list of (path descriptor display-name),
+                    path a string or pathname, the others strings
   3 :new-node       node-id def-name time frac params
   4 :set-param      node-id time frac index value
   5 :free-node      node-id time frac
@@ -94,7 +95,7 @@ TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
 accepts any real and is converted to double-float."
   (let* ((code (command-type-code type))
          (out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
-         (arity (ecase code (1 1) (2 2) (3 5) (4 5) (5 3) (6 3) (7 0))))
+         (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0))))
     (unless (= (length fields) arity)
       (error "Command ~S takes ~D field~:P, got ~D: ~S." type arity (length fields) fields))
     (check-type request-id (unsigned-byte 64))
@@ -105,7 +106,13 @@ accepts any real and is converted to double-float."
     (destructuring-bind (&optional a b c d e) fields
       (ecase code
         (1 (put-u32 out a))
-        (2 (put-str out a) (put-str out b))
+        (2 (check-type a cons)
+         (unless (and (<= 1 (length a) #xffff)
+                      (every (lambda (entry) (and (listp entry) (= (length entry) 3))) a))
+           (error "LOAD_SYNTHDEF entries must be a list of 1 to 65535 (path descriptor display-name): ~S." a))
+         (put-u16 out (length a))
+         (dolist (entry a)
+           (dolist (field entry) (put-str out field))))
         (3 (check-type e list)
          (unless (evenp (length e))
            (error "NEW_NODE parameters must alternate index and value: ~S." e))
@@ -135,7 +142,7 @@ accepts any real and is converted to double-float."
   (:type :late     :request-id 0 :node-id n :late-by k)
 
 KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
-:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR. Signals MALFORMED-MESSAGE."
+:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE."
   (let ((pos 0)
         (len (length octets)))
     (labels ((bad (fmt &rest args)
@@ -175,7 +182,7 @@ KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
                          :num-outputs (uint 4) :output-latency (i64)))
                   ((= type +msg-error+)
                    (let ((code (uint 2)))
-                     (unless (<= 1 code 8)
+                     (unless (<= 1 code 9)
                        (bad "unknown error kind ~D" code))
                      (list :type :error :request-id request-id
                            :kind (aref *error-kinds* code) :node-id (uint 8) :message (str))))

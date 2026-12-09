@@ -10,6 +10,7 @@ import "core:thread"
 import "core:time"
 import "engine:core"
 import "engine:driver"
+import "engine:fpenv"
 
 // acousma-engine: the engine process. A client (the Lisp library through the C
 // client library) starts it, reads one line from its stdout, and talks to it
@@ -174,6 +175,11 @@ main :: proc() {
 }
 
 run :: proc() -> int {
+	// Flush-to-zero is per thread. This one runs the control loop and the
+	// offline render (the null driver's rt_tick); the miniaudio callback
+	// enables it itself.
+	fpenv.enable_ftz()
+
 	opts, ok := parse_options(os.args[1:])
 	if !ok {return 1}
 

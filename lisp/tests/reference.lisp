@@ -68,3 +68,79 @@ two (simple-array double-float (FRAMES))."
                    (setf (aref left i) y
                          (aref right i) y)))))
     (values left right)))
+
+;;; Multichannel expansion (Task 9): MIX and SPLAY in the order the compiler
+;;; emits them, for the bit-exact checks in measure-tests.lisp.
+
+(defun reference-mix (channels)
+  "The sum of CHANNELS (vectors of one length), left to right, per sample."
+  (let ((frames (length (first channels))))
+    (let ((sum (make-array frames :element-type 'double-float)))
+      (dotimes (j frames sum)
+        (setf (aref sum j) (reduce #'+ channels :key (lambda (ch) (aref ch j))))))))
+
+(defun splay-gains (n spread center)
+  "SPLAY's (left . right) gain of each of N channels: channel i is at
+position (i * (2 / (N - 1)) - 1) * spread + center (center when N = 1), in
+SuperCollider's order, clipped to [-1, 1] (max, then min), and panned to
+cos((pos + 1) * pi / 4) and sin((pos + 1) * pi / 4), left to right. (CL's
+MIN and MAX agree with the emitted IEEE minimum and maximum here: no NaN,
+and no pair of zeros.)"
+  (declare (type double-float spread center))
+  (loop for i below n
+        collect (let* ((pos (if (= n 1)
+                                center
+                                (+ (* (- (* (float i 1d0) (/ 2d0 (float (1- n) 1d0))) 1d0) spread)
+                                   center)))
+                       (clipped (min (max pos -1d0) 1d0))
+                       (angle (/ (* (+ clipped 1d0) pi) 4d0)))
+                  (cons (cos angle) (sin angle)))))
+
+(defun reference-splay (channels &key (spread 1d0) (level 1d0) (center 0d0) (level-comp t))
+  "SPLAY of CHANNELS (vectors of one length): (values left right). Each side
+is the left-to-right sum of channel * gain, times the scale: level *
+sqrt(1 / N) with LEVEL-COMP, else level."
+  (let* ((n (length channels))
+         (frames (length (first channels)))
+         (gains (splay-gains n spread center))
+         (scale (if level-comp (* level (sqrt (/ 1d0 (float n 1d0)))) level))
+         (left (make-array frames :element-type 'double-float))
+         (right (make-array frames :element-type 'double-float)))
+    (dotimes (j frames)
+      (let ((l nil) (r nil))
+        (loop for ch in channels
+              for (gl . gr) in gains
+              for x = (aref ch j)
+              do (setf l (if l (+ l (* x gl)) (* x gl))
+                       r (if r (+ r (* x gr)) (* x gr))))
+        (setf (aref left j) (* l scale)
+              (aref right j) (* r scale))))
+    (values left right)))
+
+;;; Per-sample regions (Task 10): z1 and fb, in the order the compiler emits.
+
+(defun reference-z1 (x &key (start 0))
+  "(z1 x) of a node started at frame START: 0 before START, 0 at it, then
+X one sample late."
+  (let ((y (make-array (length x) :element-type 'double-float :initial-element 0d0))
+        (previous 0d0))
+    (declare (type double-float previous))
+    (loop for i from start below (length x)
+          do (setf (aref y i) previous
+                   previous (aref x i)))
+    y))
+
+(defun reference-fb-onepole (x gain &key (start 0))
+  "(fb (y) (+ (* 0.1 (* g x)) (* 0.9 y))) of a node started at frame START,
+the parameter g at frame i being (FUNCALL GAIN i): 0 before START, then the
+recursion v = 0.1 * (g * x) + 0.9 * y, y = v, from y = 0."
+  (let ((out (make-array (length x) :element-type 'double-float :initial-element 0d0))
+        (y 0d0))
+    (declare (type double-float y))
+    (loop for i from start below (length x)
+          do (let* ((g (funcall gain i))
+                    (v (+ (* 0.1d0 (* g (aref x i))) (* 0.9d0 y))))
+               (declare (type double-float g v))
+               (setf y v
+                     (aref out i) v)))
+    out))

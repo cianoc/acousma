@@ -76,7 +76,7 @@ level_start :: proc "c" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {
 	}
 }
 
-level_reset :: proc "c" (state: rawptr) {
+level_reset :: proc "c" (state: rawptr, shared: rawptr) {
 	(^Level_State)(state).level = LEVEL_DEFAULT
 }
 
@@ -101,7 +101,7 @@ level_process :: proc "c" (state: rawptr, shared: rawptr, ctx: ^abi.Process_Ctx)
 
 noop_prepare :: proc "c" (state: rawptr, shared: rawptr) {}
 noop_start :: proc "c" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {}
-noop_reset :: proc "c" (state: rawptr) {}
+noop_reset :: proc "c" (state: rawptr, shared: rawptr) {}
 
 ramp_process :: proc "c" (state: rawptr, shared: rawptr, ctx: ^abi.Process_Ctx) {
 	out := ctx.outputs[0]

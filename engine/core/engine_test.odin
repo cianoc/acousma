@@ -387,7 +387,7 @@ rec_desc := abi.Synth_Desc {
 	prepare       = proc "c" (state: rawptr, shared: rawptr) {},
 	start         = proc "c" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {},
 	process       = rec_process,
-	reset         = proc "c" (state: rawptr) {},
+	reset         = proc "c" (state: rawptr, shared: rawptr) {},
 }
 
 rec_process :: proc "c" (state: rawptr, shared: rawptr, ctx: ^abi.Process_Ctx) {

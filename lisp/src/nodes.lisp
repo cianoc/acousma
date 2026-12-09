@@ -80,18 +80,34 @@ driver, no wall clock): (S + L) / sr, the render position, not extrapolated."
                   (/ (* (- host-now h) sample-rate) 1d9)))
        sample-rate)))
 
+(defun now-at (server timing host-now)
+  "NOW's value for TIMING read at HOST-NOW on SERVER (see TIMING-NOW-SECONDS),
+never less than the last value returned for SERVER (SERVER-LAST-NOW). The value
+is computed first; reading and updating SERVER-LAST-NOW happen under
+SERVER-TIMING-LOCK. The engine stamps each block's host time
+from the device callback, so successive timing records can put a block's
+speaker time slightly earlier than the last one did; the clamp keeps NOW from
+stepping back. (A DLL filter over the timing records replaces it later.)"
+  (let ((value (timing-now-seconds timing host-now (server-sample-rate server))))
+    (bt2:with-lock-held ((server-timing-lock server))
+      (let ((last (server-last-now server)))
+        (when (and last (< value last))
+          (setf value last)))
+      (setf (server-last-now server) value))))
+
 (defun now (&optional (server *server*))
   "The current speaker time in seconds on the session timeline, from the
 engine's timing record (see TIMING-NOW-SECONDS): the render sample being
 heard now plus the output latency. An event scheduled at (+ (NOW) d) is heard
 d seconds later. With the offline :NULL driver there is no wall clock: NOW is
 the render position, and it advances only by rendering. On a real device
-NOW follows the jitter of the callback time the engine stamps from, so it is
-monotonic only offline; and L is nominal: the true render-to-speaker delay of
-a block is count + D (count, the frames ahead of it in its callback, is up
-to the callback size - 1). Reads the record
-under SERVER-TIMING-LOCK, so it never waits for a sender (a full command
-ring holds SERVER-SEND-LOCK)."
+the record follows the jitter of the callback time the engine stamps from, so
+NOW is held at the last value it returned (see NOW-AT): it never steps back,
+though it may pause for a moment when the record does. L is nominal: the true
+render-to-speaker delay of a block is count + D (count, the frames ahead of
+it in its callback, is up to the callback size - 1). Reads the record under
+SERVER-TIMING-LOCK, so it never waits for a sender (a full command ring holds
+SERVER-SEND-LOCK)."
   (let* ((server (current-server server))
          (timing (bt2:with-lock-held ((server-timing-lock server))
                    (let ((handle (server-handle server)))
@@ -99,7 +115,7 @@ ring holds SERVER-SEND-LOCK)."
                      (%ac-timing handle)))))
     (unless timing
       (error "Cannot read the Acousma engine's timing record."))
-    (timing-now-seconds timing (%ac-host-now-ns) (server-sample-rate server))))
+    (now-at server timing (%ac-host-now-ns))))
 
 ;;; Parameters
 
@@ -131,10 +147,81 @@ list of NEW_NODE."
 
 ;;; Synthdef libraries
 
+(define-condition synthdef-load-refused (engine-error)
+  ((server :initarg :server :reader synthdef-load-refused-server)
+   (synthdef :initarg :synthdef :reader synthdef-load-refused-synthdef
+             :documentation "The synthdef's name (a symbol).")
+   (cause :initarg :cause :reader synthdef-load-refused-cause
+          :documentation "The ENGINE-ERROR of the failed LOAD."))
+  (:documentation "Signalled by PLAY when the LOAD of the synthdef's current
+version fails (the engine rejected it). Nothing else was sent: no node was
+started. The engine binds a LOAD all or nothing, so it still holds the
+version it held before under that name (if any), and the synthdef cannot
+play on that server until a LOAD succeeds; the next PLAY tries again. Its
+kind, node id and message are the cause's.")
+  (:report (lambda (c s)
+             (format s "~A rejected the LOAD of synthdef ~S, so no node was started. The engine ~
+still holds the version it had before under that name (if any); ~S cannot play there until a ~
+LOAD succeeds (the next PLAY tries again). The engine's error:~%~A"
+                     (synthdef-load-refused-server c) (synthdef-load-refused-synthdef c)
+                     (synthdef-load-refused-synthdef c) (synthdef-load-refused-cause c)))))
+
+(defvar *load-failure-hook* nil
+  "Test only: NIL, or a function of a display name (a string). A LOAD with an
+entry for which it returns true fails in the client, after the bindings are
+forgotten and before anything is sent: :TIMEOUT signals FUTURE-TIMEOUT, as if
+no reply came in time; :UNREACHABLE signals ENGINE-GONE, as if the server
+could not be reached; any other true value signals an ENGINE-ERROR (kind
+:INVALID-ARGUMENT), as if the engine had rejected it.")
+
+(defun load-synthdef-entries (entries &key (server *server*))
+  "Sends one LOAD_SYNTHDEF (protocol v3) for ENTRIES, a non-empty list of
+(path descriptor display-name) strings (path may be a pathname), and returns
+its future. The engine opens each library once, checks every entry (the
+library opens, it holds a descriptor of that name, the display name is not
+empty) and, only if all pass, binds every display name to its descriptor in
+one step: a NEW-NODE sent after the reply (or even right after the LOAD, the
+engine handles commands in order) sees all of them. If any entry fails
+nothing is bound and the future signals one ENGINE-ERROR naming each failing
+entry. For a compiled synthdef the descriptor is its hash.
+
+The low-level protocol layer: it bypasses PLAY's rule (a node never starts
+on a version the client has not successfully loaded on that server) and
+does not update the client's record of loaded versions, which PLAY and
+propagation rely on."
+  (send-command (current-server server) :load-synthdef entries))
+
+(defun load-built-synthdefs (server built names)
+  "Makes SERVER's engine bind each display name of NAMES to the hash of the
+matching (library hash) of BUILT, sending one LOAD_SYNTHDEF (and awaiting
+the reply) with an entry for each name whose hash last sent on SERVER
+differs; a name given twice ends on its last entry, as in the engine. Then
+records the hashes sent. Synthdefs built in one batch share a path."
+  (let ((entries '()))
+    (loop for (library hash) in built
+          for name in names
+          do (setf entries (remove name entries :key #'third :test #'string=))
+             (unless (equal hash (gethash name (server-def-hashes server)))
+               (push (list (uiop:native-namestring library) hash name) entries)))
+    (when entries
+      (setf entries (nreverse entries))
+      ;; Forget the old bindings first: if the load fails, the engine's
+      ;; bindings are unknown, and the next PLAY loads again.
+      (dolist (e entries) (remhash (third e) (server-def-hashes server)))
+      (let ((failure (and *load-failure-hook* (some *load-failure-hook* (mapcar #'third entries)))))
+        (case failure
+          ((nil))
+          (:timeout (error 'future-timeout :future (make-future 0) :timeout 60))
+          (:unreachable (error 'engine-gone :pid (server-pid server)))
+          (t (error 'engine-error :kind :invalid-argument
+                                  :message "LOAD failed by *LOAD-FAILURE-HOOK* (test only)"))))
+      (await (load-synthdef-entries entries :server server) :timeout 60)
+      (dolist (e entries) (setf (gethash (third e) (server-def-hashes server)) (second e))))))
+
 (defun ensure-synthdef-loaded (server synthdef)
   "Builds SYNTHDEF for SERVER's block size and makes sure the engine binds
 its display name (SYNTHDEF-LIBRARY-NAME) to that build's hash, sending
-LOAD_SYNTHDEF (and awaiting the reply) unless the hash last sent for that
+one LOAD_SYNTHDEF entry (and awaiting the reply) unless the hash last sent for that
 name on SERVER is this one. The engine keys libraries by hash: a hash it has
 loaded already is only rebound to the name, so a redefinition, a revert, a
 same-named synthdef from another package or another name with an identical
@@ -142,15 +229,55 @@ body costs one cheap LOAD. The caller holds SERVER's load lock until it has
 sent the NEW_NODE that relies on the binding. Returns the library's path."
   (multiple-value-bind (library hash)
       (build-synthdef synthdef :block-size (server-block-size server))
-    (let ((name (synthdef-library-name synthdef)))
-      (unless (equal hash (gethash name (server-def-hashes server)))
-        ;; Forget the old binding first: if the load fails, the engine's
-        ;; binding is unknown, and the next PLAY loads again.
-        (remhash name (server-def-hashes server))
-        (await (send-command server :load-synthdef (uiop:native-namestring library) name)
-               :timeout 60)
-        (setf (gethash name (server-def-hashes server)) hash))
-      library)))
+    (load-built-synthdefs server (list (list library hash))
+                          (list (synthdef-library-name synthdef)))
+    library))
+
+(defun ensure-synthdefs-loaded (server synthdefs)
+  "ENSURE-SYNTHDEF-LOADED for several SYNTHDEFS at once: builds them with
+BUILD-SYNTHDEFS (the uncached ones in one batched library) and sends one
+LOAD_SYNTHDEF with an entry for each that needs one. Records each hash sent,
+so a later PLAY of any of them sends no LOAD until its hash changes. The
+caller holds SERVER's load lock. Returns the libraries, in order."
+  (let ((built (build-synthdefs synthdefs :block-size (server-block-size server))))
+    (load-built-synthdefs server built (mapcar #'synthdef-library-name synthdefs))
+    (mapcar #'first built)))
+
+;;; Propagation (compiler/propagate.lisp)
+
+(defun servers-with-loaded (synthdefs)
+  "Each live server with the SYNTHDEFS whose display name it has loaded, as
+(server . synthdefs); servers with none are left out."
+  (loop for server in (live-servers)
+        for loaded = (bt2:with-lock-held ((server-load-lock server))
+                       (remove-if-not (lambda (d)
+                                        (nth-value 1 (gethash (synthdef-library-name d)
+                                                              (server-def-hashes server))))
+                                      synthdefs))
+        when loaded collect (cons server loaded)))
+
+(defun propagation-block-sizes (synthdefs)
+  "The block sizes to build SYNTHDEFS for before they replace the old ones:
+those of the live servers where any of them is loaded, else the default
+block size."
+  (or (remove-duplicates (mapcar (lambda (entry) (server-block-size (car entry)))
+                                 (servers-with-loaded synthdefs)))
+      (list (default-block-size))))
+
+(defun reload-propagated-synthdefs (synthdefs)
+  "Once SYNTHDEFS (built) have replaced the old ones in the registry: sends
+each live server where any of them is loaded one LOAD_SYNTHDEF with an entry
+for each of those whose hash changed (ENSURE-SYNTHDEFS-LOADED). Running
+nodes keep their libraries, which the engine keeps by hash. Every server is
+tried; returns (server . error) for each whose LOAD failed, in order."
+  (let ((failures '()))
+    (dolist (entry (servers-with-loaded synthdefs))
+      (let ((server (car entry)))
+        (handler-case
+            (bt2:with-lock-held ((server-load-lock server))
+              (ensure-synthdefs-loaded server (cdr entry)))
+          (error (e) (push (cons server e) failures)))))
+    (nreverse failures)))
 
 ;;; Nodes
 
@@ -175,7 +302,13 @@ for as soon as possible) and returns its node id. ARGS is a plist of
 parameter names and numbers, e.g. (:freq 440 :amp 0.1); the others keep
 their defaults. The synthdef is built for the server's block size and
 loaded first if needed (awaiting the load). Signals UNKNOWN-PARAM, before
-anything is sent, for a name the synthdef does not have."
+anything is sent, for a name the synthdef does not have. If the LOAD fails,
+no node is started and nothing more is sent: it signals
+SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
+(FUTURE-TIMEOUT) or connection error (ENGINE-GONE, ...). Either way no
+loaded version is recorded for the synthdef on SERVER, so the next PLAY
+sends the LOAD again: a node started by PLAY never runs a version the client
+has not successfully loaded on that server."
   (let* ((server (current-server server))
          (synthdef (find-synthdef name))
          (params (encode-args synthdef args)))
@@ -183,7 +316,14 @@ anything is sent, for a name the synthdef does not have."
       ;; Held until NEW_NODE is sent, so no other load can remap the name
       ;; in between.
       (bt2:with-lock-held ((server-load-lock server))
-        (ensure-synthdef-loaded server synthdef)
+        ;; A rejected LOAD (the engine still holds what it held before)
+        ;; starts no node.
+        (handler-case (ensure-synthdef-loaded server synthdef)
+          (engine-error (e)
+            (error 'synthdef-load-refused
+                   :server server :synthdef (%synthdef-name synthdef) :cause e
+                   :kind (engine-error-kind e) :node-id (engine-error-node-id e)
+                   :message (engine-error-message e))))
         (let ((id (allocate-node-id server synthdef)))
           (send-command server :new-node id (synthdef-library-name synthdef) time frac params)
           id)))))

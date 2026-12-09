@@ -48,6 +48,16 @@
 
 (defvar *server* nil "The server BOOT started last (NIL after QUIT).")
 
+(defvar *servers* '()
+  "Every server BOOT started that has not shut down, newest first; guarded by
+*SERVERS-LOCK*. Propagation (propagate.lisp) loads changed synthdefs on each.")
+
+(defvar *servers-lock* (bt2:make-lock :name "acousma servers"))
+
+(defun live-servers ()
+  "The servers of *SERVERS* that are alive."
+  (remove-if-not #'server-alive-p (bt2:with-lock-held (*servers-lock*) (copy-list *servers*))))
+
 (defun default-notification-hook (notification)
   (format *error-output* "~&acousma: ~S~%" notification)
   (force-output *error-output*))
@@ -55,7 +65,10 @@
 (defvar *notification-hook* #'default-notification-hook
   "A function of one plist, called on the receiver thread for each
 notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
-:message m) for an ERROR that answers no request.")
+:message m) for an ERROR that answers no request. It must not define ugens
+or synthdefs (DEFUGEN, DEFSYNTH, PROPAGATE-UGEN): a propagation awaits its
+LOAD replies on this thread while holding the lock definitions take (see
+*DEFINITION-LOCK*).")
 
 (defconstant +recv-timeout-ms+ 50)
 (defconstant +send-retry-seconds+ 2)
@@ -74,6 +87,7 @@ notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
   ;; Guards the handle for NOW's timing reads, so NOW never waits behind a
   ;; sender. Lock order: send-lock, then timing-lock.
   (timing-lock (bt2:make-lock :name "acousma timing"))
+  (last-now nil)                        ; the last value NOW returned (under timing-lock)
   (state-lock (bt2:make-lock :name "acousma state"))
   (pending (make-hash-table))
   (next-id 0 :type (unsigned-byte 64))
@@ -86,6 +100,8 @@ notification: (:late :node-id n :late-by k), or (:error :kind k :node-id n
   (stderr-tail '())
   (unmatched-replies 0)                 ; replies with no pending future (tests check 0)
   (ring-full-retries 0)                 ; ac_send calls that found the command ring full
+  (profile :live)                       ; see profile.lisp
+  (profile-overrides '())
   sample-rate
   block-size
   num-outputs
@@ -165,7 +181,12 @@ every pending future with ENGINE-GONE and detaches. Idempotent."
   "Encodes and sends a command (see ENCODE-COMMAND for TYPE and FIELDS) and
 returns its future. While the command ring is full, retries every 1 ms for up
 to 2 s, then signals COMMAND-RING-FULL. Signals ENGINE-GONE if the engine is
-not running."
+not running.
+
+The low-level protocol layer: a NEW_NODE or LOAD_SYNTHDEF sent with it
+bypasses PLAY's rule (a node never starts on a version the client has not
+successfully loaded on that server) and does not update the client's record
+of loaded versions (nodes.lisp)."
   (bt2:with-lock-held ((server-send-lock server))
     (let* ((id (incf (server-next-id server)))
            (octets (apply #'encode-command type id fields))
@@ -312,15 +333,19 @@ ENGINE-GONE instead of waiting forever."
 (defun plusp-length (string)
   (plusp (length string)))
 
-(defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device)
+(defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device
+                  (profile :live) (overrides '()))
   "Starts an engine process, connects to it and says HELLO. Returns the
 server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. DEVICE (a string,
 :MINIAUDIO only) picks the playback device by a case-insensitive match on its
 name: a name equal to DEVICE, else the one name containing it; NIL is the
 default device. Signals ENGINE-START-FAILED if the engine does not start
 (the engine's message lists the device names when DEVICE matches none, or
-several)."
+several). PROFILE is a key of *SERVER-PROFILES* and OVERRIDES a plist of
+that profile's settings (see PROFILE-SETTING); an unknown one is an error
+naming the valid ones."
   (check-type driver (member :miniaudio :null))
+  (check-profile-overrides profile overrides)
   (check-type device (or null (and string (satisfies plusp-length))))
   (when (and device (not (eq driver :miniaudio)))
     (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
@@ -338,7 +363,8 @@ several)."
                             "--driver" (string-downcase (symbol-name driver))
                             (when device (list "--device" device)))
                      :input :stream :output :stream :error-output :stream))
-           (server (%make-server :process process :shm-name name :log *error-output*))
+           (server (%make-server :process process :shm-name name :log *error-output*
+                                  :profile profile :profile-overrides (copy-list overrides)))
            (ok nil))
       (start-stderr-drain server (uiop:process-info-error-output process))
       (unwind-protect
@@ -375,6 +401,7 @@ several)."
                (setf ok t)))
         (unless ok
           (shutdown server)))
+      (bt2:with-lock-held (*servers-lock*) (push server *servers*))
       (setf *server* server))))
 
 ;;; Quit
@@ -406,6 +433,7 @@ stops the receiver, releases everything and closes the streams. Idempotent."
     (let ((drain (server-stderr-thread server)))
       (when drain (ignore-errors (bt2:join-thread drain))))
     (ignore-errors (uiop:close-streams process))
+    (bt2:with-lock-held (*servers-lock*) (setf *servers* (remove server *servers*)))
     nil))
 
 (defun quit (&optional (server *server*))

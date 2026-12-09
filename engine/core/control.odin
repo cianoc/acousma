@@ -310,41 +310,133 @@ post_to_rt :: proc(c: ^Control, m: Rt_Msg) {
 	}
 }
 
+// LOAD_SYNTHDEF: validates every entry, then binds every display name in this
+// one control step, so a NEW_NODE sent after the LOAD sees all of them.
+// Validation opens each library once (a path named by several entries, or a
+// hash loaded already, is not loaded twice); the defs it newly loads are
+// registered at once, and unloaded again if any entry fails, so a failed LOAD
+// leaves nothing bound and nothing loaded. The reply is one invalid_argument
+// error naming every failing entry. Library defs no entry names stay unbound
+// and are unloaded again.
+@(private = "file")
+control_load_entries :: proc(c: ^Control, rid: u64, cmd: Cmd_Load_Synthdef) {
+	Opened :: struct {
+		defs: [dynamic]^Loaded_Def,
+		err:  string, // "" when the library opened
+	}
+	opened: map[string]Opened // keyed by entry path (borrowed from the message)
+	defer {
+		for _, o in opened {
+			delete(o.defs)
+			delete(o.err)
+		}
+		delete(opened)
+	}
+	new_defs: [dynamic]^Loaded_Def // loaded by this command, refcount 0 until bound
+	defer delete(new_defs)
+	bound: [dynamic]^Loaded_Def // one per entry, in order; nil for a failed entry
+	defer delete(bound)
+	names: [dynamic]string // each entry's display name (borrowed from the message)
+	defer delete(names)
+	problems: strings.Builder
+	strings.builder_init(&problems)
+	defer strings.builder_destroy(&problems)
+	failed := 0
+
+	pos := 0
+	for i in 0 ..< int(cmd.count) {
+		e, eok := next_load_entry(cmd, &pos)
+		if !eok {
+			// Not from decode_command (which checks): a caller built the command by hand.
+			for d in new_defs {unload_if_unused(c, d)}
+			reply_error(c, rid, .bad_message, 0, fmt.aprintf("LOAD_SYNTHDEF: entry %d is malformed", i))
+			return
+		}
+		if e.path not_in opened {
+			o: Opened
+			defs: [dynamic]^Loaded_Def
+			err, msg := load_library(e.path, &c.load_env, &defs, c.by_hash)
+			if err != .None {
+				o.err = msg
+				delete(defs)
+			} else {
+				delete(msg)
+				o.defs = defs
+				new_lib: rawptr
+				for d in defs {
+					if def_hash(d) in c.by_hash {continue}
+					c.by_hash[def_hash(d)] = d
+					append(&new_defs, d)
+					new_lib = d.lib
+				}
+				if new_lib != nil {
+					append(&c.libs, new_lib)
+					c.libs_opened += 1
+				}
+			}
+			opened[e.path] = o
+		}
+		o := opened[e.path]
+		reason := ""
+		found: ^Loaded_Def
+		if o.err != "" {
+			reason = o.err
+		} else if e.display_name == "" {
+			reason = "the display name is empty"
+		} else {
+			for d in o.defs {
+				if string(d.desc.name) == e.descriptor {
+					found = d
+					break
+				}
+			}
+			if found == nil {reason = "the library has no such descriptor"}
+		}
+		if reason != "" {
+			failed += 1
+			fmt.sbprintf(
+				&problems, "\n  entry %d (path %q, descriptor %q, name %q): %s",
+				i, e.path, e.descriptor, e.display_name, reason,
+			)
+		}
+		append(&bound, found)
+		append(&names, e.display_name)
+	}
+
+	if failed > 0 {
+		for d in new_defs {unload_if_unused(c, d)}
+		reply_error(c, rid, .invalid_argument, 0, fmt.aprintf(
+			"LOAD_SYNTHDEF: %d of %d entries failed, nothing was bound:%s", failed, cmd.count, strings.to_string(problems),
+		))
+		return
+	}
+	// Unload the new defs no entry names while they are still unreferenced and
+	// untouched by any bind: a bind can release (and free) a def, so no def may be
+	// looked at after the first bind_name unless it is one an entry names.
+	for d in new_defs {
+		named := false
+		for b in bound {
+			if b == d {
+				named = true
+				break
+			}
+		}
+		if !named {unload_if_unused(c, d)}
+	}
+	// A name bound twice in one LOAD ends up on its last entry, and bind_name frees
+	// the def it leaves if nothing else holds it, which a later entry may still
+	// name (x -> level, x -> ramp, y -> level). So hold every def until all binds are done.
+	for d in bound {d.refcount += 1}
+	for i in 0 ..< len(bound) {bind_name(c, names[i], bound[i])}
+	for d in bound {release_def(c, d)}
+	reply_ok(c, rid)
+}
+
 control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 	rid := request_id
 	switch v in cmd {
 	case Cmd_Load_Synthdef:
-		defs: [dynamic]^Loaded_Def
-		defer delete(defs)
-		err, msg := load_library(v.path, &c.load_env, &defs, c.by_hash)
-		if err != .None {
-			reply_error(c, rid, .load_failed, 0, msg)
-			return
-		}
-		delete(msg)
-		// Register the newly loaded defs (a known hash came back as its existing def).
-		new_lib: rawptr
-		for d in defs {
-			if def_hash(d) in c.by_hash {continue}
-			c.by_hash[def_hash(d)] = d
-			new_lib = d.lib
-		}
-		if new_lib != nil {
-			append(&c.libs, new_lib)
-			c.libs_opened += 1
-		}
-		if v.display_name == "" {
-			for d in defs {bind_name(c, def_hash(d), d)}
-		} else if len(defs) == 1 {
-			bind_name(c, v.display_name, defs[0])
-		} else {
-			for d in defs {unload_if_unused(c, d)} // the new ones, still unreferenced
-			reply_error(c, rid, .load_failed, 0, fmt.aprintf(
-				"%s: a display name needs a library with one synthdef; it has %d", v.path, len(defs),
-			))
-			return
-		}
-		reply_ok(c, rid)
+		control_load_entries(c, rid, v)
 
 	case Cmd_New_Node:
 		if old, exists := c.nodes[v.node_id]; exists {

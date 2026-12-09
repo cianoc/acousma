@@ -60,7 +60,7 @@ start :: proc "c" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {
 	}
 }
 
-reset :: proc "c" (state: rawptr) {
+reset :: proc "c" (state: rawptr, shared: rawptr) {
 	(^State)(state).level = LEVEL_DEFAULT
 }
 

@@ -14,12 +14,18 @@
                (:file "protocol")
                (:file "futures")
                (:file "server")
+               (:file "profile")
                (:file "compiler/ugens")
-               (:file "compiler/ugen-library")
                (:file "compiler/graph")
+               (:file "compiler/defugen")
+               (:file "compiler/ugen-library")
                (:file "compiler/defsynth")
+               (:file "compiler/loop-ir")
                (:file "compiler/emit")
+               (:file "compiler/graphviz")
                (:file "compiler/build")
+               (:file "compiler/jobs")
+               (:file "compiler/propagate")
                (:file "compiler/wrap")
                (:file "nodes")
                (:file "render"))
@@ -31,6 +37,7 @@
   :pathname "tests/"
   :serial t
   :components ((:file "package")
+               (:file "test-run")
                (:file "protocol-tests")
                (:file "server-tests")
                (:file "compiler-tests")
@@ -38,10 +45,13 @@
                (:file "e2e-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and the
   ;; Makefile's test-lisp, which exits nonzero on an error) sees the failure.
+  ;; A batched-build fallback fails the test it happens in, or, outside any
+  ;; test, the check run last (see tests/test-run.lisp).
   :perform (test-op (o c)
-             (let ((report (uiop:symbol-call :parachute :test :acousma/tests)))
-               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
-                 (error "acousma/tests failed")))))
+             (let ((failed (uiop:symbol-call :acousma/test-run :run-named-suites
+                                             "acousma/tests")))
+               (when failed
+                 (error "~{~A~^, ~} failed" failed)))))
 
 (defsystem "acousma/realtime-tests"
   :description "Real-time smoke tests for Acousma. They open the audio device
@@ -88,10 +98,9 @@ generated from ugen metadata (run with one scratch synthdef cache)."
   :serial t
   :components ((:file "measure-tests")
                (:file "contract-tests"))
+  ;; Batched-build fallbacks are handled as in acousma/tests.
   :perform (test-op (o c)
-             (let ((measure (uiop:symbol-call :parachute :test :acousma/measure-tests))
-                   (contract (uiop:symbol-call :acousma/contract-tests :run)))
-               (unless (eq (uiop:symbol-call :parachute :status measure) :passed)
-                 (error "acousma/measure-tests failed"))
-               (unless (eq (uiop:symbol-call :parachute :status contract) :passed)
-                 (error "acousma/contract-tests failed")))))
+             (let ((failed (uiop:symbol-call :acousma/test-run :run-named-suites
+                                             "acousma/measure-tests" "acousma/contract-tests")))
+               (when failed
+                 (error "~{~A~^, ~} failed" failed)))))
