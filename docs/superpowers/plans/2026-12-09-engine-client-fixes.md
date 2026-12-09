@@ -221,3 +221,39 @@ Algorithm, in `adapter_pull`, using the existing `t_cb`:
 - [ ] **Step 2:** Confirm amd64 CI is green on the branch.
 - [ ] **Step 3: Owner's device check.** Give the owner the exact command to boot with `:driver :miniaudio`, play 1000 notes a second for 10 s, and print `(engine-status)` and the close line. Expected: no `:late` lines, late callbacks and likely underruns 0, and a `server-required-lead` that matches the device line on stderr. Wait for the owner's report.
 - [ ] **Step 4:** Commit any fixes, one per problem, each with a test.
+
+### Task 6: bounded node table (added after the final review)
+
+The client's `node-synthdefs` table grew by one entry per note (about 35 bytes; about 126 MB an hour at 1000 notes a second). The owner chose to fix it here, by scheduled free times. Nodes that end on their own wait for engine node-end reports (plan 3c).
+
+**Spec wording S5** (owner-approved). Add a bullet to "Nodes: ABI, lifecycle, voices and spawning", Lifecycle, right after "`(release n)` ends a note; `(free n)` stops immediately…":
+
+> - The client remembers each node's synthdef, so that `set-param` can check parameter names before anything is sent. The rules use scheduled times, not the time a command is sent. A node's free time is the time its `free` is scheduled for (the earliest, if it was freed more than once); a `free` with no time is scheduled for now. A `set-param` scheduled at or after the node's free time is refused with `unknown-node` before anything is sent, and so is any `set-param` sent once that free time has passed. A `free` scheduled at or after the node's free time, or sent once that time has passed, does nothing and returns nil: its goal is already met. `set-param` or `free` on a node `play` never started is refused with `unknown-node`. The client drops a node's entry once its free time has passed, so the table holds only nodes that are running and not yet past their free time. A node that ends on its own (its envelopes finish, or `:dur` releases it) stays in the table until the engine reports node ends (plan 3c).
+
+**Roadmap** (`docs/roadmap.md`, row 3c): after "`node-state`" in the lifecycle list, add: "node-end reports from the engine, so the client drops nodes that end on their own (envelopes, `:dur`), not only those freed by a timed `free`".
+
+**Files:**
+- Modify: `lisp/src/nodes.lisp`, `lisp/src/server.lisp` (the table and a free-time queue), `lisp/src/package.lisp` (export `unknown-node`), `docs/spec.md` (S5), `docs/roadmap.md`
+- Test: `lisp/tests/server-tests.lisp`
+
+**Interfaces:**
+- **`unknown-node`**: a new exported condition, a subclass of `error`, with `node` and `server` slots, and a docstring with an example.
+- **Free time:** each table entry records the node's earliest scheduled free time, in the client's engine-time seconds. A `free` with no time uses the client's current time.
+- **Dropping entries:** a priority queue ordered by free time. `play`, `set-param` and `free` drop the entries whose free time has passed, in amortised O(log n) per call.
+- **Node ids:** a node id is "started by `play`" when its client-id part is this server's and its counter is at most `server-node-counter`. This tells a dropped node (where `free` does nothing) from one never started (`unknown-node`), at no memory cost.
+- **`free` returns:** the command's future when it sends, nil when it does nothing.
+- **Speed:** the Task 1 limits still hold: under 50 µs median and 2 KB per play + free pair, measured by `play-cost-benchmark`.
+
+- [ ] **Step 1: Write failing tests:**
+  - **Bounded table:** 100,000 play + timed free pairs on a null server, rendering so the free times pass. At the end, the entry count is at most the number of notes whose free time has not yet passed.
+  - **`set-param` before the free time** is sent.
+  - **`set-param` at or after the free time** signals `unknown-node` and sends nothing.
+  - **Untimed `free`:** a later `set-param` signals `unknown-node`.
+  - **Two frees:** the earlier free time wins, and a second `free` scheduled at or after it returns nil and sends nothing.
+  - **`set-param` sent after the free time has passed**, even if scheduled earlier, signals `unknown-node`.
+  - **`free` after the free time has passed** returns nil and sends nothing.
+  - **Never started:** `set-param` and `free` on a node `play` never started signal `unknown-node`.
+- [ ] **Step 2: Run** `make test-lisp`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Add S5 to the spec and the roadmap line, and update the `play`, `set-param` and `free` docstrings.
+- [ ] **Step 4: Run** `make test`. Expected: PASS, including `play-cost-benchmark`.
+- [ ] **Step 5: Commit** `fix(client): the node table stays bounded; free after the free time is a no-op`.
