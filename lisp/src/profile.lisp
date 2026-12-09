@@ -6,9 +6,6 @@
 ;;;; server running, PROFILE-SETTING answers from *DEFAULT-PROFILE* and
 ;;;; *PROFILE-OVERRIDES*, so offline builds and tests see the same settings.
 
-(declaim (special *server*)
-         (ftype function server-profile server-profile-overrides server-alive-p))
-
 (defvar *server-profiles*
   '(:live         (:compile-jobs :auto :propagate :auto)
     :installation (:compile-jobs :auto :propagate :explicit))
