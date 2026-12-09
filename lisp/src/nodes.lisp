@@ -219,19 +219,27 @@ records the hashes sent. Synthdefs built in one batch share a path."
       (dolist (e entries) (setf (gethash (third e) (server-def-hashes server)) (second e))))))
 
 (defun ensure-synthdef-loaded (server synthdef)
-  "Builds SYNTHDEF for SERVER's block size and makes sure the engine binds
-its display name (SYNTHDEF-LIBRARY-NAME) to that build's hash, sending
-one LOAD_SYNTHDEF entry (and awaiting the reply) unless the hash last sent for that
-name on SERVER is this one. The engine keys libraries by hash: a hash it has
-loaded already is only rebound to the name, so a redefinition, a revert, a
-same-named synthdef from another package or another name with an identical
-body costs one cheap LOAD. The caller holds SERVER's load lock until it has
-sent the NEW_NODE that relies on the binding. Returns the library's path."
-  (multiple-value-bind (library hash)
-      (build-synthdef synthdef :block-size (server-block-size server))
-    (load-built-synthdefs server (list (list library hash))
-                          (list (synthdef-library-name synthdef)))
-    library))
+  "Makes sure the engine binds SYNTHDEF's display name (SYNTHDEF-LIBRARY-NAME)
+to its hash for SERVER's block size (MEMOIZED-SYNTHDEF-HASH), sending one
+LOAD_SYNTHDEF entry (and awaiting the reply) unless the hash last sent for
+that name on SERVER is this one; only then is it built (or found in the
+cache), under the current build environment snapshot. So when nothing
+changed this does no file-system, hashing or ASDF work. The engine keys
+libraries by hash: a hash it has loaded already is only rebound to the
+name, so a redefinition, a revert, a same-named synthdef from another
+package or another name with an identical body costs one cheap LOAD. The
+caller holds SERVER's load lock until it has sent the NEW_NODE that relies
+on the binding. Returns the hash."
+  (multiple-value-bind (hash env)
+      (memoized-synthdef-hash synthdef (server-block-size server))
+    (let* ((name (synthdef-library-name synthdef))
+           (loaded (gethash name (server-def-hashes server))))
+      (unless (and loaded (string= hash loaded))
+        (let ((library (build-synthdef-1 synthdef (server-block-size server)
+                                         (resolve-compile-jobs (profile-setting :compile-jobs))
+                                         :env env :hash hash)))
+          (load-built-synthdefs server (list (list library hash)) (list name))))
+      hash)))
 
 (defun ensure-synthdefs-loaded (server synthdefs)
   "ENSURE-SYNTHDEF-LOADED for several SYNTHDEFS at once: builds them with
@@ -301,7 +309,11 @@ recorded as a node of SYNTHDEF."
 for as soon as possible) and returns its node id. ARGS is a plist of
 parameter names and numbers, e.g. (:freq 440 :amp 0.1); the others keep
 their defaults. The synthdef is built for the server's block size and
-loaded first if needed (awaiting the load). Signals UNKNOWN-PARAM, before
+loaded first if needed (awaiting the load). A play that needs neither (this
+version of the synthdef is loaded on SERVER, and the build environment has
+not been read differently since) does no file-system, hashing or ASDF work:
+its hash is remembered per synthdef version and block size (see
+REFRESH-BUILD-ENVIRONMENT for when a change to the environment takes effect). Signals UNKNOWN-PARAM, before
 anything is sent, for a name the synthdef does not have. If the LOAD fails,
 no node is started and nothing more is sent: it signals
 SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
@@ -341,8 +353,12 @@ before anything is sent, for a name NODE's synthdef does not have."
 
 (defun free (node &key at (server *server*))
   "Frees NODE at time AT (as for PLAY): it outputs nothing from that sample
-on. Returns the command's future."
+on. Returns the command's future. Signals an error, before anything is sent,
+if NODE is not a node PLAY started on SERVER."
   (let ((server (current-server server)))
+    ;; The node stays in the client's table: a SET-PARAM sent after a timed
+    ;; FREE, for a time before it, is valid. (The table grows by one entry
+    ;; per node; it can be pruned once the engine reports node ends.)
     (node-synthdef server node)
     (multiple-value-bind (time frac) (wire-time server at)
       (send-command server :free-node node time frac))))

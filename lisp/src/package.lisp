@@ -57,6 +57,7 @@
    #:synthdef-hash
    #:build-synthdef
    #:build-synthdefs
+   #:refresh-build-environment
    #:build-statistics
    #:reset-build-statistics
    #:resolve-compile-jobs

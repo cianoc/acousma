@@ -2,9 +2,16 @@
 
 ;;;; Content hash, Odin build and the library cache.
 ;;;;
-;;;; Nothing here runs at compile or load time: the Odin version is asked for
-;;;; at first use (and forgotten before saving an image), the flags file is
-;;;; read when hashing.
+;;;; The build environment (the Odin flags file, the Odin path and version,
+;;;; and the default cache directory) is read into a snapshot, the current
+;;;; BUILD-ENVIRONMENT, at load time (if Odin can be run then), when a
+;;;; synthdef is defined or built, when a server boots, and by
+;;;; REFRESH-BUILD-ENVIRONMENT (spec, compiler step 8). Hashing and building
+;;;; use the snapshot, never the files. PLAY remembers each synthdef
+;;;; version's hash for each block size (MEMOIZED-SYNTHDEF-HASH), valid while
+;;;; the snapshot it was computed under is the current one, so a play that
+;;;; needs no build does no file-system, hashing or ASDF work. The snapshot
+;;;; is forgotten before saving an image.
 
 (defconstant +synth-abi-version+ 2
   "SYNTH_ABI_VERSION of engine/abi/abi.odin, which emitted code is built against.")
@@ -121,26 +128,26 @@ slower; this exists for the benchmark.")
 (defvar *odin-version* nil
   "(odin-path . version string), cached at first use by ODIN-VERSION.")
 
-(defun odin-version ()
+(defun odin-version (&key (path (odin-path)) recheck)
   "The version reported by `odin version` (e.g. \"dev-2026-12:709b1cf51\"),
-without the executable path Odin prints before it. Cached per Odin path."
-  (let ((path (odin-path)))
-    (if (equal path (car *odin-version*))
-        (cdr *odin-version*)
-        (multiple-value-bind (output error-output code)
-            (handler-case
-                (uiop:run-program (list (uiop:native-namestring path) "version")
-                                  :output :string :error-output :string :ignore-error-status t)
-              (error (e)
-                (error "Cannot run Odin (~A) to get its version: ~A~%Set ~S or ODIN_PATH."
-                       path e '*odin-path*)))
-          (unless (eql code 0)
-            (error "`~A version` failed (exit code ~D): ~A~A" path code output error-output))
-          (let* ((text (string-trim '(#\Space #\Tab #\Newline #\Return) output))
-                 (at (search " version " text))
-                 (version (if at (subseq text (+ at (length " version "))) text)))
-            (setf *odin-version* (cons path version))
-            version)))))
+without the executable path Odin prints before it, for the Odin executable
+PATH (default: ODIN-PATH). Cached per Odin path; RECHECK true runs Odin again."
+  (if (and (not recheck) (equal path (car *odin-version*)))
+      (cdr *odin-version*)
+      (multiple-value-bind (output error-output code)
+          (handler-case
+              (uiop:run-program (list (uiop:native-namestring path) "version")
+                                :output :string :error-output :string :ignore-error-status t)
+            (error (e)
+              (error "Cannot run Odin (~A) to get its version: ~A~%Set ~S or ODIN_PATH."
+                     path e '*odin-path*)))
+        (unless (eql code 0)
+          (error "`~A version` failed (exit code ~D): ~A~A" path code output error-output))
+        (let* ((text (string-trim '(#\Space #\Tab #\Newline #\Return) output))
+               (at (search " version " text))
+               (version (if at (subseq text (+ at (length " version "))) text)))
+          (setf *odin-version* (cons path version))
+          version))))
 
 (defun odin-version-save-hook ()
   "Forgets the cached Odin version before saving an image (the image may run
@@ -156,12 +163,116 @@ with another Odin)."
   (format nil "~A-~A" (target-os)
           #+arm64 "arm64" #+x86-64 "amd64" #-(or arm64 x86-64) (error "Unsupported architecture.")))
 
+(defvar *odin-flags-file* nil
+  "The Odin flags file builds use (one flag per line, see PARSE-ODIN-FLAGS).
+NIL means tools/odin-flags-<os> under the repository. Read with the rest of
+the build environment (see REFRESH-BUILD-ENVIRONMENT); for tests.")
+
 (defun odin-flags-file ()
-  (merge-pathnames (format nil "tools/odin-flags-~A" (target-os)) (repository-root)))
+  "The Odin flags file: *ODIN-FLAGS-FILE*, else this platform's
+tools/odin-flags-<os> under the repository."
+  (or *odin-flags-file*
+      (merge-pathnames (format nil "tools/odin-flags-~A" (target-os)) (repository-root))))
 
 (defun odin-flags-text ()
-  "The raw text of this platform's Odin flags file."
+  "The raw text of the Odin flags file (ODIN-FLAGS-FILE), read now."
   (uiop:read-file-string (odin-flags-file) :external-format :utf-8))
+
+;;; The build environment snapshot
+
+(defstruct (build-environment (:constructor %make-build-environment)
+                              (:copier nil))
+  "What builds read from outside Lisp, read at once (READ-BUILD-ENVIRONMENT)."
+  (flags-file nil :read-only t)         ; the flags file's path
+  (flags-text "" :read-only t)          ; its raw text, part of the hash
+  (odin-path nil :read-only t)          ; the Odin executable builds run
+  (odin-version "" :read-only t)        ; its version, part of the hash
+  (cache-home nil :read-only t))        ; the cache directory when
+                                        ; *SYNTHDEF-CACHE-DIRECTORY* is NIL
+
+(defvar *build-environment* nil
+  "The current BUILD-ENVIRONMENT snapshot, or NIL before the first read.
+Replaced (never bound) by READ-BUILD-ENVIRONMENT, and only when something
+in it changed, so a memoized hash computed under it stays valid.")
+
+(defvar *build-environment-read-hook* nil
+  "Test only: NIL, or a function of no arguments called at the start of every
+read of the build environment (READ-BUILD-ENVIRONMENT), so tests can count
+the reads.")
+
+(defun same-build-environment-p (a b)
+  (and a b
+       (equal (build-environment-flags-file a) (build-environment-flags-file b))
+       (string= (build-environment-flags-text a) (build-environment-flags-text b))
+       (equal (build-environment-odin-path a) (build-environment-odin-path b))
+       (string= (build-environment-odin-version a) (build-environment-odin-version b))
+       (equal (build-environment-cache-home a) (build-environment-cache-home b))))
+
+(defun read-build-environment (&key recheck-odin)
+  "Reads the build environment now: the flags file (ODIN-FLAGS-FILE), the
+Odin path (ODIN-PATH) and its version (cached per path unless RECHECK-ODIN),
+and the default cache directory. Makes it the current snapshot, unless it
+equals the current one, which is kept (so memoized hashes stay valid).
+Returns the current snapshot. Called at load time, by DEFINE-SYNTHDEF,
+by every build entry point, by BOOT and by REFRESH-BUILD-ENVIRONMENT."
+  (when *build-environment-read-hook*
+    (funcall *build-environment-read-hook*))
+  (let* ((flags-file (odin-flags-file))
+         (path (odin-path))
+         (new (%make-build-environment
+               :flags-file flags-file
+               :flags-text (uiop:read-file-string flags-file :external-format :utf-8)
+               :odin-path path
+               :odin-version (odin-version :path path :recheck recheck-odin)
+               :cache-home (uiop:xdg-cache-home "acousma" "synthdefs")))
+         (old *build-environment*))
+    (if (same-build-environment-p old new)
+        old
+        (setf *build-environment* new))))
+
+(defun read-build-environment-if-possible (&key recheck-odin)
+  "READ-BUILD-ENVIRONMENT, for DEFINE-SYNTHDEF, BOOT and loading, none of
+which needs Odin: if the read fails (Odin cannot be run, say), forgets the
+snapshot instead, so the next hash reads it again and signals then."
+  (handler-case (read-build-environment :recheck-odin recheck-odin)
+    (error () (setf *build-environment* nil))))
+
+(defun current-build-environment ()
+  "The current build environment snapshot, read now if there is none."
+  (or *build-environment* (read-build-environment)))
+
+(defun build-environment-plist (env)
+  (list :flags-file (build-environment-flags-file env)
+        :flags (build-environment-flags-text env)
+        :odin-path (build-environment-odin-path env)
+        :odin-version (build-environment-odin-version env)
+        :cache-directory (synthdef-cache-directory env)))
+
+(defun refresh-build-environment ()
+  "Reads the build environment again now: the Odin flags file, the Odin path
+and version (running `odin version`), and the cache directory. Returns it as
+a plist (:FLAGS-FILE :FLAGS :ODIN-PATH :ODIN-VERSION :CACHE-DIRECTORY).
+
+It is otherwise read only when a synthdef is defined or built and when a
+server boots: PLAY uses the snapshot taken then, so a change made in
+between (an edited flags file, another Odin) takes effect at the next of
+those or at this call; until then plays keep the version already loaded.
+A synthdef whose hash changes is built and loaded again at its next PLAY.
+
+Example, after editing tools/odin-flags-darwin:
+  (refresh-build-environment)
+  => (:FLAGS-FILE #P\"/.../tools/odin-flags-darwin\" :FLAGS \"-o:speed...\"
+      :ODIN-PATH \"odin\" :ODIN-VERSION \"dev-2026-12:709b1cf51\"
+      :CACHE-DIRECTORY #P\"/Users/me/.cache/acousma/synthdefs/\")
+  (play 'test-tone)   ; built with the new flags, then played"
+  (build-environment-plist (read-build-environment :recheck-odin t)))
+
+(defun build-environment-save-hook ()
+  "Forgets the build environment before saving an image (the image may run
+elsewhere); the first use there reads it again."
+  (setf *build-environment* nil))
+
+(pushnew 'build-environment-save-hook sb-ext:*save-hooks*)
 
 (defun parse-odin-flags (text)
   "The flags in the flags-file TEXT: one per line, skipping blank lines and
@@ -171,8 +282,9 @@ lines whose first non-blank character is #."
         unless (or (zerop (length flag)) (char= (char flag 0) #\#))
           collect flag))
 
-(defun synthdef-hash-input (name block-size flags-text)
-  "What the content hash covers. Not the synthdef's name: identical bodies
+(defun synthdef-hash-input (name block-size env)
+  "What the content hash covers, with the Odin version and flags of the build
+environment ENV. Not the synthdef's name: identical bodies
 under different names share one library. Printed with standard syntax but
 not readably, so a base-string (as FORMAT makes) and a character string with
 the same characters print alike, and a NaN or infinity in the IR prints
@@ -188,8 +300,8 @@ instead of signalling PRINT-NOT-READABLE."
                :vectorize (and *simd* *vectorize-across-time* t)
                :simd (and *simd* t)
                :abi +synth-abi-version+
-               :odin (odin-version)
-               :flags flags-text
+               :odin (build-environment-odin-version env)
+               :flags (build-environment-flags-text env)
                :block-size block-size
                :target (target-string)))))))
 
@@ -199,15 +311,76 @@ SHA-256 of its graph IR, the fingerprint (version, inputs and body) of every
 ugen it inlines, *COMPILER-VERSION*,
 *VECTORIZE-ACROSS-TIME*, *SIMD* (the :simd build option), the ABI version, the Odin
 version, the flags file, the block size and the target. The name is not
-part of it, so identical bodies under different names have one hash."
+part of it, so identical bodies under different names have one hash. The
+Odin version and flags file are those of the current build environment
+(see REFRESH-BUILD-ENVIRONMENT).
+
+Example: (synthdef-hash 'test-tone 64) => \"8130af675d3ab4e7...\""
   (check-type block-size (integer 1))
-  (sha-256-hex (synthdef-hash-input name block-size (odin-flags-text))))
+  (sha-256-hex (synthdef-hash-input name block-size (current-build-environment))))
+
+;;; PLAY's memo: each synthdef version's hash for each block size.
+
+(defstruct (hash-memo (:constructor make-hash-memo
+                          (block-size hash environment simd vectorize compiler-version))
+                      (:copier nil) (:predicate nil))
+  "SYNTHDEF-HASH of one synthdef object for BLOCK-SIZE, as computed under the
+build ENVIRONMENT snapshot and the hash inputs bound in Lisp."
+  (block-size 0 :type fixnum :read-only t)
+  (hash "" :type simple-string :read-only t)
+  (environment nil :read-only t)
+  (simd nil :read-only t)
+  (vectorize nil :read-only t)
+  (compiler-version nil :read-only t))
+
+(defvar *hash-memo* (make-hash-table :test 'eq :weakness :key :synchronized t)
+  "Synthdef object (weak, EQ) -> list of HASH-MEMO, at most one per block
+size. A redefinition or a propagation installs a new synthdef object, so
+an older version's entry is never found for it.")
+
+(declaim (inline hash-memo-valid-p))
+(defun hash-memo-valid-p (memo)
+  "True if MEMO was computed under the current build environment snapshot
+and the current values of the hash inputs bound in Lisp."
+  (let ((env (hash-memo-environment memo)))
+    (and env
+         (eq env *build-environment*)
+         (eq (hash-memo-simd memo) (and *simd* t))
+         (eq (hash-memo-vectorize memo) (and *simd* *vectorize-across-time* t))
+         (eq (hash-memo-compiler-version memo) *compiler-version*))))
+
+(defun memoized-synthdef-hash (synthdef block-size)
+  "SYNTHDEF-HASH of SYNTHDEF (a synthdef object) for BLOCK-SIZE, remembered
+for that object and block size while the build environment snapshot and the
+hash inputs bound in Lisp (*SIMD*, *VECTORIZE-ACROSS-TIME*,
+*COMPILER-VERSION*) are unchanged. A valid entry costs no file-system,
+hashing or ASDF work and conses nothing. Otherwise the hash is computed from
+the current snapshot (read only if there is none) and remembered. Returns
+the hash and the snapshot it was computed under."
+  (declare (type fixnum block-size))
+  (let ((memo (find block-size (the list (gethash synthdef *hash-memo*))
+                    :key #'hash-memo-block-size :test #'eql)))
+    (if (and memo (hash-memo-valid-p memo))
+        (values (hash-memo-hash memo) (hash-memo-environment memo))
+        (let* ((env (current-build-environment))
+               (hash (coerce (sha-256-hex (synthdef-hash-input synthdef block-size env))
+                             'simple-string))
+               (memo (make-hash-memo block-size hash env (and *simd* t)
+                                     (and *simd* *vectorize-across-time* t)
+                                     *compiler-version*)))
+          (sb-ext:with-locked-hash-table (*hash-memo*)
+            (setf (gethash synthdef *hash-memo*)
+                  (cons memo (remove block-size (gethash synthdef *hash-memo*)
+                                     :key #'hash-memo-block-size))))
+          (values hash env)))))
 
 ;;; Building
 
-(defun synthdef-cache-directory ()
+(defun synthdef-cache-directory (&optional (env (current-build-environment)))
+  "The cache directory: *SYNTHDEF-CACHE-DIRECTORY*, else the default one of the
+build environment ENV (the XDG cache home's acousma/synthdefs/)."
   (uiop:ensure-directory-pathname
-   (or *synthdef-cache-directory* (uiop:xdg-cache-home "acousma" "synthdefs"))))
+   (or *synthdef-cache-directory* (build-environment-cache-home env))))
 
 (defun default-block-size ()
   "The block size of the running server, else 64 (the engine's default)."
@@ -288,17 +461,18 @@ last RESET-BUILD-STATISTICS."
     (setf *build-max-running* *build-running*))
   nil)
 
-(defun run-odin-build (&key dir source library name flags-text extra-flags limit)
+(defun run-odin-build (&key dir source library name flags-text odin-path extra-flags limit)
   "Runs `odin build` on the package directory DIR, whose source is the file
 SOURCE (named in errors), at low priority on one thread with at most LIMIT
 builds running in the process, and renames the result to LIBRARY (a path in
-DIR) once complete. NAME is what a SYNTH-BUILD-ERROR names; EXTRA-FLAGS
-follow the flags of FLAGS-TEXT. Returns LIBRARY."
+DIR) once complete, with the Odin executable ODIN-PATH. NAME is what a
+SYNTH-BUILD-ERROR names; EXTRA-FLAGS follow the flags of FLAGS-TEXT. Returns
+LIBRARY."
   (let* ((scratch (merge-pathnames (format nil "build-~A.~A" (scratch-suffix) (shared-library-extension))
                                    dir))
          (flags (parse-odin-flags flags-text))
          (command (append (priority-command)
-                          (list (uiop:native-namestring (odin-path))
+                          (list (uiop:native-namestring odin-path)
                                 "build" (uiop:native-namestring dir))
                           (unless (member "-build-mode:dll" flags :test #'string=)
                             (list "-build-mode:dll"))
@@ -357,10 +531,11 @@ that exists. Both are written only once their library is complete."
                (plusp (length relative))
                (probe-file (merge-pathnames relative (synthdef-cache-directory))))))))
 
-(defun build-synthdef-1 (name block-size limit)
-  "The build behind BUILD-SYNTHDEF and BUILD-SYNTHDEFS. Builds synthdef NAME
-for BLOCK-SIZE, with at most LIMIT builds running in the process, and
-returns the library's path:
+(defun build-synthdef-1 (name block-size limit &key (env (current-build-environment)) hash)
+  "The build behind BUILD-SYNTHDEF, BUILD-SYNTHDEFS and PLAY. Builds synthdef
+NAME for BLOCK-SIZE under the build environment snapshot ENV (default: the
+current one; nothing is read from files to hash), with at most LIMIT builds
+running in the process, and returns the library's path:
 <cache>/<hash>/synth.<ext>, and the hash as a second value. When the hash
 is cached (see CACHED-LIBRARY: its own library, or a batch library holding
 it) that library is returned without building, so identical bodies under
@@ -368,10 +543,11 @@ different names share one build. Otherwise writes <cache>/<hash>/synth.odin
 and runs `odin build` (at low priority, one thread); a failure signals
 SYNTH-BUILD-ERROR with Odin's output. The library appears under its final
 name only once complete. Its descriptor's name is the hash, so the library
-holds no user-chosen name."
+holds no user-chosen name. HASH, if given, is the synthdef's hash under ENV
+(as MEMOIZED-SYNTHDEF-HASH gives it), so it is not computed again."
   (let* ((synthdef (find-synthdef name))
-         (flags-text (odin-flags-text))
-         (hash (sha-256-hex (synthdef-hash-input synthdef block-size flags-text)))
+         (flags-text (build-environment-flags-text env))
+         (hash (or hash (sha-256-hex (synthdef-hash-input synthdef block-size env))))
          (dir (hash-directory hash))
          (library (merge-pathnames (format nil "synth.~A" (shared-library-extension)) dir)))
     (let ((cached (cached-library hash)))
@@ -391,6 +567,7 @@ holds no user-chosen name."
          (write-string (synthdef-source-extra synthdef) s))))
       (values (run-odin-build :dir dir :source source :library library
                               :name (%synthdef-name synthdef) :flags-text flags-text
+                              :odin-path (build-environment-odin-path env)
                               :extra-flags (and *build-flags-hook*
                                                 (funcall *build-flags-hook* (%synthdef-name synthdef)))
                               :limit limit)
@@ -399,7 +576,8 @@ holds no user-chosen name."
 ;;; Batches
 
 (defun %build-batch (names &key (block-size (default-block-size)) path
-                             (limit (resolve-compile-jobs (profile-setting :compile-jobs))))
+                             (limit (resolve-compile-jobs (profile-setting :compile-jobs)))
+                             (env (current-build-environment)))
   "Builds one library holding every synthdef in NAMES (distinct hashes) and
 returns its path. Each descriptor's name and hash are that synthdef's own
 hash, as BUILD-SYNTHDEF gives it, and its package-level identifiers are
@@ -410,18 +588,19 @@ nothing else. Always builds, with at most LIMIT builds running in the
 process. In the cache (PATH NIL), once the library is complete, records it
 for each hash (see CACHED-LIBRARY), so a later build of any of them is a
 cache hit. A failure signals SYNTH-BUILD-ERROR naming the batch. Called by
-BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
+BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch.
+ENV is the build environment snapshot to hash and build with."
   (check-type block-size (integer 1))
   (let* ((synthdefs (mapcar #'find-synthdef names))
-         (flags-text (odin-flags-text))
+         (flags-text (build-environment-flags-text env))
          (loop-irs (mapcar (lambda (d) (lower-to-loop-ir (%synthdef-ir d))) synthdefs))
-         (hashes (mapcar (lambda (d) (sha-256-hex (synthdef-hash-input d block-size flags-text)))
+         (hashes (mapcar (lambda (d) (sha-256-hex (synthdef-hash-input d block-size env)))
                          synthdefs))
          (key (sha-256-hex (format nil "~{~A~}" hashes)))
          (library (if path
                       (merge-pathnames path)
                       (merge-pathnames (format nil "~A/synth.~A" key (shared-library-extension))
-                                       (synthdef-cache-directory))))
+                                       (synthdef-cache-directory env))))
          (dir (make-pathname :name nil :type nil :version nil :defaults library))
          (source (merge-pathnames "synth.odin" dir)))
     (ensure-directories-exist dir)
@@ -447,6 +626,7 @@ BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
     (run-odin-build :dir dir :source source :library library
                     :name (format nil "batch of ~{~S~^ ~}" (mapcar #'%synthdef-name synthdefs))
                     :flags-text flags-text
+                    :odin-path (build-environment-odin-path env)
                     :extra-flags (and *build-flags-hook*
                                       (remove-duplicates
                                        (loop for d in synthdefs
@@ -459,3 +639,6 @@ BUILD-SYNTHDEFS; *BUILD-FLAGS-HOOK*'s flags for every name apply to the batch."
           (ensure-directories-exist (hash-directory hash))
           (write-file-atomically (batch-record-file hash) relative))))
     library))
+
+;;; Read once at load time, if Odin can be run (else at first use).
+(read-build-environment-if-possible)

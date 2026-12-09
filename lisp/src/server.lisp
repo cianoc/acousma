@@ -187,6 +187,7 @@ The low-level protocol layer: a NEW_NODE or LOAD_SYNTHDEF sent with it
 bypasses PLAY's rule (a node never starts on a version the client has not
 successfully loaded on that server) and does not update the client's record
 of loaded versions (nodes.lisp)."
+  (declare (dynamic-extent fields))
   (bt2:with-lock-held ((server-send-lock server))
     (let* ((id (incf (server-next-id server)))
            (octets (apply #'encode-command type id fields))
@@ -333,6 +334,8 @@ ENGINE-GONE instead of waiting forever."
 (defun plusp-length (string)
   (plusp (length string)))
 
+(declaim (ftype function read-build-environment-if-possible)) ; compiler/build.lisp
+
 (defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device
                   (profile :live) (overrides '()))
   "Starts an engine process, connects to it and says HELLO. Returns the
@@ -343,13 +346,18 @@ default device. Signals ENGINE-START-FAILED if the engine does not start
 (the engine's message lists the device names when DEVICE matches none, or
 several). PROFILE is a key of *SERVER-PROFILES* and OVERRIDES a plist of
 that profile's settings (see PROFILE-SETTING); an unknown one is an error
-naming the valid ones."
+naming the valid ones. Reads the build environment (see
+REFRESH-BUILD-ENVIRONMENT)."
   (check-type driver (member :miniaudio :null))
   (check-profile-overrides profile overrides)
   (check-type device (or null (and string (satisfies plusp-length))))
   (when (and device (not (eq driver :miniaudio)))
     (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
   (load-client-library)
+  ;; The build environment, Odin's version included (see
+  ;; REFRESH-BUILD-ENVIRONMENT); the engine does not need Odin, so a failed
+  ;; read is not an error here.
+  (read-build-environment-if-possible :recheck-odin t)
   (let ((engine (uiop:native-namestring (engine-path)))
         (name (next-shm-name)))
     (unless (probe-file engine)

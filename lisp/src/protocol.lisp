@@ -50,26 +50,59 @@
     (sb-kernel:make-double-float (if (logbitp 31 hi) (- hi (ash 1 32)) hi)
                                  (ldb (byte 32 0) u))))
 
-;;; Writer: an adjustable octet vector.
+;;; Writer. ENCODE-COMMAND sizes the message first, then fills one simple
+;;; octet vector in place, so a command conses that vector and nothing else
+;;; (a string with a non-ASCII character also conses its UTF-8 octets).
+;;; Each PUT- function writes at POS and returns the position after it.
 
-(defun put-uint (out value nbytes)
-  (dotimes (i nbytes)
-    (vector-push-extend (ldb (byte 8 (* 8 i)) value) out)))
+(deftype octets () '(simple-array (unsigned-byte 8) (*)))
 
-(defun put-u8 (out v) (check-type v (unsigned-byte 8)) (put-uint out v 1))
-(defun put-u16 (out v) (check-type v (unsigned-byte 16)) (put-uint out v 2))
-(defun put-u32 (out v) (check-type v (unsigned-byte 32)) (put-uint out v 4))
-(defun put-u64 (out v) (check-type v (unsigned-byte 64)) (put-uint out v 8))
-(defun put-i64 (out v) (check-type v (signed-byte 64)) (put-uint out (ldb (byte 64 0) v) 8))
-(defun put-f64 (out v) (check-type v real) (put-uint out (double-bits v) 8))
+(declaim (inline put-uint))
+(defun put-uint (out pos value nbytes)
+  "Writes the NBYTES low bytes of the integer VALUE (two's complement, so a
+negative VALUE is written as its unsigned pattern) little-endian at POS."
+  (declare (type octets out) (type fixnum pos nbytes) (type integer value))
+  (dotimes (i nbytes (+ pos nbytes))
+    (setf (aref out (+ pos i)) (ldb (byte 8 (* 8 i)) value))))
 
-(defun put-str (out s)
-  (let ((octets (sb-ext:string-to-octets (if (pathnamep s) (uiop:native-namestring s) s)
-                                         :external-format :utf-8)))
-    (unless (<= (length octets) #xffff)
-      (error "String of ~D UTF-8 bytes is too long for the wire (max 65535)." (length octets)))
-    (put-u16 out (length octets))
-    (loop for b across octets do (vector-push-extend b out))))
+(defun put-u8 (out pos v) (check-type v (unsigned-byte 8)) (put-uint out pos v 1))
+(defun put-u16 (out pos v) (check-type v (unsigned-byte 16)) (put-uint out pos v 2))
+(defun put-u32 (out pos v) (check-type v (unsigned-byte 32)) (put-uint out pos v 4))
+(defun put-u64 (out pos v) (check-type v (unsigned-byte 64)) (put-uint out pos v 8))
+(defun put-i64 (out pos v) (check-type v (signed-byte 64)) (put-uint out pos v 8))
+
+(defun put-f64 (out pos v)
+  "Writes the binary64 bit pattern of the real V (converted to double-float)."
+  (check-type v real)
+  (let ((d (float v 1d0)))
+    (put-uint out (put-uint out pos (sb-kernel:double-float-low-bits d) 4)
+              (sb-kernel:double-float-high-bits d) 4)))
+
+(defun wire-string (s)
+  "S (a string, or a pathname as its native namestring) as PUT-STR writes it:
+S itself when every character is ASCII (so it is written without consing),
+else its UTF-8 octets. Signals an error if that is over 65535 bytes."
+  (let* ((s (if (pathnamep s) (uiop:native-namestring s) s))
+         (w (if (and (stringp s) (every (lambda (c) (< (char-code c) 128)) s))
+                s
+                (sb-ext:string-to-octets s :external-format :utf-8))))
+    (unless (<= (length w) #xffff)
+      (error "String of ~D UTF-8 bytes is too long for the wire (max 65535)." (length w)))
+    w))
+
+(defun wire-string-size (w)
+  "The bytes PUT-STR writes for W (from WIRE-STRING): its u16 length and its bytes."
+  (+ 2 (length w)))
+
+(defun put-str (out pos w)
+  "Writes W (from WIRE-STRING) as a u16 byte length followed by its UTF-8 bytes."
+  (declare (type octets out) (type fixnum pos))
+  (let ((n (length w)))
+    (setf pos (put-u16 out pos n))
+    (etypecase w
+      (string (dotimes (i n) (setf (aref out (+ pos i)) (char-code (char w i)))))
+      (octets (replace out w :start1 pos)))
+    (+ pos n)))
 
 (defun render-format-code (format)
   (case format
@@ -92,43 +125,72 @@ keyword; FIELDS are, in order:
 
 PARAMS is a flat list of alternating parameter index and value, e.g. (0 220).
 TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
-accepts any real and is converted to double-float."
+accepts any real and is converted to double-float. Conses only the vector
+returned (and the UTF-8 octets of a string with a non-ASCII character)."
+  (declare (dynamic-extent fields))
   (let* ((code (command-type-code type))
-         (out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
          (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0))))
     (unless (= (length fields) arity)
-      (error "Command ~S takes ~D field~:P, got ~D: ~S." type arity (length fields) fields))
+      (error "Command ~S takes ~D field~:P, got ~D: ~S." type arity (length fields)
+             (copy-list fields)))
     (check-type request-id (unsigned-byte 64))
-    (put-u32 out 0)                     ; size, patched below
-    (put-u16 out code)
-    (put-u16 out 0)                     ; flags
-    (put-u64 out request-id)
     (destructuring-bind (&optional a b c d e) fields
-      (ecase code
-        (1 (put-u32 out a))
+      ;; Checked, and the strings prepared, before sizing.
+      (case code
         (2 (check-type a cons)
          (unless (and (<= 1 (length a) #xffff)
                       (every (lambda (entry) (and (listp entry) (= (length entry) 3))) a))
            (error "LOAD_SYNTHDEF entries must be a list of 1 to 65535 (path descriptor display-name): ~S." a))
-         (put-u16 out (length a))
-         (dolist (entry a)
-           (dolist (field entry) (put-str out field))))
+         (setf a (mapcar (lambda (entry) (mapcar #'wire-string entry)) a)))
         (3 (check-type e list)
          (unless (evenp (length e))
            (error "NEW_NODE parameters must alternate index and value: ~S." e))
-         (put-u64 out a) (put-str out b) (put-i64 out c) (put-f64 out d)
-         (put-u16 out (/ (length e) 2))
-         (loop for (index value) on e by #'cddr
-               do (put-u16 out index) (put-f64 out value)))
-        (4 (put-u64 out a) (put-i64 out b) (put-f64 out c) (put-u16 out d) (put-f64 out e))
-        (5 (put-u64 out a) (put-i64 out b) (put-f64 out c))
-        (6 (put-i64 out a) (put-str out b) (put-u8 out (render-format-code c)))
-        (7)))
-    (let ((result (make-array (length out) :element-type '(unsigned-byte 8))))
-      (replace result out)
-      (let ((size (length result)))
-        (dotimes (i 4) (setf (aref result i) (ldb (byte 8 (* 8 i)) size))))
-      result)))
+         (setf b (wire-string b)))
+        (6 (setf b (wire-string b))))
+      (let* ((size (+ +header-size+
+                      (ecase code
+                        (1 4)
+                        (2 (+ 2 (loop for entry in a
+                                      sum (loop for w in entry sum (wire-string-size w)))))
+                        (3 (+ 8 (wire-string-size b) 8 8 2 (* 10 (floor (length e) 2))))
+                        (4 34)
+                        (5 24)
+                        (6 (+ 8 (wire-string-size b) 1))
+                        (7 0))))
+             (out (make-array size :element-type '(unsigned-byte 8)))
+             (pos 0))
+        (declare (type fixnum pos))
+        (setf pos (put-u32 out pos size))
+        (setf pos (put-u16 out pos code))
+        (setf pos (put-u16 out pos 0))  ; flags
+        (setf pos (put-u64 out pos request-id))
+        (ecase code
+          (1 (setf pos (put-u32 out pos a)))
+          (2 (setf pos (put-u16 out pos (length a)))
+           (dolist (entry a)
+             (dolist (w entry) (setf pos (put-str out pos w)))))
+          (3 (setf pos (put-u64 out pos a))
+           (setf pos (put-str out pos b))
+           (setf pos (put-i64 out pos c))
+           (setf pos (put-f64 out pos d))
+           (setf pos (put-u16 out pos (floor (length e) 2)))
+           (loop for (index value) on e by #'cddr
+                 do (setf pos (put-u16 out pos index))
+                    (setf pos (put-f64 out pos value))))
+          (4 (setf pos (put-u64 out pos a))
+           (setf pos (put-i64 out pos b))
+           (setf pos (put-f64 out pos c))
+           (setf pos (put-u16 out pos d))
+           (setf pos (put-f64 out pos e)))
+          (5 (setf pos (put-u64 out pos a))
+           (setf pos (put-i64 out pos b))
+           (setf pos (put-f64 out pos c)))
+          (6 (setf pos (put-i64 out pos a))
+           (setf pos (put-str out pos b))
+           (setf pos (put-u8 out pos (render-format-code c))))
+          (7))
+        (assert (= pos size))
+        out))))
 
 ;;; Reader
 

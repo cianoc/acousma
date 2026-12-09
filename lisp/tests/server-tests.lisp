@@ -763,3 +763,191 @@ and COMMANDS each server's SERVER-NEXT-ID before the change."
       (remhash 'pb-c ac::*synthdefs*)
       (dolist (wav wavs) (uiop:delete-file-if-exists wav))
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+;;; PLAY's fast path (spec, compiler step 8): a play that needs no build
+;;; does no file-system, hashing or ASDF work. The synthdef version's hash
+;;; for each block size is remembered, valid while the build environment
+;;; snapshot it was computed under is the current one.
+
+(defmacro with-play-scratch ((cache name) &body body)
+  "BODY with *SYNTHDEF-CACHE-DIRECTORY* bound to the fresh directory CACHE
+(build/test-lisp-NAME-<pid>/), deleted afterwards."
+  `(let* ((,cache (merge-pathnames (format nil "build/test-lisp-~A-~D/" ,name
+                                           (cffi:foreign-funcall "getpid" :int))
+                                   (ac:repository-root)))
+          (ac:*synthdef-cache-directory* ,cache))
+     (unwind-protect (progn ,@body)
+       (uiop:delete-directory-tree ,cache :validate t :if-does-not-exist :ignore))))
+
+(defun reap-freed-nodes (server wav)
+  "Renders two blocks on the null SERVER, so the engine forgets the nodes
+freed so far (it holds at most 1024)."
+  (ac:await (ac:send-command server :render
+                             (+ (* 2 (ac:server-block-size server))
+                                (bt2:with-lock-held ((ac::server-timing-lock server))
+                                  (getf (ac::%ac-timing (ac::server-handle server)) :sample-time)))
+                             (uiop:native-namestring wav) :f64)
+            :timeout 10))
+
+(defun percentile (sorted p)
+  "The P-th percentile (0 < P <= 1) of the sorted vector SORTED, nearest rank."
+  (aref sorted (max 0 (1- (ceiling (* p (length sorted)))))))
+
+(define-test play-cost-benchmark
+  ;; 2000 PLAY + FREE pairs of an already loaded synthdef, each pair timed
+  ;; on its own with the client's monotonic clock, after 100 warm-up pairs.
+  ;; The median is asserted locally (reported only under CI); p99 and the
+  ;; maximum are reported. Bytes consed per pair are asserted everywhere.
+  (define-test-tone)
+  (with-play-scratch (cache "play-cost")
+    (let ((wav (scratch-wav "play-cost"))
+          (args '(:freq 440d0 :amp 0.1d0))
+          (pairs 2000)
+          (segment 500))
+      (unwind-protect
+           (with-null-server (s)
+             (dotimes (i 100)
+               (ac:free (ac:play 'test-tone :args args :server s) :server s))
+             (reap-freed-nodes s wav)
+             (let ((times (make-array pairs :element-type '(unsigned-byte 64)))
+                   (bytes 0))
+               (loop for start from 0 below pairs by segment
+                     do (let ((before (sb-ext:get-bytes-consed))
+                              (last nil))
+                          (loop for i from start below (min pairs (+ start segment))
+                                do (let ((t0 (ac::%ac-host-now-ns)))
+                                     (setf last (ac:free (ac:play 'test-tone :args args :server s)
+                                                         :server s))
+                                     (setf (aref times i) (- (ac::%ac-host-now-ns) t0))))
+                          ;; Every reply of the segment handled (they arrive in order).
+                          (ac:await last :timeout 10)
+                          (incf bytes (- (sb-ext:get-bytes-consed) before)))
+                        (reap-freed-nodes s wav))
+               (let* ((sorted (sort (copy-seq times) #'<))
+                      (median-us (/ (percentile sorted 1/2) 1000d0))
+                      (p99-us (/ (percentile sorted 99/100) 1000d0))
+                      (max-us (/ (aref sorted (1- pairs)) 1000d0))
+                      (bytes-per-pair (/ bytes (float pairs 1d0))))
+                 (format t "~&play-cost-benchmark: per play + free pair: median ~,1F us, p99 ~,1F us, ~
+max ~,1F us, ~,1F bytes consed~%"
+                         median-us p99-us max-us bytes-per-pair)
+                 (if (uiop:getenv "CI")
+                     (format t "~&play-cost-benchmark: the median is not asserted on CI~%")
+                     (true (< median-us 50) "median ~,1F us per pair" median-us))
+                 (true (< bytes-per-pair 2048) "~,1F bytes consed per pair" bytes-per-pair))))
+        (uiop:delete-file-if-exists wav)))))
+
+(define-test play-no-environment-reads
+  ;; 100 plays of a loaded synthdef read nothing of the build environment.
+  (define-test-tone)
+  (with-play-scratch (cache "play-no-reads")
+    (with-null-server (s)
+      (ac:free (ac:play 'test-tone :server s) :server s)
+      (let ((reads 0))
+        (let ((ac::*build-environment-read-hook* (lambda () (incf reads))))
+          (dotimes (i 100)
+            (ac:free (ac:play 'test-tone :server s) :server s)))
+        (is = 0 reads "~D environment reads" reads)))))
+
+(define-test play-redefinition-reloads
+  ;; A new version of a synthdef is loaded by the next PLAY: a redefinition
+  ;; at once; a ugen change under :propagate :explicit once PROPAGATE-UGEN
+  ;; has run (until then plays keep the version already loaded).
+  (with-play-scratch (cache "play-redefine")
+    (unwind-protect
+         (let ((ac:*profile-overrides* '(:propagate :explicit)))
+           (eval '(ac:defugen pr-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pr-a ((level 1d0)) (out 0 (* level 0.5d0)))
+           (ac:defsynth pr-b ((level 1d0)) (out 0 (pr-inner level)))
+           (let ((s (ac:boot :driver :null :overrides '(:propagate :explicit))))
+             (unwind-protect
+                  (flet ((sent (thunk)
+                           (let ((commands (ac::server-next-id s)))
+                             (funcall thunk)
+                             (- (ac::server-next-id s) commands)))
+                         (loaded (name) (gethash name (ac::server-def-hashes s))))
+                    ;; A redefinition with another body.
+                    (ac:play 'pr-a :server s)
+                    (let ((old (loaded "pr-a")))
+                      (is = 1 (sent (lambda () (ac:play 'pr-a :server s))) "PLAY sent a LOAD")
+                      (ac:defsynth pr-a ((level 1d0)) (out 0 (* level 0.25d0)))
+                      (is = 2 (sent (lambda () (ac:play 'pr-a :server s))) "PLAY sent no LOAD")
+                      (true (and old (loaded "pr-a")))
+                      (isnt string= old (loaded "pr-a"))
+                      (is string= (ac:synthdef-hash 'pr-a 64) (loaded "pr-a")))
+                    ;; A ugen change, not propagated: plays keep the loaded version.
+                    (ac:play 'pr-b :server s)
+                    (let ((old (loaded "pr-b")))
+                      (eval '(ac:defugen pr-inner ((x)) (* 0.25d0 x)))
+                      (is = 1 (sent (lambda () (ac:play 'pr-b :server s))) "PLAY sent a LOAD")
+                      (is string= old (loaded "pr-b"))
+                      ;; PROPAGATE-UGEN loads the new version; PLAY then uses it.
+                      (is = 2 (sent (lambda ()
+                                      (ac:propagate-ugen 'pr-inner)
+                                      (ac:play 'pr-b :server s)))
+                          "not one LOAD and one NEW_NODE")
+                      (true (loaded "pr-b"))
+                      (isnt string= old (loaded "pr-b"))
+                      (is string= (ac:synthdef-hash 'pr-b 64) (loaded "pr-b"))
+                      (is = 1 (sent (lambda () (ac:play 'pr-b :server s))) "PLAY sent a LOAD")))
+               (ac:quit s))))
+      (remhash "PR-INNER" ac::*ugens*)
+      (remhash 'pr-a ac::*synthdefs*)
+      (remhash 'pr-b ac::*synthdefs*))))
+
+(define-test play-flags-change-after-refresh
+  ;; A change to the flags file takes effect at REFRESH-BUILD-ENVIRONMENT
+  ;; (or the next definition, build or boot), not at the next PLAY.
+  (with-play-scratch (cache "play-flags")
+    (let ((flags (merge-pathnames "odin-flags-copy" cache)))
+      (ensure-directories-exist flags)
+      (uiop:copy-file (ac::odin-flags-file) flags)
+      (unwind-protect
+           (let ((ac::*odin-flags-file* flags))
+             (define-test-tone)
+             (with-null-server (s)
+               (let ((builds (ac::odin-build-count)))
+                 (ac:play 'test-tone :server s)
+                 (is = 1 (- (ac::odin-build-count) builds))
+                 (let ((old (gethash "test-tone" (ac::server-def-hashes s))))
+                   (with-open-file (out flags :direction :output :if-exists :append)
+                     (format out "~&# a comment~%"))
+                   (ac:play 'test-tone :server s)
+                   (is = 1 (- (ac::odin-build-count) builds) "PLAY rebuilt")
+                   (is string= old (gethash "test-tone" (ac::server-def-hashes s)))
+                   (ac:refresh-build-environment)
+                   (ac:play 'test-tone :server s)
+                   (is = 2 (- (ac::odin-build-count) builds) "no rebuild after the refresh")
+                   (true (gethash "test-tone" (ac::server-def-hashes s)))
+                   (isnt string= old (gethash "test-tone" (ac::server-def-hashes s)))))))
+        ;; The default flags file again.
+        (ac:refresh-build-environment)))))
+
+(define-test play-two-block-sizes-memo
+  ;; One synthdef on servers at block sizes 64 and 128: two hashes, both
+  ;; remembered, so later plays on either read nothing of the environment.
+  (define-test-tone)
+  (with-play-scratch (cache "play-two-bs")
+    (let ((s64 (ac:boot :driver :null :block-size 64)))
+      (unwind-protect
+           (let ((s128 (ac:boot :driver :null :block-size 128)))
+             (unwind-protect
+                  (progn
+                    (ac:play 'test-tone :server s64)
+                    (ac:play 'test-tone :server s128)
+                    (let ((h64 (gethash "test-tone" (ac::server-def-hashes s64)))
+                          (h128 (gethash "test-tone" (ac::server-def-hashes s128)))
+                          (reads 0))
+                      (true (and h64 h128))
+                      (isnt string= h64 h128)
+                      (is string= (ac:synthdef-hash 'test-tone 64) h64)
+                      (is string= (ac:synthdef-hash 'test-tone 128) h128)
+                      (let ((ac::*build-environment-read-hook* (lambda () (incf reads))))
+                        (dotimes (i 10)
+                          (ac:play 'test-tone :server s64)
+                          (ac:play 'test-tone :server s128)))
+                      (is = 0 reads "~D environment reads" reads)
+                      (is string= h64 (gethash "test-tone" (ac::server-def-hashes s64)))
+                      (is string= h128 (gethash "test-tone" (ac::server-def-hashes s128)))))
+               (ac:quit s128)))
+        (ac:quit s64)))))
