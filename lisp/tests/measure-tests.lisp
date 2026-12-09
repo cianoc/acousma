@@ -1041,11 +1041,15 @@ compile (an undeclared identifier)."
                                               :internal t)
                          (append (subseq good 0 2) '(batch-broken) (subseq good 2))))
                 (before (getf (ac:build-statistics) :builds))
-                (c (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 4) nil)
-                     (ac:synth-build-errors (e) e))))
-           ;; The batch, then each of the five on its own.
+                (c (progn
+                     (ac:reset-build-statistics)
+                     (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 4) nil)
+                       (ac:synth-build-errors (e) e)))))
+           ;; The batch, then each of the five on its own, at most 4 at once.
            (is = 6 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
                (- (getf (ac:build-statistics) :builds) before))
+           (true (<= (getf (ac:build-statistics) :max-concurrent) 4)
+                 "max concurrent ~D" (getf (ac:build-statistics) :max-concurrent))
            (true c "no synth-build-errors")
            (when c
              (let ((failures (ac:synth-build-errors-failures c)))
