@@ -63,6 +63,6 @@ test_miniaudio_callback_matches_direct :: proc(t: ^testing.T) {
 	testing.expect_value(t, mismatches, 0)
 	testing.expect_value(t, miniaudio_callbacks(d), 8) // the 0-frame call returns at once
 	testing.expect_value(t, miniaudio_largest_callback(d), 4096)
-	testing.expect_value(t, adapter_overruns(&d.adapter), 0)
+	testing.expect_value(t, adapter_oversized_callbacks(&d.adapter), 0)
 	testing.expect_value(t, tm.sample_time + BS, d.control.engine.sample_time)
 }

@@ -41,7 +41,7 @@ import "engine:fpenv"
 //
 // RT side: miniaudio_data_callback and everything it calls are contextless and
 // never allocate, lock, wait, make system calls or print. Anomalies are counted
-// in atomics (Adapter.overruns: callbacks larger than max_callback_frames),
+// in atomics (Device_Counters.oversized_callbacks: callbacks larger than max_callback_frames),
 // reported on stderr by miniaudio_close.
 //
 // Lifecycle (control thread): miniaudio_open -> (control_init with
@@ -100,12 +100,13 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 		return false
 	}
 	d.opened = true
-	adapter_init(&d.adapter, channels, block_size, sample_rate)
 
 	pb: Ma_Device_Side
 	ma_info_device_get_side(dev, .playback, &pb)
 	period := int(pb.internal_period_frames)
 	periods := int(pb.internal_periods)
+	// A period or period count the device does not report (0) becomes block_size and 2 in adapter_init.
+	adapter_init(&d.adapter, channels, block_size, sample_rate, period_frames = period, periods = periods)
 	estimated := period * periods
 	name := string(pb.name)
 
@@ -188,9 +189,12 @@ miniaudio_close :: proc(d: ^Miniaudio_Driver) {
 	miniaudio_stop(d)
 	ma.device_uninit(ma_device_ptr(&d.device))
 	d.opened = false
-	if n := adapter_overruns(&d.adapter); n > 0 {
-		eprintf("miniaudio: %d overruns (callbacks larger than %d frames; the excess was played as silence)", n, d.adapter.max_callback_frames)
-	}
+	cn := d.adapter.counters
+	eprintf(
+		"miniaudio: %d callbacks, %d late callbacks (gap over 1.5 periods), %d likely underruns, worst gap %.2f ms (estimates: miniaudio reports no xruns); %d oversized callbacks (larger than %d frames; the excess was played as silence)",
+		core.device_counter_read(&cn.callbacks), core.device_counter_read(&cn.late_callbacks), core.device_counter_read(&cn.likely_underruns),
+		f64(core.device_counter_read(&cn.worst_gap_ns)) / 1e6, adapter_oversized_callbacks(&d.adapter), d.adapter.max_callback_frames,
+	)
 	eprintf("miniaudio: closed after %d callbacks (largest %d frames)", miniaudio_callbacks(d), miniaudio_largest_callback(d))
 	adapter_destroy(&d.adapter)
 }

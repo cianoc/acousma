@@ -124,7 +124,7 @@ test_adapter_matches_direct :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, mismatches, 0)
 	testing.expect_value(t, want[2 * 19_999], f32(19_999)) // the ramp really ran
-	testing.expect_value(t, adapter_overruns(&a), 0)
+	testing.expect_value(t, adapter_oversized_callbacks(&a), 0)
 }
 
 @(test)
@@ -144,7 +144,7 @@ test_adapter_oversize_request :: proc(t: ^testing.T) {
 	for &v in out {v = 7}
 	adapter_pull(&a, out, n, counter_render, &k)
 
-	testing.expect_value(t, adapter_overruns(&a), 1)
+	testing.expect_value(t, adapter_oversized_callbacks(&a), 1)
 	for i in 0 ..< a.max_callback_frames {
 		if out[2 * i] != f32(i) || out[2 * i + 1] != -f32(i) {
 			testing.expectf(t, false, "frame %d: got (%v, %v)", i, out[2 * i], out[2 * i + 1])
@@ -159,7 +159,7 @@ test_adapter_oversize_request :: proc(t: ^testing.T) {
 	adapter_pull(&a, small[:], 10, counter_render, &k)
 	testing.expect_value(t, small[0], f32(a.max_callback_frames))
 	testing.expect_value(t, small[18], f32(a.max_callback_frames + 9))
-	testing.expect_value(t, adapter_overruns(&a), 1)
+	testing.expect_value(t, adapter_oversized_callbacks(&a), 1)
 }
 
 // ---------------------------------------------------------------- further tests
@@ -193,7 +193,7 @@ test_adapter_multiples_and_small :: proc(t: ^testing.T) {
 		// Exactly as many blocks as needed: never a block more than the frames handed out.
 		testing.expect_value(t, k.calls, (frame + BS - 1) / BS)
 	}
-	testing.expect_value(t, adapter_overruns(&a), 0)
+	testing.expect_value(t, adapter_oversized_callbacks(&a), 0)
 }
 
 @(test)
@@ -211,7 +211,7 @@ test_adapter_zero_frames :: proc(t: ^testing.T) {
 	adapter_pull(&a, nil, 0, counter_render, &k)
 	testing.expect_value(t, k.calls, 0)
 	testing.expect_value(t, a.count, 0)
-	testing.expect_value(t, adapter_overruns(&a), 0)
+	testing.expect_value(t, adapter_oversized_callbacks(&a), 0)
 	for v in out {testing.expect_value(t, v, 7)}
 }
 
@@ -246,7 +246,7 @@ test_adapter_pull_no_allocation :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, tm.sample_time > 0, "the timing record was not written")
 	testing.expect_value(t, tm.sample_time + BS, c.engine.sample_time)
-	testing.expect_value(t, adapter_overruns(&a), 25) // the 4106-frame requests
+	testing.expect_value(t, adapter_oversized_callbacks(&a), 25) // the 4106-frame requests
 }
 
 @(test)
@@ -375,4 +375,185 @@ test_control_render_writes_stamp :: proc(t: ^testing.T) {
 	testing.expect_value(t, got.sample_time, BS)
 	testing.expect_value(t, got.host_ns, KNOWN_H + 1)
 	testing.expect_value(t, got.output_latency, c.engine.cfg.output_latency)
+}
+
+// ---------------------------------------------------------------- device health estimates
+
+// The health tests drive the adapter with scripted callback times. The clock is
+// thread-local (tests run on several threads), unlike the one-read fake above.
+@(private = "file")
+@(thread_local)
+health_now: u64
+
+@(private = "file")
+health_clock :: proc "contextless" () -> u64 {return health_now}
+
+@(private = "file")
+Health_Rig :: struct {
+	a:   Adapter,
+	k:   Counter,
+	buf: []f32,
+}
+
+@(private = "file")
+health_rig_init :: proc(r: ^Health_Rig, sr: f64, period, periods: int) {
+	BS :: 64
+	counter_init(&r.k, BS)
+	adapter_init(&r.a, 2, BS, sr, period_frames = period, periods = periods)
+	r.a.clock = health_clock
+	r.buf = make([]f32, 2 * 4096)
+}
+
+@(private = "file")
+health_rig_destroy :: proc(r: ^Health_Rig) {
+	delete(r.buf)
+	adapter_destroy(&r.a)
+	counter_destroy(&r.k)
+}
+
+// One callback at time `t_ns` asking for `frames` frames.
+@(private = "file")
+health_cb :: proc(r: ^Health_Rig, t_ns: u64, frames: int) {
+	health_now = t_ns
+	adapter_pull(&r.a, r.buf[:2 * frames], frames, counter_render, &r.k)
+}
+
+@(private = "file")
+health_expect :: proc(t: ^testing.T, r: ^Health_Rig, callbacks, late, likely: i64, loc := #caller_location) {
+	c := r.a.counters
+	testing.expect_value(t, core.device_counter_read(&c.callbacks), callbacks, loc)
+	testing.expect_value(t, core.device_counter_read(&c.late_callbacks), late, loc)
+	testing.expect_value(t, core.device_counter_read(&c.likely_underruns), likely, loc)
+}
+
+// 48 kHz, a 480-frame period is exactly 10 ms, buffer 2 periods = 960 frames.
+@(private = "file")
+P480 :: u64(10_000_000)
+
+@(test)
+test_health_steady_callbacks :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 48000, 480, 2)
+	defer health_rig_destroy(&r)
+	for i in 0 ..< 100 {health_cb(&r, 5_000_000_000 + u64(i) * P480, 480)}
+	health_expect(t, &r, 100, 0, 0)
+	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(P480))
+}
+
+@(test)
+test_health_gap_of_two_periods :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 48000, 480, 2)
+	defer health_rig_destroy(&r)
+	now := u64(5_000_000_000)
+	for i in 0 ..< 20 {health_cb(&r, now, 480); now += P480}
+	now += P480 // one callback missing: a gap of 2 periods
+	for i in 0 ..< 20 {health_cb(&r, now, 480); now += P480}
+	// Shortfall after the gap stays at 1 period = 480 <= 960: late, not an underrun.
+	health_expect(t, &r, 40, 1, 0)
+	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(2 * P480))
+}
+
+@(test)
+test_health_stall_longer_than_buffer :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 48000, 480, 2)
+	defer health_rig_destroy(&r)
+	now := u64(5_000_000_000)
+	for i in 0 ..< 20 {health_cb(&r, now, 480); now += P480}
+	now += (2 + 2 - 1) * P480 // stall of periods + 2 = 4 periods between callbacks
+	// At the callback after the stall: shortfall 3 periods = 1440 > 960: one underrun, the comparison restarts.
+	for i in 0 ..< 101 {health_cb(&r, now, 480); now += P480}
+	health_expect(t, &r, 121, 1, 1)
+}
+
+@(test)
+test_health_gap_under_one_and_a_half_periods :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 48000, 480, 2)
+	defer health_rig_destroy(&r)
+	// 14 ms apart (1.4 periods), 672 frames each: frames keep pace with time.
+	for i in 0 ..< 100 {health_cb(&r, 5_000_000_000 + u64(i) * 14_000_000, 672)}
+	health_expect(t, &r, 100, 0, 0)
+	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(14_000_000))
+}
+
+@(test)
+test_health_gap_exactly_one_and_a_half_periods_is_not_late :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 48000, 480, 2)
+	defer health_rig_destroy(&r)
+	health_cb(&r, 5_000_000_000, 480)
+	health_cb(&r, 5_015_000_000, 480) // 15 ms = exactly 1.5 periods: not late (strictly greater)
+	health_expect(t, &r, 2, 0, 0)
+	health_cb(&r, 5_030_000_001, 480) // 15.000001 ms: late
+	health_expect(t, &r, 3, 1, 0)
+}
+
+// Each callback arrives 1% of a period late (10.1 ms apart, 480 frames each).
+// Callback k (k = 0 is the first) sees elapsed time k x 10.1 ms = k x 484.8
+// frames and delivered k x 480, so the shortfall is 4.8 k frames since the base.
+// The buffer is 2 x 480 = 960 frames; 4.8 k > 960 first holds at k = 201 (k =
+// 200 gives exactly 960, not greater; the arithmetic is exact in f64: k x
+// 10_100_000 ns x 48000 / 1e9 is an integer-valued product of exactly
+// representable numbers). The comparison then restarts at that callback, so
+// the next underrun is 201 callbacks later: the count over N callbacks is
+// floor((N - 1) / 201). N = 1000: 999 / 201 = 4 (callbacks 201, 402, 603, 804).
+// A 1% gap is under 1.5 periods: no late callbacks.
+@(test)
+test_health_slow_drift :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 48000, 480, 2)
+	defer health_rig_destroy(&r)
+	N :: 1000
+	for i in 0 ..< N {health_cb(&r, 5_000_000_000 + u64(i) * 10_100_000, 480)}
+	health_expect(t, &r, N, 0, (N - 1) / 201)
+	testing.expect_value(t, (N - 1) / 201, 4)
+	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(10_100_000))
+}
+
+// 44.1 kHz with a 128-frame period: 2_902_494.33.. ns, not a whole number of
+// ns. Callback k is at floor(k x 128e9 / 44100) ns. Steady: no late callbacks,
+// no underruns (the shortfall is under 1 frame, the buffer is 256 frames), and
+// the worst gap is the period rounded either way. Then one gap of 2 periods
+// (callback skipped): 1 late callback and, with a shortfall of 128 frames <=
+// 256, no underrun; worst gap 2 periods to within 1 ns.
+@(test)
+test_health_fractional_period :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 44100, 128, 2)
+	defer health_rig_destroy(&r)
+	at :: proc(k: int) -> u64 {return 5_000_000_000 + u64(k) * 128 * 1_000_000_000 / 44100}
+	for k in 0 ..< 200 {health_cb(&r, at(k), 128)}
+	health_expect(t, &r, 200, 0, 0)
+	w := core.device_counter_read(&r.a.counters.worst_gap_ns)
+	testing.expectf(t, w == 2_902_494 || w == 2_902_495, "worst gap %d", w)
+	for k in 201 ..< 300 {health_cb(&r, at(k), 128)} // k = 200 skipped
+	health_expect(t, &r, 299, 1, 0)
+	w = core.device_counter_read(&r.a.counters.worst_gap_ns)
+	testing.expectf(t, abs(w - 5_804_988) <= 1, "worst gap %d", w)
+}
+
+@(test)
+test_health_defaults_and_external_counters :: proc(t: ^testing.T) {
+	a: Adapter
+	adapter_init(&a, 2, 64, 48000)
+	testing.expect_value(t, a.period_frames, 64)
+	testing.expect_value(t, a.periods, 2)
+	testing.expect(t, a.counters == &a.own_counters)
+	adapter_destroy(&a)
+
+	ext: core.Device_Counters
+	b: Adapter
+	adapter_init(&b, 2, 64, 48000, counters = &ext)
+	defer adapter_destroy(&b)
+	testing.expect(t, b.counters == &ext)
+	k: Counter
+	counter_init(&k, 64)
+	defer counter_destroy(&k)
+	buf: [2 * 100]f32
+	b.clock = health_clock
+	health_now = 1
+	adapter_pull(&b, buf[:], 100, counter_render, &k)
+	testing.expect_value(t, core.device_counter_read(&ext.callbacks), 1)
 }

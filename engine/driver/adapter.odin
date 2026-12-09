@@ -1,7 +1,6 @@
 package driver
 
 import "base:intrinsics"
-import "core:sync"
 import "engine:core"
 
 // The block adapter: sits between a device callback (any frame count, f32
@@ -17,10 +16,10 @@ import "engine:core"
 // are moved to the front of the buffer after each pull (fewer than one block).
 //
 // A request larger than max_callback_frames is served with max_callback_frames
-// frames of audio followed by zeros, and counts one overrun. No audio is
+// frames of audio followed by zeros, and counts one oversized callback. No audio is
 // dropped: the next pull continues where the audio left off, so the engine's
 // sample clock falls behind the device by the zero-filled frames (a glitch the
-// overrun count reports).
+// oversized-callback count reports).
 //
 // RT side: adapter_pull and control_render are contextless and never allocate,
 // lock, wait or make system calls, beyond one clock read at callback entry.
@@ -39,7 +38,7 @@ import "engine:core"
 // S - C is the FIFO's frame count when the block is rendered (the frames ahead
 // of it in this callback), so the adapter needs no absolute sample index. H is
 // passed to the render proc, which writes it to the timing record. Zero-filled
-// overrun frames are not counted in C: they delay the audio, and the next
+// oversized-callback zero frames are not counted in C: they delay the audio, and the next
 // callback's first frame is still the next render frame.
 
 DEFAULT_MAX_CALLBACK_FRAMES :: 4096
@@ -59,7 +58,20 @@ Adapter :: struct {
 	fifo:                []f32, // interleaved, capacity frames
 	capacity:            int, // frames: max_callback_frames + block_size
 	count:               int, // frames held, at the front of fifo (RT side)
-	overruns:            int, // atomic: requests larger than max_callback_frames
+	period_frames:       int, // the device's callback period, in frames
+	periods:             int, // the device's number of periods (buffer = periods x period_frames)
+
+	// Device health (see adapter_pull). counters points at own_counters unless
+	// adapter_init was given another Device_Counters (the engine's, which STATUS
+	// reads); the adapter must not be moved after adapter_init.
+	counters:     ^core.Device_Counters,
+	own_counters: core.Device_Counters,
+	// RT-private state of the estimates (plain fields, RT thread only).
+	have_prev:        bool,
+	prev_t_cb:        u64,
+	base_t:           u64, // time and frames_delivered at the start of the current underrun comparison
+	base_frames:      i64,
+	frames_delivered: i64, // frames the device requested and the adapter filled, oversized requests in full
 
 	// Timing (see above). Set by the driver before the device starts.
 	sample_rate:           f64,
@@ -68,7 +80,18 @@ Adapter :: struct {
 	frames_consumed:       i64, // C: audio frames handed to the device so far (RT side)
 }
 
-adapter_init :: proc(a: ^Adapter, channels, block_size: int, sample_rate: f64, max_callback_frames := DEFAULT_MAX_CALLBACK_FRAMES) {
+// period_frames and periods describe the device (callback period in frames and
+// number of periods); 0 means unknown and becomes block_size and 2. counters is
+// where the health counters go; nil means the adapter's own.
+adapter_init :: proc(
+	a: ^Adapter,
+	channels, block_size: int,
+	sample_rate: f64,
+	max_callback_frames := DEFAULT_MAX_CALLBACK_FRAMES,
+	period_frames := 0,
+	periods := 0,
+	counters: ^core.Device_Counters = nil,
+) {
 	assert(channels > 0 && block_size > 0 && max_callback_frames > 0 && sample_rate > 0)
 	a^ = {}
 	a.channels = channels
@@ -78,6 +101,9 @@ adapter_init :: proc(a: ^Adapter, channels, block_size: int, sample_rate: f64, m
 	a.max_callback_frames = max_callback_frames
 	a.capacity = max_callback_frames + block_size
 	a.fifo = make([]f32, a.capacity * channels)
+	a.period_frames = period_frames if period_frames > 0 else block_size
+	a.periods = periods if periods > 0 else 2
+	a.counters = counters if counters != nil else &a.own_counters
 }
 
 adapter_destroy :: proc(a: ^Adapter) {
@@ -85,8 +111,46 @@ adapter_destroy :: proc(a: ^Adapter) {
 	a^ = {}
 }
 
-adapter_overruns :: proc "contextless" (a: ^Adapter) -> int {
-	return sync.atomic_load_explicit(&a.overruns, .Relaxed)
+// Requests larger than max_callback_frames so far.
+adapter_oversized_callbacks :: proc "contextless" (a: ^Adapter) -> int {
+	return int(core.device_counter_read(&a.counters.oversized_callbacks))
+}
+
+// Device health estimates (miniaudio reports no xruns), from the callback times
+// alone, called once per callback with the frames of earlier callbacks counted.
+//
+// Late callback: the gap since the previous callback exceeds 1.5 periods
+// (1.5 x period_frames x 1e9 / sample_rate ns, strictly).
+//
+// Likely underrun: since base_t (set at the first callback), the device asked
+// for frames_delivered - base_frames frames while wall-clock time says it
+// should have asked for expected = (t_cb - base_t) x sample_rate / 1e9. When
+// the shortfall exceeds the device buffer (periods x period_frames) the buffer
+// has probably run dry: count one and restart the comparison from this callback.
+adapter_estimate_health :: proc "contextless" (a: ^Adapter, t_cb: u64) {
+	c := a.counters
+	core.device_counter_add(&c.callbacks)
+	if !a.have_prev {
+		a.have_prev = true
+		a.base_t = t_cb
+		a.base_frames = a.frames_delivered
+	} else {
+		gap := t_cb - a.prev_t_cb
+		if i64(gap) > core.device_counter_read(&c.worst_gap_ns) {
+			core.device_counter_add(&c.worst_gap_ns, i64(gap) - core.device_counter_read(&c.worst_gap_ns))
+		}
+		if f64(gap) > 1.5 * f64(a.period_frames) * 1e9 / a.sample_rate {
+			core.device_counter_add(&c.late_callbacks)
+		}
+		expected := f64(t_cb - a.base_t) * a.sample_rate / 1e9
+		shortfall := expected - f64(a.frames_delivered - a.base_frames)
+		if shortfall > f64(a.periods * a.period_frames) {
+			core.device_counter_add(&c.likely_underruns)
+			a.base_t = t_cb
+			a.base_frames = a.frames_delivered
+		}
+	}
+	a.prev_t_cb = t_cb
 }
 
 // Writes `frames` interleaved frames to `out` (which must hold frames *
@@ -100,10 +164,12 @@ adapter_pull :: proc "contextless" (a: ^Adapter, out: []f32, frames: int, render
 	audio := frames
 	if frames > a.max_callback_frames {
 		audio = a.max_callback_frames
-		sync.atomic_add_explicit(&a.overruns, 1, .Relaxed)
+		core.device_counter_add(&a.counters.oversized_callbacks)
 	}
 
 	t_cb := a.clock() // the one clock read of this callback
+	adapter_estimate_health(a, t_cb)
+	a.frames_delivered += i64(frames)
 	ns_per_frame := 1e9 / a.sample_rate
 
 	// Render until the request can be served (stays within capacity: see above).
