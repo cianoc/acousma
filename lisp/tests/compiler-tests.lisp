@@ -2154,6 +2154,20 @@ the number of `odin build` runs."
     (and (> (length trimmed) 2) (string= "\"n" trimmed :end2 2)
          (search "[label=" trimmed))))
 
+(defun graphviz-node-id (line)
+  "The id of the node a DOT node line declares (\"n<id>\" [label=...)."
+  (let ((start (+ 2 (search "\"n" line))))
+    (parse-integer line :start start :end (position #\" line :start start))))
+
+(defun graphviz-cluster (lines i)
+  "The line after LINES' `  subgraph cluster_I {` line, and the ids of the
+node lines from there up to the cluster's closing `  }` line, in order."
+  (let ((rest (rest (member (format nil "  subgraph cluster_~D {" i) lines :test #'string=))))
+    (values (first rest)
+            (loop for l in (rest rest)
+                  until (string= l "  }")
+                  when (graphviz-node-line-p l) collect (graphviz-node-id l)))))
+
 (define-test graphviz-shape
   (define-test-tone)
   (let* ((lines (graphviz-lines 'test-tone))
@@ -2167,17 +2181,72 @@ the number of `odin build` runs."
           (count-if (lambda (l) (and (graphviz-node-line-p l)
                                      (search (format nil "\"n~D\" [" (first node)) l)))
                     lines)))
-    ;; One cluster per region, labelled with its kind.
+    ;; One cluster per region: cluster_I's first line is its label, with
+    ;; region I's kind, and its node lines are region I's nodes, in order.
     (let ((regions (ac:synthdef-regions 'test-tone)))
       (is = (length regions) (count-if (lambda (l) (search "subgraph cluster_" l)) lines))
-      (dolist (r regions)
-        (true (find-if (lambda (l) (search (format nil "~(~A~)\"" (getf r :kind)) l)) lines))))
-    ;; An edge for each operand of each live node; every input node is in a cluster.
+      (loop for r in regions
+            for i from 0
+            do (multiple-value-bind (label ids) (graphviz-cluster lines i)
+                 (is equal (format nil "    label=\"region ~D: ~(~A~)\";" i (getf r :kind)) label)
+                 (is equal (getf r :nodes) ids))))
+    ;; An edge for each operand of each live node. (Every :input node is in
+    ;; its region's cluster: GRAPHVIZ-INPUT-IN-CLUSTER.)
     (is = (loop for node in ir when (aref live (first node))
                 sum (length (ac::dot-edges node)))
         (count-if (lambda (l) (search " -> " l)) lines))
     (is equal lines (graphviz-lines 'test-tone))
     (is string= "}" (car (last lines 2)))))
+
+(define-test graphviz-input-in-cluster
+  ;; lpf's test wrapper reads its input (an :input node) in a per-sample
+  ;; region: its node line is inside that cluster, not at top level.
+  (with-scratch-synthdef-cache (cache)
+    (let ((wrapper (ac:ugen-test-synthdef 'lpf)))
+      (unwind-protect
+           (let* ((lines (graphviz-lines wrapper))
+                  (inputs (ir-ops (ac:synthdef-ir wrapper) :input)))
+             (is = 1 (length inputs))
+             (dolist (node inputs)
+               (let* ((id (first node))
+                      (line (format nil "    \"n~D\" [" id))
+                      (at (position-if (lambda (l) (and (>= (length l) (length line))
+                                                        (string= line l :end2 (length line))))
+                                       lines))
+                      (opening (and at (position-if (lambda (l) (search "  subgraph cluster_" l))
+                                                    lines :end at :from-end t)))
+                      (closing (and at (position "  }" lines :test #'string= :start at))))
+                 (true at "no cluster node line for n~D" id)
+                 (true (and opening closing
+                            (null (position "  }" lines :test #'string= :start opening :end at))
+                            (search "subgraph cluster_" (nth opening lines)))
+                       "n~D is not inside a cluster" id)
+                 (false (find-if (lambda (l) (let ((top (format nil "  \"n~D\" [" id)))
+                                               (and (>= (length l) (length top))
+                                                    (string= top l :end2 (length top)))))
+                                 lines)
+                        "n~D has a top-level node line" id))))
+        (remhash wrapper ac::*synthdefs*)))))
+
+(define-test graphviz-docstring-example
+  ;; Every line of SYNTHDEF-GRAPHVIZ's docstring example other than "..."
+  ;; is a line of the real output for its synthdef, in order.
+  (ac:defsynth tone ((freq 220d0)) (out 0 (* 0.1d0 (saw freq))))
+  (unwind-protect
+       (let* ((doc (documentation 'ac:synthdef-graphviz 'function))
+              (example (loop for l in (uiop:split-string doc :separator '(#\Newline))
+                             when (and (> (length l) 5) (string= "  ;; " l :end2 5))
+                               collect (subseq l 5)))
+              (lines (graphviz-lines 'tone)))
+         (flet ((elided-p (e) (string= "..." (string-trim " " e))))
+           (true (> (count-if-not #'elided-p example) 5))
+           (let ((rest lines))
+             (dolist (e example)
+               (unless (elided-p e)
+                 (let ((tail (member e rest :test #'string=)))
+                   (true tail "~S is not in the output (in order)" e)
+                   (setf rest (rest tail))))))))
+    (remhash 'tone ac::*synthdefs*)))
 
 (define-test graphviz-quoting
   ;; Ops such as :+ and :* and keywords are quoted; no label breaks the DOT.

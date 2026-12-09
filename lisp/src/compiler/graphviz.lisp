@@ -17,7 +17,8 @@ escaped, newlines as DOT's \\n."
 
 (defun dot-node-label (lir node)
   "The label of NODE in LIR: its id and op (with the literal operands of an
-:const, :param or :input), then its width and rate class on a second line (an :out node has neither)."
+:const, :param or :input), then its width and rate class on a second line
+(an :out node has neither)."
   (destructuring-bind (id op &rest operands) node
     (let ((*print-readably* nil) (*print-pretty* nil) (*read-default-float-format* 'double-float)
           (width (and (aref (loop-ir-types lir) id) (loop-ir-width lir id)))
@@ -41,11 +42,19 @@ class, and one edge from each operand to the node that reads it. Each region
 nodes, :input nodes included; the other nodes are at top level. Nodes are in
 id order, so the output is the same on every call.
 
-  (acousma:synthdef-graphviz 'test-tone)
-  ;; digraph \"test-tone\" {
-  ;;   subgraph cluster_0 { label=\"region 0: per-sample\"; ... }
-  ;;   n0 [label=\"0 :param 0\\nw1 block\"];
-  ;;   n0 -> n3;
+  (defsynth tone ((freq 220d0)) (out 0 (* 0.1d0 (saw freq))))
+  (synthdef-graphviz 'tone)
+  ;; digraph \"tone\" {
+  ;;   node [shape=box];
+  ;;   subgraph cluster_0 {
+  ;;     label=\"region 0: per-sample\";
+  ;;     \"n3\" [label=\"3 :FB-VAR\\nw1 sample\"];
+  ;;     ...
+  ;;   }
+  ;;   \"n0\" [label=\"0 :PARAM 0 \\\"freq\\\" 220.0\\nw1 block\"];
+  ;;   ...
+  ;;   \"n0\" -> \"n9\";
+  ;;   ...
   ;; }"
   (let* ((lir (lower-to-loop-ir (synthdef-ir name)))
          (live (live-nodes (loop-ir-ir lir)))
