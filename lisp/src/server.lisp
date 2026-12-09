@@ -59,9 +59,11 @@
   (remove-if-not #'server-alive-p (bt2:with-lock-held (*servers-lock*) (copy-list *servers*))))
 
 (defvar *late-print-stream* nil
-  "The stream the default notification hook prints to; NIL means the global
-value of *ERROR-OUTPUT*. The hook runs on the receiver thread, so a test that
-captures the output sets the global value rather than binding it.")
+  "The stream the default notification hook prints :late lines to (the first
+line, and the summaries); NIL means the global value of *ERROR-OUTPUT*. Other
+notifications always go to *ERROR-OUTPUT*. The hook runs on the receiver
+thread, so a test that captures the output sets the global value rather than
+binding it.")
 
 (defvar *late-clock*
   (lambda () (/ (%ac-host-now-ns) 1d9))
@@ -72,71 +74,91 @@ float, monotonic. The late printer reads it; tests replace it.")
 
 (defstruct (late-printer (:constructor make-late-printer ()))
   "The default hook's rate limiter for :late lines. Guarded by LOCK, which
-nothing else takes."
+nothing else takes and which is never held while writing."
   (lock (bt2:make-lock :name "acousma late printer"))
   (window-start nil)                    ; when the current one-second window opened
   (pending 0 :type fixnum)              ; late events since the last printed line
   (worst-ms 0d0 :type double-float))
 
-(defvar *late-printer* (make-late-printer))
+(defvar *late-printer* (make-late-printer)
+  "The late printer shared by every server in the process.")
 
-(defun late-print-line (control &rest args)
+(defun write-late-line (line)
+  "Writes LINE, a string, as an acousma line to the late print stream. Call
+without the printer's lock held."
   (let ((stream (or *late-print-stream* *error-output*)))
-    (format stream "~&acousma: ~?~%" control args)
+    (format stream "~&acousma: ~A~%" line)
     (force-output stream)))
 
-(defun print-late-summary (printer now)
-  "Prints the pending summary and opens a new window at NOW. Call with the
-printer's lock held."
-  (late-print-line "~D late event~:P in the last ~,1F s, worst ~,2F ms late"
-                   (late-printer-pending printer)
-                   (- now (late-printer-window-start printer))
-                   (late-printer-worst-ms printer))
-  (setf (late-printer-window-start printer) now
-        (late-printer-pending printer) 0
-        (late-printer-worst-ms printer) 0d0))
+(defun take-late-summary (printer now)
+  "The pending summary as a string, after resetting the printer's pending
+state and opening a new window at NOW. The state is reset before anything is
+written, so a failed write drops the summary instead of retrying it. Call with
+the printer's lock held."
+  (prog1 (format nil "~D late event~:P in the last ~,1F s, worst ~,2F ms late"
+                 (late-printer-pending printer)
+                 (- now (late-printer-window-start printer))
+                 (late-printer-worst-ms printer))
+    (setf (late-printer-window-start printer) now
+          (late-printer-pending printer) 0
+          (late-printer-worst-ms printer) 0d0)))
 
 (defun note-late-event (ms node-id &optional (printer *late-printer*))
   "Records one late event of MS milliseconds on NODE-ID. The first event after
 a quiet second prints at once and opens a one-second window; later events in
 the window are only counted. An event that arrives after the window has passed
 with events pending first prints their summary line, and is then counted in
-the new window."
-  (bt2:with-lock-held ((late-printer-lock printer))
-    (let* ((now (funcall *late-clock*))
-           (start (late-printer-window-start printer))
-           (expired (and start (>= now (+ start +late-window-seconds+)))))
-      (when (and expired (plusp (late-printer-pending printer)))
-        (print-late-summary printer now)
-        (setf expired nil))
-      (if (or (null start) expired)
-          (progn (late-print-line "late by ~,2F ms (node ~D)" ms node-id)
-                 (setf (late-printer-window-start printer) now))
-          (progn (incf (late-printer-pending printer))
-                 (setf (late-printer-worst-ms printer)
-                       (max (late-printer-worst-ms printer) (coerce ms 'double-float))))))))
+the new window. The lines are written after the printer's lock is released."
+  (let ((lines '()))
+    (bt2:with-lock-held ((late-printer-lock printer))
+      (let* ((now (funcall *late-clock*))
+             (start (late-printer-window-start printer))
+             (expired (and start (>= now (+ start +late-window-seconds+)))))
+        (when (and expired (plusp (late-printer-pending printer)))
+          (push (take-late-summary printer now) lines)
+          (setf expired nil))
+        (if (or (null start) expired)
+            (progn (push (format nil "late by ~,2F ms (node ~D)" ms node-id) lines)
+                   (setf (late-printer-window-start printer) now))
+            (progn (incf (late-printer-pending printer))
+                   (setf (late-printer-worst-ms printer)
+                         (max (late-printer-worst-ms printer) (coerce ms 'double-float)))))))
+    (mapc #'write-late-line (nreverse lines))
+    nil))
 
 (defun flush-late-summary (&optional force (printer *late-printer*))
   "Prints the pending summary if its window has passed (or at once when FORCE
 is true). The receiver calls it on each wake-up, and QUIT with FORCE, so no
-count is lost. Returns true if it printed."
+count is lost. Returns true if it printed. A failed write signals the error
+after the pending state has been reset."
   (when (plusp (late-printer-pending printer)) ; unlocked peek; rechecked below
-    (bt2:with-lock-held ((late-printer-lock printer))
-      (let ((now (funcall *late-clock*)))
-        (when (and (plusp (late-printer-pending printer))
-                   (or force (>= now (+ (late-printer-window-start printer)
-                                        +late-window-seconds+))))
-          (print-late-summary printer now)
-          t)))))
+    (let ((line (bt2:with-lock-held ((late-printer-lock printer))
+                  (let ((now (funcall *late-clock*)))
+                    (when (and (plusp (late-printer-pending printer))
+                               (or force (>= now (+ (late-printer-window-start printer)
+                                                    +late-window-seconds+))))
+                      (take-late-summary printer now))))))
+      (when line
+        (write-late-line line)
+        t))))
+
+(defun flush-late-summary-safely (server &optional force)
+  "FLUSH-LATE-SUMMARY, with a failure logged on SERVER as NOTIFY logs a hook
+failure instead of signalled. For the receiver thread and QUIT."
+  (handler-case (flush-late-summary force)
+    (error (e) (log-message server "printing the late summary failed: ~A" e))))
 
 (defun default-notification-hook (notification)
   "The default value of *NOTIFICATION-HOOK*. A :late notification prints the
 first line at once, \"acousma: late by X ms (node N)\", then at most one line
 per second: \"acousma: K late events in the last T s, worst X ms late\". The
 receiver prints a pending summary when its second has passed, and QUIT prints
-it too. (ENGINE-STATUS) gives the exact count. Anything else is printed as is.
+it too. (ENGINE-STATUS) gives the exact count. The limit, the summary and
+QUIT's flush apply across all servers in the process, not to each server.
+Anything else is printed as is.
 
-Example: (funcall #'default-notification-hook '(:late :node-id 3 :late-ms 2.5))
+Example, after BOOT, when no late line was printed in the last second:
+  (funcall #'default-notification-hook '(:late :node-id 3 :late-ms 2.5))
 prints acousma: late by 2.50 ms (node 3)"
   (if (eq (first notification) :late)
       (note-late-event (getf (rest notification) :late-ms 0) (getf (rest notification) :node-id))
@@ -151,7 +173,12 @@ milliseconds), or (:error :kind k :node-id n
 :message m) for an ERROR that answers no request. It must not define ugens
 or synthdefs (DEFUGEN, DEFSYNTH, PROPAGATE-UGEN): a propagation awaits its
 LOAD replies on this thread while holding the lock definitions take (see
-*DEFINITION-LOCK*).")
+*DEFINITION-LOCK*). An error it signals is logged and the notification is
+dropped.
+
+Example: (setf *notification-hook*
+               (lambda (n) (when (eq (first n) :late) (push n my-late-events))))
+sees every late notification, with no rate limit.")
 
 (defconstant +recv-timeout-ms+ 50)
 (defconstant +send-retry-seconds+ 2)
@@ -385,7 +412,7 @@ ENGINE-GONE instead of waiting forever."
          (handler-case
              (loop
                (when (server-stop server) (return))
-               (flush-late-summary)
+               (flush-late-summary-safely server)
                (let ((n (%ac-recv (server-handle server) buffer capacity +recv-timeout-ms+)))
                  (cond
                    ((plusp n)
@@ -409,6 +436,7 @@ ENGINE-GONE instead of waiting forever."
       ;; would. RELEASE-ENGINE is idempotent, and this thread is no longer in
       ;; ac_recv, so detaching here cannot race it.
       (unless (server-stop server)
+        (flush-late-summary-safely server t)
         (ignore-errors (release-engine server))))))
 
 ;;; Boot
@@ -653,8 +681,8 @@ then detaches. Idempotent, and safe after the engine has died."
         (when (server-alive server)
           (handler-case (await (send-command server :quit) :timeout 2)
             (error (e) (log-message server "QUIT: ~A" e))))
-        (shutdown server)
-        (flush-late-summary t)))
+        (unwind-protect (shutdown server)
+          (flush-late-summary-safely server t))))
     (when (eq *server* server)
       (setf *server* nil)))
   nil)

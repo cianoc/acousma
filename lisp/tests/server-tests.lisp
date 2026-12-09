@@ -1200,6 +1200,17 @@ max ~,1F us, ~,1F bytes consed~%"
 (defun late-lines (s)
   (remove-if-not (lambda (l) (search "acousma: " l)) (stream-lines s)))
 
+(defclass failing-stream (sb-gray:fundamental-character-output-stream)
+  ((attempts :initform 0))
+  (:documentation "A stream that signals an error on every write."))
+
+(defmethod sb-gray:stream-write-char ((s failing-stream) char)
+  (declare (ignore char))
+  (incf (slot-value s 'attempts))
+  (error "the stream is closed"))
+
+(defmethod sb-gray:stream-line-column ((s failing-stream)) 0)
+
 (define-test late-printer-rate-limit
   (let* ((out (make-instance 'locked-line-stream))
          (now 0d0)
@@ -1235,21 +1246,23 @@ max ~,1F us, ~,1F bytes consed~%"
 (defmacro with-late-capture ((out hook-count) &body body)
   "BODY with the global late print stream OUT (a locked-line-stream), the
 default hook wrapped to count notifications in HOOK-COUNT (a place), a fresh
-late printer (the receiver thread reads the global values), and
-everything restored afterwards."
-  `(let ((,out (make-instance 'locked-line-stream))
-         (old-hook ac:*notification-hook*)
-         (old-stream ac::*late-print-stream*)
-         (old-printer ac::*late-printer*))
-     (setf ac::*late-print-stream* ,out
-           ac::*late-printer* (ac::make-late-printer)
-           ac:*notification-hook* (lambda (n)
-                                    (sb-ext:atomic-incf (car ,hook-count))
-                                    (funcall old-hook n)))
-     (unwind-protect (progn ,@body)
-       (setf ac:*notification-hook* old-hook
-             ac::*late-print-stream* old-stream
-             ac::*late-printer* old-printer))))
+late printer (the receiver thread reads the global values), and everything
+restored afterwards."
+  (let ((old-hook (gensym "OLD-HOOK")) (old-stream (gensym "OLD-STREAM"))
+        (old-printer (gensym "OLD-PRINTER")))
+    `(let ((,out (make-instance 'locked-line-stream))
+           (,old-hook ac:*notification-hook*)
+           (,old-stream ac::*late-print-stream*)
+           (,old-printer ac::*late-printer*))
+       (setf ac::*late-print-stream* ,out
+             ac::*late-printer* (ac::make-late-printer)
+             ac:*notification-hook* (lambda (n)
+                                      (sb-ext:atomic-incf (car ,hook-count))
+                                      (funcall ,old-hook n)))
+       (unwind-protect (progn ,@body)
+         (setf ac:*notification-hook* ,old-hook
+               ac::*late-print-stream* ,old-stream
+               ac::*late-printer* ,old-printer)))))
 
 (defun schedule-late-notes (s count)
   "Starts COUNT notes at sample 10 in rounds of at most 500 (the engine's node
@@ -1287,10 +1300,14 @@ each round. :RENDER takes the absolute frame to render up to."
             (true (wait-until (lambda () (>= (car count) 2000)) 20)
                   "~D of 2000 notifications reached the hook" (car count))
             (let* ((elapsed (/ (- (get-internal-real-time) start) internal-time-units-per-second))
-                   (lines (length (late-lines out))))
-              (format t "~&late-printing-end-to-end: ~D lines in ~,2F s~%" lines elapsed)
-              (true (<= lines (+ 2 (floor elapsed))) "~D lines in ~,2F s" lines elapsed)
-              (when (< elapsed 1) (true (<= lines 2) "~D lines" lines))))
+                   (ends (bt2:with-lock-held ((slot-value out 'lock))
+                           (reverse (slot-value out 'line-ends))))
+                   (second-units internal-time-units-per-second))
+              (format t "~&late-printing-end-to-end: ~D lines in ~,2F s~%" (length ends) elapsed)
+              ;; No one-second sliding window holds more than 2 lines.
+              (true (loop for (a nil c) on ends
+                          never (and c (< (- c a) second-units)))
+                    "three lines within one second: ~S" ends)))
           (is = 2000 (car count))
           (is = 2000 (getf (ac:engine-status s) :late-events))
           (is = 2000 (getf (ac:engine-status s) :late-notifications-received)))))))
@@ -1320,3 +1337,47 @@ each round. :RENDER takes the absolute frame to render up to."
             (if (uiop:getenv "CI")
                 (format t "~&late-summary-without-another-event: the 1.5 s bound is not asserted on CI~%")
                 (true (<= took 1.5) "the summary took ~,2F s" took))))))))
+
+(define-test late-print-failure-is-contained
+  ;; A stream that signals on write must not stop the receiver or the
+  ;; server's QUIT, and a failed summary is dropped, not retried.
+  (define-test-tone)
+  (with-play-scratch (cache "late-print-fail")
+    (let ((count (list 0))
+          (s (ac:boot :driver :null))
+          (old-hook ac:*notification-hook*)
+          (old-stream ac::*late-print-stream*)
+          (old-printer ac::*late-printer*))
+      (unwind-protect
+           (let ((failing (make-instance 'failing-stream)))
+             (setf ac::*late-printer* (ac::make-late-printer)
+                   ac::*late-print-stream* failing
+                   ac:*notification-hook* (lambda (n)
+                                            (sb-ext:atomic-incf (car count))
+                                            (funcall old-hook n)))
+             ;; A pending summary whose window has passed, printed by the receiver.
+             (let ((printer ac::*late-printer*))
+               (setf (ac::late-printer-window-start printer) (- (funcall ac::*late-clock*) 5d0)
+                     (ac::late-printer-pending printer) 3
+                     (ac::late-printer-worst-ms printer) 1d0))
+             (true (wait-until (lambda () (zerop (ac::late-printer-pending ac::*late-printer*))) 3)
+                   "the receiver did not try the summary")
+             (true (plusp (slot-value failing 'attempts)))
+             ;; The receiver is still running: a STATUS round trip answers.
+             (true (getf (ac:engine-status s) :callbacks))
+             (let ((attempts (slot-value failing 'attempts)))
+               (sleep 0.3)
+               (is = attempts (slot-value failing 'attempts) "the failed summary was retried"))
+             ;; So is a later late event (the hook fails, the receiver goes on).
+             (schedule-late-notes s 5)
+             (true (wait-until (lambda () (>= (car count) 5)) 10))
+             (true (getf (ac:engine-status s) :callbacks))
+             (setf (ac::late-printer-pending ac::*late-printer*) 2
+                   (ac::late-printer-window-start ac::*late-printer*) (funcall ac::*late-clock*)))
+        (setf ac:*notification-hook* old-hook))
+      (unwind-protect
+           (progn (ac:quit s)
+                  (false (eq ac:*server* s) "QUIT left *SERVER* set"))
+        (setf ac::*late-print-stream* old-stream
+              ac::*late-printer* old-printer)
+        (ac:quit s)))))
