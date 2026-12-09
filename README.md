@@ -128,8 +128,17 @@ inputs declared `:expand nil`, which take the whole list (the template is
 compiled for each width they are given, so `(chan xs 2)` on such an input
 needs at least three channels at the call). A ugen can call only the ugens
 defined before it. A synthdef's hash covers each ugen it uses (its `:version`,
-inputs and body), so redefining a ugen changes the hash of the synthdefs
-defined after it.
+inputs and body). Under the `:live` profile, redefining a ugen compiles and
+builds again every synthdef and ugen that uses it and switches them all or
+none (see `defugen`); under `:installation`, call `propagate-ugen`.
+
+A server's profile is a named bundle of settings chosen at boot:
+`(boot :profile :installation :overrides '(:compile-jobs 2))`. `:live` (the
+default) and `:installation` differ in `:propagate` (`:auto` or
+`:explicit`). `:compile-jobs` is how many synthdef builds run at once:
+`:auto` keeps cores free for audio, or give a number. With no server
+running, `*default-profile*` and `*profile-overrides*` apply. See the
+docstrings of `boot`, `profile-setting` and `*server-profiles*`.
 
 ## Measuring ugens
 
