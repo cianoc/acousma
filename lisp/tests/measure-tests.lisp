@@ -741,6 +741,10 @@ FREQ/sr)."
     (is = 65536 (getf info :fft-size))))
 
 (define-test cost-is-measured
+  :description "The one absolute timing bound among the tests, kept as an explicit
+exception to \"tests assert ratios only\" (spec, Measurements, Cost): a
+loose sanity bound (cost below 10,000 ns per sample) that catches gross
+breakage such as a debug build or the wrong library."
   (with-measurement-cache
     (let ((ns (am:cost-ns-per-sample '(lpf :freq 1000) :frames 65536 :repeat 2)))
       (true (and (realp ns) (< 0 ns 10000)) "~A ns per sample" ns))))
@@ -2240,7 +2244,7 @@ channel by channel; returns the SIMD outputs."
       (is = (floor blocks (getf cost :group-blocks)) (getf cost :groups))
       (true (>= (getf cost :groups) 32))
       (is = (getf cost :ns-per-block) (* 64 ns))
-      (true (plusp (getf cost :max-ns-per-block))))
+      (true (<= (getf cost :ns-per-block) (getf cost :max-ns-per-block))))
     ;; Other block sizes; the first 16 blocks are never counted.
     (let ((am:*block-size* 32))
       (is = (- 15000 16) (getf (am:measure-cost '(lpf)) :blocks)))
@@ -2261,27 +2265,48 @@ channel by channel; returns the SIMD outputs."
     (fail (am:measure-cost 42) am:measurement-error)))
 
 (define-test cost-groups-are-timed
-  ;; test_run_timed's guarantees, for groups: every group's time is
-  ;; positive, groups are sized to about 10 us from the faster half of the
-  ;; blocks, and the counted blocks' times sum to at most the wall time
-  ;; around the whole ah_run_timed call.
+  ;; test_run_grouped's guarantees through MEASURE-COST's runs: at least 32
+  ;; groups, every group's time positive, their sum at most the wall time
+  ;; around the ah_run_grouped call, and the grouped run's output bit-equal
+  ;; to the per-block run's over the same frames.
   (with-measurement-cache
-    (multiple-value-bind (block-ns wall)
-        (am::cost-run '(lpf) :frames 480000 :block-size 64 :sample-rate 48000)
-      (let* ((counted (subseq block-ns 16))
-             (group-blocks (am::cost-group-blocks counted 'test))
-             (groups (am::group-times counted group-blocks))
-             (fast-half (subseq (sort (copy-seq counted) #'<) 0 (floor (length counted) 2))))
-        (format t "~&cost-groups-are-timed (lpf): ~D groups of ~D blocks, median group ~,0F ns~%"
-                (length groups) group-blocks (am::median groups))
-        (is = 7500 (length block-ns))
-        (true (every #'plusp groups))
-        (true (>= (* group-blocks (/ (reduce #'+ fast-half) (length fast-half))) 10000))
-        (is = (floor (length counted) group-blocks) (length groups))
-        (is = (reduce #'+ counted :end (* group-blocks (length groups))) (reduce #'+ groups))
-        (true (<= (reduce #'+ block-ns) wall))))
-    ;; Groups of 3 over 7 blocks: 2 whole groups.
-    (is equalp #(6 15) (am::group-times #(1 2 3 4 5 6 7) 3))))
+    (let* ((data (am::cost-data '(lpf) :frames 480000 :block-size 64 :sample-rate 48000))
+           (group-ns (getf data :group-ns))
+           (group-blocks (getf data :group-blocks))
+           (counted (- 7500 16))
+           (out (first (getf data :group-outputs))))
+      (format t "~&cost-groups-are-timed (lpf): ~D groups of ~D blocks, median group ~,0F ns~%"
+              (length group-ns) group-blocks (am::median group-ns))
+      (is = 7500 (length (getf data :block-ns)))
+      (is = (floor counted group-blocks) (length group-ns))
+      (true (>= (length group-ns) 32))
+      (true (every #'plusp group-ns))
+      (true (<= (reduce #'+ group-ns) (getf data :group-wall-ns)))
+      (is = (* (length group-ns) group-blocks 64) (length out))
+      (check-bit-equal out (subseq (first (getf data :block-outputs)) 1024 (+ 1024 (length out)))
+                       "grouped run vs per-block run"))))
+
+(define-test cost-grouped-matches-large-blocks
+  ;; The per-sample cost at 64-frame blocks is within 25% of the cost at
+  ;; 4096-frame blocks (onepole, best of 3 alternating runs each). A clock
+  ;; read inside the timed region of every 64-frame block would inflate it:
+  ;; by about 86% in a Linux VM, where clock_gettime is slow. The real
+  ;; per-call overhead of 64-frame blocks is a few percent (measured 1.7-6.6%
+  ;; on macOS and in the Linux VM). Timing-dependent: reported but not
+  ;; asserted when CI is set.
+  (with-measurement-cache
+    (multiple-value-bind (small large)
+        (am::alternate-costs 3
+                             (lambda () (am:measure-cost '(onepole)))
+                             (lambda () (am:measure-cost '(onepole) :block-size 4096 :frames (* 4096 120))))
+      (let ((ratio (/ (cost-ns small) (cost-ns large))))
+        (format t "~&cost-grouped-matches-large-blocks (onepole): ~,3F ns/sample at 64-frame blocks, ~,3F at 4096, ratio ~,3F~%"
+                (cost-ns small) (cost-ns large) ratio)
+        (true (finite-positive-p ratio))
+        (if (at::ci-p)
+            (format t "~&cost-grouped-matches-large-blocks: ratio ~,3F (not asserted on CI)~%" ratio)
+            (true (< (/ 1 1.25d0) ratio 1.25d0)
+                  "64-frame / 4096-frame cost ratio ~,3F, not within 25%" ratio))))))
 
 (define-test simd-gain-reports
   ;; The gain is reported, not asserted.

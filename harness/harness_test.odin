@@ -255,3 +255,51 @@ test_run_timed :: proc(t: ^testing.T) {
 	// A null block_ns is refused.
 	testing.expect(t, ah_run_timed(inst, BS, BS, nil, raw_data(outs[:]), 0, nil, nil, nil, nil, nil) < 0)
 }
+
+@(test)
+test_run_grouped :: proc(t: ^testing.T) {
+	// fixture_ramp outputs its sample time: after one ah_run block, grouped
+	// runs continue the timeline and output exactly what ah_run gives.
+	BS :: 64
+	GB :: 32 // blocks per group: 2048 frames, well over the clock's tick
+	GROUPS :: 20
+	FRAMES :: GB * BS * GROUPS
+	lib := ah_open(fixture_path(), 48000, BS)
+	testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error())
+	if lib == nil {return}
+	defer ah_close(lib)
+	def := find_def(lib, "fixture_ramp")
+	inst := ah_new(lib, def)
+	testing.expect(t, inst != nil)
+	if inst == nil {return}
+	defer ah_free(inst)
+	out := make([]f64, FRAMES)
+	defer delete(out)
+	outs := [1][^]f64{raw_data(out)}
+	group_ns: [GROUPS]u64
+	// Not started, or started but not yet running: refused.
+	testing.expect(t, ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:])) < 0)
+	testing.expect_value(t, ah_start(inst, 0, 0, 0, nil, nil), 0)
+	testing.expect(t, ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:])) < 0)
+	testing.expect_value(t, ah_run(inst, BS, BS, nil, raw_data(outs[:]), 0, nil, nil, nil, nil), i32(BS))
+	// Not a whole number of groups, or no group_ns: refused.
+	testing.expect(t, ah_run_grouped(inst, FRAMES + BS, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:])) < 0)
+	testing.expect(t, ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), nil) < 0)
+
+	t0 := time.tick_now()
+	n := ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:]))
+	wall := u64(time.tick_diff(t0, time.tick_now()))
+	testing.expectf(t, n == FRAMES, "ah_run_grouped returned %d: %s", n, ah_last_error())
+	sum: u64
+	for ns, g in group_ns {
+		testing.expectf(t, ns > 0, "group %d: time 0", g)
+		sum += ns
+	}
+	testing.expectf(t, sum <= wall, "group times sum to %d ns, the call took %d ns", sum, wall)
+	for v, i in out {
+		if v != f64(BS + i) {
+			testing.expectf(t, false, "out[%d] = %v, want %v", i, v, f64(BS + i))
+			break
+		}
+	}
+}

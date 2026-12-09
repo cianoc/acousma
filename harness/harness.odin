@@ -24,6 +24,7 @@ package harness
 //   ah_ftz_enabled() -> i32                     1 if the calling thread flushes subnormals now
 //   ah_run(inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac) -> i32
 //   ah_run_timed(inst, ...as ah_run..., block_ns) -> i32  ah_run, writing each block's `process` time (ns, monotonic)
+//   ah_run_grouped(inst, frames, block_size, group_blocks, inputs, outputs, group_ns) -> i32  no events; one time per group of blocks
 //   ah_free(inst)                               safe on nil
 //   ah_reset(inst) -> i32                       test-only: `reset`, then the instance can be started again
 //   ah_state_equals_image(inst) -> i32          test-only: 1 if the state bytes equal the image, else 0
@@ -564,6 +565,108 @@ run_blocks :: proc(
 			}
 		}
 		n.time += i64(len_)
+	}
+	return i32(frames)
+}
+
+// Grouped timing, for cost measurements: runs the started, already running
+// instance (its start offset reached, e.g. by an ah_run before) for `frames`
+// more frames with no events, in groups of `group_blocks` consecutive blocks
+// of `block_size` frames, and writes each group's wall time in nanoseconds to
+// group_ns[g] (frames / (group_blocks * block_size) entries; frames must be
+// a whole number of groups). For each group the inputs are staged and the
+// output staging zeroed first; the clock (time.tick_now, as ah_run_timed) is
+// read once before the group's first `process` call and once after its
+// last, with only the per-block context stores (inputs, outputs, frames,
+// start, sample_time) and the `process` calls between; the outputs are mixed
+// after, as ah_run mixes them. So a group's time carries one clock read, not
+// one per block. Output is ah_run's for the same frames, bit for bit.
+@(export)
+ah_run_grouped :: proc "c" (
+	inst: rawptr,
+	frames: i64,
+	block_size: i32,
+	group_blocks: i32,
+	inputs: [^][^]f64,
+	outputs: [^][^]f64,
+	group_ns: [^]u64,
+) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: instance is null")}
+	if !n.started || !n.running {
+		return set_error(AH_ERR_STATE, "ah_run_grouped: the instance is not running (start it and run past its start offset with ah_run first)")
+	}
+	bs := int(block_size)
+	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "ah_run_grouped: block size %d is not a power of two", block_size)}
+	if group_blocks < 1 {return set_error(AH_ERR_ARG, "ah_run_grouped: group_blocks %d is not positive", group_blocks)}
+	gf := int(group_blocks) * bs // frames per group
+	if frames < 0 || frames > i64(max(i32)) || int(frames) % gf != 0 {
+		return set_error(AH_ERR_ARG, "ah_run_grouped: frames %d is not a whole number of %d-frame groups", frames, gf)
+	}
+	if group_ns == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: group_ns is null")}
+	d := n.def.desc
+	if d.num_out > 0 && frames > 0 {
+		if outputs == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: outputs is null")}
+		for c in 0 ..< d.num_out {
+			if outputs[c] == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: output %d is null", c)}
+		}
+	}
+	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	defer fpenv.restore(old_fp)
+
+	// Staging: one group of frames per channel, and each block's channel pointers.
+	nb := int(group_blocks)
+	num_ch := d.num_in + d.num_out
+	stage: [^]f64
+	if num_ch > 0 {
+		p, _ := mem.alloc(num_ch * gf * size_of(f64), core.BUFFER_ALIGN)
+		stage = ([^]f64)(p)
+	}
+	defer free(stage)
+	ptrs := make([][^]f64, max(nb * num_ch, 1))
+	defer delete(ptrs)
+	for k in 0 ..< nb {
+		for c in 0 ..< num_ch {ptrs[k * num_ch + c] = stage[c * gf + k * bs:]}
+	}
+	ev_mem, _ := mem.alloc(core.PARAM_EVENT_SIZE, core.BUFFER_ALIGN) // no events; a valid pointer
+	defer free(ev_mem)
+	ctx := abi.Process_Ctx {
+		struct_size = size_of(abi.Process_Ctx),
+		events      = ([^]u8)(ev_mem),
+		services    = &n.services,
+	}
+
+	for pos := 0; pos < int(frames); pos += gf {
+		if num_ch > 0 {mem.zero(stage, num_ch * gf * size_of(f64))}
+		if inputs != nil {
+			for c in 0 ..< d.num_in {
+				if src := inputs[c]; src != nil {mem.copy(stage[c * gf:], src[pos:], gf * size_of(f64))}
+			}
+		}
+		t0 := n.time
+		tick0 := time.tick_now()
+		for k in 0 ..< nb {
+			ctx.inputs = raw_data(ptrs[k * num_ch:])
+			ctx.outputs = raw_data(ptrs[k * num_ch + d.num_in:])
+			ctx.frames = bs
+			ctx.start = 0
+			ctx.sample_time = t0 + i64(k * bs)
+			d.process(n.state, n.def.shared, &ctx)
+		}
+		group_ns[pos / gf] = u64(time.tick_diff(tick0, time.tick_now()))
+		// Mix as ah_run does into a zeroed bus.
+		for c in 0 ..< d.num_out {
+			src := stage[(d.num_in + c) * gf:]
+			dst := outputs[c][pos:]
+			replace := out_channel_replaces(d, c)
+			for j in 0 ..< gf {
+				dst[j] = 0
+				if replace {dst[j] = src[j]} else {dst[j] += src[j]}
+			}
+		}
+		n.time += i64(gf)
 	}
 	return i32(frames)
 }

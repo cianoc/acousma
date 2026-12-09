@@ -36,7 +36,7 @@
 (defparameter +harness-exports+
   '("ah_open" "ah_block_size" "ah_close" "ah_num_defs" "ah_def_info" "ah_new" "ah_start" "ah_run"
     "ah_set_ftz" "ah_ftz_enabled" "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"
-    "ah_reset" "ah_state_equals_image" "ah_run_timed"))
+    "ah_reset" "ah_state_equals_image" "ah_run_timed" "ah_run_grouped"))
 
 (defun load-harness-library ()
   "Loads the harness library from *HARNESS-LIBRARY-PATH* (once; again if the
@@ -402,6 +402,52 @@ wall time of each block's `process` call in it."
              (setf elapsed (- t1 t0))
              (check-status status "run-synthdef: ah_run"))))))
     (values out-vectors elapsed)))
+
+(defun %render-instance-grouped (inst frames block-size group-blocks in-vectors in-offset)
+  "Runs INST (started and running: its start offset reached) for FRAMES more
+frames, a whole number of groups of GROUP-BLOCKS blocks, with no events, by
+ah_run_grouped; input channel C reads IN-VECTORS's Cth from frame IN-OFFSET.
+Returns (values out-vectors group-ns elapsed-ns): the outputs, each group's
+time (one clock read before its first `process` call and one after its last)
+and the wall time of the call."
+  (let* ((num-in (synthdef-info-num-in (synthdef-instance-info inst)))
+         (num-out (synthdef-info-num-out (synthdef-instance-info inst)))
+         (pointer (live-instance-pointer inst))
+         (group-frames (* group-blocks block-size))
+         (out-vectors (loop repeat num-out
+                            collect (make-array frames :element-type 'double-float :initial-element 0d0)))
+         (group-ns (make-array (floor frames (max group-frames 1)) :element-type '(unsigned-byte 64)
+                                                                   :initial-element 0))
+         (elapsed nil))
+    (unless (and (typep group-blocks '(integer 1)) (zerop (mod frames group-frames)))
+      (harness-error "run grouped: ~D frames is not a whole number of ~D-block groups." frames group-blocks))
+    (when in-vectors
+      (unless (= (length in-vectors) num-in)
+        (harness-error "run grouped: ~D inputs given, the synthdef has ~D." (length in-vectors) num-in))
+      (dolist (v in-vectors)
+        (unless (and (typep v '(simple-array double-float (*))) (<= (+ in-offset frames) (length v)))
+          (harness-error "run grouped: an input is shorter than ~D frames." (+ in-offset frames)))))
+    (cffi:with-foreign-objects ((in-ptrs :pointer (max num-in 1)) (out-ptrs :pointer (max num-out 1)))
+      (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
+        (call-with-pinned
+         (append in-vectors out-vectors (list group-ns))
+         (lambda ()
+           (loop for v in in-vectors
+                 for i from 0
+                 do (setf (cffi:mem-aref in-ptrs :pointer i)
+                          (sb-sys:sap+ (sb-sys:vector-sap v) (* 8 in-offset))))
+           (fill-pointer-array out-ptrs out-vectors)
+           (let* ((clock (gethash "ah_now_ns" *harness-symbols*))
+                  (t0 (cffi:foreign-funcall-pointer clock () :uint64))
+                  (status (cffi:foreign-funcall-pointer
+                           (gethash "ah_run_grouped" *harness-symbols*) ()
+                           :pointer pointer :int64 frames :int32 block-size :int32 group-blocks
+                           :pointer (if in-vectors in-ptrs (cffi:null-pointer))
+                           :pointer out-ptrs :pointer (sb-sys:vector-sap group-ns) :int32))
+                  (t1 (cffi:foreign-funcall-pointer clock () :uint64)))
+             (setf elapsed (- t1 t0))
+             (check-status status "run grouped: ah_run_grouped"))))))
+    (values out-vectors group-ns elapsed)))
 
 (defun start-synthdef-instance (inst &key args (start-offset 0))
   "Runs `start` on INST with ARGS and START-OFFSET, as RUN-SYNTHDEF's."

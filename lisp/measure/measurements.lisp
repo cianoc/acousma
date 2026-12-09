@@ -716,20 +716,20 @@ ah_now_ns around ah_run alone. Returns (values ns info), info a plist
             (list :frames frames :repeat repeat :times-ns times))))
 
 ;;; Cost (spec, "Measurements": nanoseconds per sample and per block, scalar
-;;; against SIMD, and cost spikes from denormals on decaying input). Each
-;;; block's time is that of the synthdef's `process` call alone, by
-;;; ah_run_timed and the monotonic clock, in nanoseconds. The clock is not a
-;;; cycle counter: on Apple silicon (macOS and Linux) it ticks every 41.67 ns,
-;;; a few ticks per 64-frame block, so a single block's time is coarse. The
-;;; per-sample cost therefore comes from groups of consecutive blocks: a
-;;; group's time is the sum of its blocks' `process` times (not the wall time
-;;; around the group, which would add the harness's own copying and mixing
-;;; between blocks). Each block's reading is off by less than one tick either
-;;; way and by nothing on average (the clock's phase when a block starts is
-;;; unrelated to the block), so the errors of a group's blocks mostly cancel
-;;; in its sum; a group takes at least +COST-GROUP-NS+. Each reading also
-;;; includes part of the clock read itself, the same for every block. The
-;;; first +COST-WARM-UP-BLOCKS+ blocks are a warm-up and are not counted.
+;;; against SIMD, and cost spikes from denormals on decaying input), by the
+;;; monotonic clock (not a cycle counter: on Apple silicon, macOS and Linux,
+;;; it ticks every 41.67 ns, a few ticks per 64-frame block). MEASURE-COST
+;;; makes two runs of the same input (COST-DATA). The per-block run
+;;; (ah_run_timed) times each block's `process` call: it gives
+;;; :MAX-NS-PER-BLOCK and sizes the groups, but each reading also carries one
+;;; clock read (about 10 ns on macOS, about 120 ns in a Linux VM), too much to
+;;; take per-sample costs from. The grouped run (ah_run_grouped, after the
+;;; warm-up blocks by ah_run) reads the clock once before and once after each
+;;; group of consecutive blocks of at least +COST-GROUP-NS+, with only the
+;;; blocks' context stores and `process` calls between (inputs staged and
+;;; outputs mixed outside the timed region): :NS-PER-SAMPLE is the median over
+;;; its groups. The first +COST-WARM-UP-BLOCKS+ blocks of each run are a
+;;; warm-up and are not counted.
 
 (defparameter +cost-warm-up-blocks+ 16
   "Blocks at the start of a MEASURE-COST run that are not counted.")
@@ -795,34 +795,13 @@ library and the start arguments; closes it after."
       (unwind-protect (funcall fn lib args)
         (close-synthdef-library lib)))))
 
-(defun cost-run (spec &key frames block-size sample-rate (simd t) simd-p (ftz t) (width 1)
-                        (input-fn (lambda (i n) (white-noise n :seed (1+ i))))
-                        (who 'measure-cost))
-  "Runs SPEC (as MEASURE-COST) by ah_run_timed; returns (values block-ns
-wall-ns): every block's `process` time, warm-up included, and the wall time
-of the whole ah_run_timed call."
-  (call-with-cost-library
-   spec simd simd-p block-size sample-rate width who
-   (lambda (lib args)
-     (let* ((info (aref (library-defs lib) 0))
-            (inputs (loop for i below (synthdef-info-num-in info) collect (funcall input-fn i frames)))
-            (block-ns (make-array (floor frames block-size) :element-type '(unsigned-byte 64)
-                                                            :initial-element 0)))
-       (multiple-value-bind (in-vectors event-list)
-           (parse-run lib info frames inputs '() block-size (string-downcase who))
-         (multiple-value-bind (arg-list offset frac)
-             (parse-start-args info args 0 (string-downcase who))
-           (with-synthdef-instance (inst lib :ftz ftz)
-             (%start-instance inst arg-list offset frac)
-             (values block-ns
-                     (nth-value 1 (%render-instance inst frames block-size in-vectors event-list
-                                                    block-ns))))))))))
-
 (defun cost-group-blocks (counted who)
-  "The number of consecutive blocks per group for the counted block times
-COUNTED: enough that a group takes at least +COST-GROUP-NS+, sized from
-the mean of the faster half of the blocks (so a few slow blocks do not
-shrink the groups), or of all of them when that is 0."
+  "The number of consecutive blocks per group, from the per-block times
+COUNTED: enough that a group takes at least +COST-GROUP-NS+, sized from the
+mean of the faster half of the blocks (so a few slow blocks do not shrink the
+groups), or of all of them when that is 0. Each per-block time includes one
+clock read, so this can come out small; COST-DATA enlarges the groups once
+if their median is below +COST-GROUP-NS+."
   (let* ((sorted (sort (copy-seq counted) #'<))
          (half (subseq sorted 0 (max 1 (floor (length sorted) 2))))
          (estimate (let ((fast (/ (reduce #'+ half) (length half))))
@@ -831,14 +810,58 @@ shrink the groups), or of all of them when that is 0."
       (measurement-error "~(~A~): every block read 0 ns: the synthdef is faster than the clock can resolve." who))
     (max 1 (ceiling +cost-group-ns+ estimate))))
 
-(defun group-times (counted group-blocks)
-  "The sums of COUNTED's consecutive runs of GROUP-BLOCKS block times, whole
-groups only (blocks after the last whole group are left out)."
-  (let ((groups (make-array (floor (length counted) group-blocks))))
-    (dotimes (g (length groups) groups)
-      (setf (aref groups g)
-            (loop for k from (* g group-blocks) below (* (1+ g) group-blocks)
-                  sum (aref counted k))))))
+(defun cost-data (spec &key frames block-size sample-rate (simd t) simd-p (ftz t) (width 1)
+                         (input-fn (lambda (i n) (white-noise n :seed (1+ i))))
+                         (who 'measure-cost))
+  "The two runs of MEASURE-COST, on fresh instances of SPEC's library with the
+same inputs. A plist:
+:BLOCK-NS, :BLOCK-OUTPUTS: the per-block run of FRAMES frames by
+ah_run_timed (every block's `process` time, warm-up included, and the outputs);
+:GROUP-BLOCKS, :GROUP-NS, :GROUP-OUTPUTS, :GROUP-WALL-NS: the grouped run,
+the warm-up blocks by ah_run, then as many whole groups as fit by
+ah_run_grouped (one time per group, the outputs from the end of the warm-up,
+and the wall time of the ah_run_grouped call)."
+  (call-with-cost-library
+   spec simd simd-p block-size sample-rate width who
+   (lambda (lib args)
+     (let* ((info (aref (library-defs lib) 0))
+            (inputs (loop for i below (synthdef-info-num-in info) collect (funcall input-fn i frames)))
+            (warm-up (* +cost-warm-up-blocks+ block-size))
+            (block-ns (make-array (floor frames block-size) :element-type '(unsigned-byte 64)
+                                                            :initial-element 0)))
+       (multiple-value-bind (in-vectors event-list)
+           (parse-run lib info frames inputs '() block-size (string-downcase who))
+         (multiple-value-bind (arg-list offset frac)
+             (parse-start-args info args 0 (string-downcase who))
+           (let* ((block-outputs (with-synthdef-instance (inst lib :ftz ftz)
+                                   (%start-instance inst arg-list offset frac)
+                                   (%render-instance inst frames block-size in-vectors event-list block-ns)))
+                  (counted (subseq block-ns +cost-warm-up-blocks+))
+                  (group-blocks (cost-group-blocks counted who)))
+             (flet ((grouped (group-blocks)
+                      (let ((groups (floor (length counted) group-blocks)))
+                        (when (< groups +cost-min-groups+)
+                          (measurement-error "~(~A~): ~D frames give ~D groups of ~D blocks (each at least ~D ns); at least ~D groups are needed: ~D frames."
+                                             who frames groups group-blocks +cost-group-ns+ +cost-min-groups+
+                                             (* (+ +cost-warm-up-blocks+ (* +cost-min-groups+ group-blocks))
+                                                block-size)))
+                        (with-synthdef-instance (inst lib :ftz ftz)
+                          (%start-instance inst arg-list offset frac)
+                          (%render-instance inst warm-up block-size in-vectors '())
+                          (multiple-value-list
+                           (%render-instance-grouped inst (* groups group-blocks block-size) block-size
+                                                     group-blocks in-vectors warm-up))))))
+               (destructuring-bind (outputs group-ns wall) (grouped group-blocks)
+                 (let ((m (median group-ns)))
+                   (unless (plusp m)
+                     (measurement-error "~(~A~): the median group read 0 ns: the synthdef is faster than the clock can resolve." who))
+                   (when (< m +cost-group-ns+)
+                     (setf group-blocks (ceiling (* group-blocks +cost-group-ns+) m))
+                     (destructuring-bind (o g w) (grouped group-blocks)
+                       (setf outputs o group-ns g wall w))))
+                 (list :block-ns block-ns :block-outputs block-outputs
+                       :group-blocks group-blocks :group-ns group-ns
+                       :group-outputs outputs :group-wall-ns wall))))))))))
 
 (defun %measure-cost (spec &rest keys &key frames block-size (who 'measure-cost) &allow-other-keys)
   (unless (and (typep block-size '(integer 1)) (zerop (logand block-size (1- block-size))))
@@ -847,23 +870,17 @@ groups only (blocks after the last whole group are left out)."
     (unless (and (typep frames '(integer 1)) (zerop (mod frames block-size)) (>= frames minimum))
       (measurement-error "~(~A~): ~S frames: a whole number of ~D-frame blocks is needed, at least ~D (~D warm-up blocks and ~D groups of at least 1 block)."
                          who frames block-size minimum +cost-warm-up-blocks+ +cost-min-groups+)))
-  (let* ((counted (subseq (apply #'cost-run spec keys) +cost-warm-up-blocks+))
-         (group-blocks (cost-group-blocks counted who))
-         (groups (group-times counted group-blocks)))
-    (when (< (length groups) +cost-min-groups+)
-      (measurement-error "~(~A~): ~D frames give ~D groups of ~D blocks (~D ns each, about ~D ns per block); at least ~D groups are needed: ~D frames."
-                         who frames (length groups) group-blocks +cost-group-ns+
-                         (round +cost-group-ns+ group-blocks) +cost-min-groups+
-                         (* (+ +cost-warm-up-blocks+ (* +cost-min-groups+ group-blocks)) block-size)))
-    (let ((per-sample (/ (median groups) (* group-blocks block-size))))
-      (unless (plusp per-sample)
-        (measurement-error "~(~A~): the median group read 0 ns: the synthdef is faster than the clock can resolve." who))
-      (list :ns-per-sample per-sample
-            :ns-per-block (* per-sample block-size)
-            :max-ns-per-block (reduce #'max counted)
-            :blocks (length counted)
-            :groups (length groups)
-            :group-blocks group-blocks))))
+  (let* ((data (apply #'cost-data spec keys))
+         (counted (subseq (getf data :block-ns) +cost-warm-up-blocks+))
+         (group-blocks (getf data :group-blocks))
+         (group-ns (getf data :group-ns))
+         (per-sample (/ (median group-ns) (* group-blocks block-size))))
+    (list :ns-per-sample per-sample
+          :ns-per-block (* per-sample block-size)
+          :max-ns-per-block (reduce #'max counted)
+          :blocks (length counted)
+          :groups (length group-ns)
+          :group-blocks group-blocks)))
 
 (defun measure-cost (spec &key (frames 480000) (block-size *block-size*) (sample-rate *sample-rate*)
                             (simd t simd-p) (ftz t))
@@ -873,24 +890,29 @@ BLOCK-SIZE with :SIMD SIMD (a ugen spec's own :simd applies when SIMD is not
 given; giving both, different, signals MEASUREMENT-ERROR), opened at
 SAMPLE-RATE and run for FRAMES frames, white noise (seed 1 + channel) on
 every audio input, the spec's parameters as start arguments, with
-flush-to-zero when FTZ (RUN-SYNTHDEF's :FTZ). Each block's time is the wall
-time of the synthdef's `process` call (ah_run_timed, monotonic clock). The
-first 16 blocks are a warm-up and are not counted. The counted blocks are
-taken in groups of consecutive blocks, each group sized to take at least
-about 10 us on this machine (from the faster half of the blocks); a group's
-time is the sum of its blocks'. Returns a plist:
+flush-to-zero when FTZ (RUN-SYNTHDEF's :FTZ), twice on fresh instances. The
+first 16 blocks of each run are a warm-up and are not counted. The first run
+times each block's `process` call (ah_run_timed, monotonic clock); from it
+come :MAX-NS-PER-BLOCK and the group size: enough consecutive blocks to take
+at least about 10 us on this machine (from the faster half of the blocks,
+enlarged once if the groups' median falls short). The second run times whole
+groups (ah_run_grouped: one clock read before and one after each group's
+`process` calls). Returns a plist:
 :NS-PER-SAMPLE, the median over groups of group time / group frames (per
 frame: for a wrapper of several channels, all of them);
 :NS-PER-BLOCK, that times BLOCK-SIZE;
 :MAX-NS-PER-BLOCK, the slowest counted block (per block, not per group);
 :BLOCKS, the number of blocks counted (FRAMES / BLOCK-SIZE - 16);
-:GROUPS, the number of whole groups (blocks after the last are left out of
-the median); :GROUP-BLOCKS, blocks per group.
+:GROUPS, the number of groups timed (blocks after the last whole group are
+not run in the grouped run); :GROUP-BLOCKS, blocks per group.
 FRAMES must be a whole number of blocks giving at least 32 groups after the
 warm-up (at least 48 blocks; for a synthdef taking T ns per block,
 16 + 32 * ceiling(10000 / T) blocks), else MEASUREMENT-ERROR names the
 frames needed. The default, 480000, gives 32 groups down to about 43 ns per
-64-frame block."
+64-frame block.
+A single call has no repeat: on macOS a slow spell of the machine can make
+it read up to twice as slow, so compare costs by repeated runs (as
+SIMD-GAIN and DENORMAL-COST do, best of 3 alternating) or by ratios."
   (%measure-cost spec :frames frames :block-size block-size :sample-rate sample-rate
                       :simd simd :simd-p simd-p :ftz ftz))
 
