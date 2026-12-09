@@ -6,6 +6,9 @@
 #     bordeaux-threads, parachute),
 # and writes ~/.sbclrc so that SBCL loads Quicklisp. It does not install
 # PulseAudio: the real-time checks are not run in CI.
+# It replaces ~/.sbclrc. Meant for CI or a throwaway account; an existing
+# different ~/.sbclrc is saved as ~/.sbclrc.acousma-backup (an existing
+# backup is never overwritten).
 # Downloads are skipped when <install-dir> already holds them (CI caches it by
 # version). It prints the versions it installed and writes <install-dir>/path,
 # the directories to put on PATH (one per line; CI appends them to GITHUB_PATH).
@@ -54,7 +57,13 @@ if [ ! -f "$ql/setup.lisp" ]; then
 		--eval "(quicklisp-quickstart:install :path \"$ql/\")"
 	rm -f "$dir/quicklisp.lisp"
 fi
-printf '(load "%s/setup.lisp")\n' "$ql" > "$HOME/.sbclrc"
+sbclrc=$(printf '(load "%s/setup.lisp")' "$ql")
+if [ -f "$HOME/.sbclrc" ] && ! printf '%s\n' "$sbclrc" | cmp -s - "$HOME/.sbclrc" \
+	&& [ ! -e "$HOME/.sbclrc.acousma-backup" ]; then
+	cp "$HOME/.sbclrc" "$HOME/.sbclrc.acousma-backup"
+	echo "ci-setup: saved the previous ~/.sbclrc as ~/.sbclrc.acousma-backup" >&2
+fi
+printf '%s\n' "$sbclrc" > "$HOME/.sbclrc"
 "$sbcl_root/bin/sbcl" --noinform --non-interactive \
 	--eval '(ql:quickload (list "cffi" "bordeaux-threads" "parachute"))'
 
