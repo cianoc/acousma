@@ -670,12 +670,18 @@ string) of UGEN's metadata."
                   "max concurrent ~D" (getf stats :max-concurrent)))))))
 
 (define-test parallel-builds-sequential
-  (let ((names (define-distinct-tones 3)))
+  ;; PARALLEL-BUILDS with :jobs 1.
+  (let ((names (define-distinct-tones 6)))
     (with-scratch-synthdef-cache (cache)
       (ac:reset-build-statistics)
-      (let ((results (ac::build-synthdefs-separately names :block-size 64 :jobs 1)))
-        (is = 3 (length results))
-        (is = 1 (getf (ac:build-statistics) :max-concurrent))))))
+      (let* ((before (getf (ac:build-statistics) :builds))
+             (results (ac::build-synthdefs-separately names :block-size 64 :jobs 1))
+             (stats (ac:build-statistics)))
+        (is = 6 (length results))
+        (true (every (lambda (r) (probe-file (first r))) results))
+        (is = 6 (length (remove-duplicates (mapcar #'second results) :test #'string=)))
+        (is = 6 (- (getf stats :builds) before))
+        (is = 1 (getf stats :max-concurrent))))))
 
 (define-test parallel-builds-share-hash
   (define-tone-pair)
