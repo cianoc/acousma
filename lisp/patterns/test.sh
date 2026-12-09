@@ -43,7 +43,8 @@ elif [ "${1:-}" = measure-gc ]; then
     miniaudio|null) args=" :driver :$2" ;;
     *) echo "unknown driver '$2': use miniaudio or null." >&2; exit 1 ;;
   esac
-  # The report is printed, then checked: any late, dropped or engine-late note,
+  # The report is printed, then checked: any late, dropped or engine-late note
+  # (the player's count or the engine's own, from engine-status),
   # fewer than 90% of the expected notes on a driver other than null, or a worst
   # GC pause of half the lookahead or more, is an error, so the script exits 1.
   form="(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :check-gc-report (uiop:symbol-call :nami-play/measure :gc-pause-run$args)))"

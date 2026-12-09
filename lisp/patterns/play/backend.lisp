@@ -31,7 +31,8 @@ Examples:
   (:documentation "How long before a note's onset the backend must have received
 it, in seconds. The scheduler counts a note sent later than that as late. A
 recording backend's lead is 0 unless given (MAKE-RECORDING-BACKEND's :LEAD, or
-SETF); the engine backend's is its server's output latency.
+SETF); the engine backend's is its server's required lead (the device latency
+D plus one callback period).
 
 Examples:
   (backend-lead (make-recording-backend))
@@ -109,7 +110,7 @@ Examples:
 Make one with MAKE-ENGINE-BACKEND. BACKEND-NOW reads the server's clock,
 BACKEND-BUILD builds the instrument's synthdef for the server's block size,
 BACKEND-NOTE sends a play command at the onset and a free at the end and
-returns the node id, and BACKEND-LEAD is the server's output latency.
+returns the node id, and BACKEND-LEAD is the server's required lead.
 
 Examples:
   (backend-server (make-instance 'engine-backend :server :a-server))
@@ -158,14 +159,11 @@ Examples:
     node))
 
 (defmethod backend-lead ((b engine-backend))
-  ;; Interim: the output latency L. A command must really reach the engine D
-  ;; (the device latency) plus one callback period before its onset, but the
-  ;; engine reports neither figure yet; L is the closest one it does report
-  ;; (25.35 ms against 28.04 ms on a MacBook Pro at 256 x 3). Notes sent in the
-  ;; gap still count as late through the engine's :LATE replies. Spec note 9.
-  ;; The sample rate is a double: made exact, so margins stay exact rationals.
+  ;; The engine's required lead: its device latency D plus one callback
+  ;; period, in frames. The sample rate is a double: made exact, so margins
+  ;; stay exact rationals.
   (let ((server (backend-server b)))
-    (/ (engine:server-output-latency server)
+    (/ (engine:server-required-lead server)
        (rational (engine:server-sample-rate server)))))
 
 ;;; Internal support for the tests, which cannot name the engine client

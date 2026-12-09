@@ -29,10 +29,11 @@ hook is set globally, since the engine calls it on its own thread."
                       (values value (reverse (car cell))))
       (setf engine:*notification-hook* previous))))
 
-(defun call-with-null-engine (function &key (block-size 64))
+(defun call-with-null-engine (function &rest boot-args &key (block-size 64)
+                              &allow-other-keys)
   "Calls FUNCTION with the server of a freshly booted :null engine, quitting it
-afterwards."
-  (let ((server (engine:boot :driver :null :block-size block-size)))
+afterwards. BOOT-ARGS go to the engine's BOOT."
+  (let ((server (apply #'engine:boot :driver :null :block-size block-size boot-args)))
     (unwind-protect (funcall function server)
       (engine:quit server))))
 

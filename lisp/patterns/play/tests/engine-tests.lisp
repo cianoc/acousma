@@ -220,20 +220,20 @@ note's end (half a beat after its onset) to the next onset."
      (flet ((engine (name &rest args)
               (apply (find-symbol name (nami-play::engine-package)) args)))
        (let ((backend (nami-play::make-engine-backend server))
-             (latency (engine "SERVER-OUTPUT-LATENCY" server))
              (rate (engine "SERVER-SAMPLE-RATE" server)))
-         ;; The lead is the output latency L, in seconds, exact (the sample
-         ;; rate is a double). The :null driver reports L = 0 (it has no
-         ;; device), so the lead cannot be shown positive here.
-         (is = (/ latency (rational rate)) (nami-play:backend-lead backend))
+         ;; The lead is the required lead, D plus one callback period (here
+         ;; the :null driver's reported 512 + 256 frames), in seconds, exact
+         ;; (the sample rate is a double).
+         (is = 768 (engine "SERVER-REQUIRED-LEAD" server))
+         (is = (/ 768 (rational rate)) (nami-play:backend-lead backend))
          (true (rationalp (nami-play:backend-lead backend)))
-         (true (<= 0 (nami-play:backend-lead backend)))
          ;; A note's id is the node id PLAY returns.
          (let ((now (nami-play:backend-now backend)))
            (true (integerp (nami-play::call-without-global-server
                             (lambda ()
                               (nami-play:backend-note backend 'nami-play::nami-test-sine
-                                                      '(:freq 440) (+ now 1) (+ now 2))))))))))))
+                                                      '(:freq 440) (+ now 1) (+ now 2))))))))))
+   :report-latency 512 :report-period 256))
 
 ;;; A nested PLAY-PATTERN during the first trial: the player that starts the
 ;;; scheduler and the one its pattern function plays end up in one scheduler.
@@ -297,6 +297,38 @@ note's end (half a beat after its onset) to the next onset."
       (let ((samples (first (wav-data (read-wav path)))))
         (true (plusp (length samples)))
         (true (silent-p samples 256 (length samples)))))))
+
+;;; The same with the onset ahead, as the scheduler sends notes: the fallback
+;;; free is scheduled for now, before the node starts. The engine marks the
+;;; pending node freed at its start, and the client sends that free (the
+;;; failed timed free recorded no free time), so nothing is heard at all.
+(define-test failed-free-before-onset
+  :parent nami-play/engine-tests
+  (nami-play::build-test-sine)
+  (with-temp-wav (path)
+    (multiple-value-bind (outcome notifications)
+        (nami-play::call-capturing-notifications
+         (lambda ()
+           (nami-play::call-with-null-engine
+            (lambda (server)
+              (let* ((backend (nami-play::make-engine-backend server))
+                     (now (nami-play:backend-now backend))
+                     (outcome
+                       (handler-case
+                           (nami-play::call-without-global-server
+                            (lambda ()
+                              (nami-play:backend-note backend 'nami-play::nami-test-sine
+                                                      '(:freq 440) (+ now 1/10) :not-a-time)))
+                         (error () :signalled))))
+                (nami-play::render-server server path 1/2)
+                (sleep 0.2)
+                outcome))))
+         :chain nil)
+      (is eq :signalled outcome)
+      (false (find :error notifications :key #'first))
+      (let ((samples (first (wav-data (read-wav path)))))
+        (true (plusp (length samples)))
+        (true (silent-p samples 0 (length samples)))))))
 
 ;;; Every `Examples (engine):` block in nami-play's docstrings. The plain
 ;;; examples run too (they also run in nami-play/tests). The global scheduler
@@ -365,6 +397,8 @@ note's end (half a beat after its onset) to the next onset."
        (false (nami-play::global-server))))
     (dolist (key (quote (:events :gcs :worst-pause :mean-pause :lookahead
                          :late :dropped :engine-late :min-margin :driver
+                         :engine-late-events :late-notifications-dropped
+                         :likely-underruns :late-callbacks
                          :seconds :events-per-second)))
       (true (member key (keys-of gc))))
     (is = 1/5 (getf gc :lookahead))
@@ -388,7 +422,7 @@ they override its values)."
   (append fields
           (list :events 10 :seconds 1 :events-per-second 10
                 :worst-pause 0.01d0 :lookahead 1/5
-                :late 0 :dropped 0 :engine-late 0 :min-margin 1/50)))
+                :late 0 :dropped 0 :engine-late 0 :engine-late-events 0 :min-margin 1/50)))
 
 (defun gc-report-error (report)
   "CHECK-GC-REPORT's error message for REPORT, or NIL when it passes."
@@ -401,12 +435,12 @@ they override its values)."
   ;; (:seconds, :events-per-second, :worst-pause, :lookahead) added.
   (let ((clean (list :events 10 :seconds 1 :events-per-second 10
                      :worst-pause 0.01d0 :lookahead 1/5
-                     :late 0 :dropped 0 :engine-late 0 :min-margin 1/50)))
+                     :late 0 :dropped 0 :engine-late 0 :engine-late-events 0 :min-margin 1/50)))
     (is eq clean (nami-play/measure:check-gc-report clean)))
-  (dolist (key (quote (:late :dropped :engine-late)))
+  (dolist (key (quote (:late :dropped :engine-late :engine-late-events)))
     (let ((report (list :events 10 :seconds 1 :events-per-second 10
                         :worst-pause 0.01d0 :lookahead 1/5
-                        :late 0 :dropped 0 :engine-late 0)))
+                        :late 0 :dropped 0 :engine-late 0 :engine-late-events 0)))
       (setf (getf report key) 1)
       (fail (nami-play/measure:check-gc-report report) 'error)
       (is equal (format nil "the GC pause run failed: late (~(~A~) 1)" key)
@@ -415,13 +449,13 @@ they override its values)."
   ;; whose clock does not advance.
   (let ((silent (list :events 0 :seconds 1 :events-per-second 10
                       :worst-pause 0.01d0 :lookahead 1/5
-                      :late 0 :dropped 0 :engine-late 0)))
+                      :late 0 :dropped 0 :engine-late 0 :engine-late-events 0)))
     (fail (nami-play/measure:check-gc-report (list* :driver :miniaudio silent)) 'error)
     (let ((null-run (list* :driver :null silent)))
       (is eq null-run (nami-play/measure:check-gc-report null-run))))
   (let ((five (list :events 5 :seconds 1 :events-per-second 5
                     :worst-pause 0.01d0 :lookahead 1/5
-                    :late 0 :dropped 0 :engine-late 0)))
+                    :late 0 :dropped 0 :engine-late 0 :engine-late-events 0)))
     (is eq five (nami-play/measure:check-gc-report five)))
   ;; Events floor: at least 9/10 of seconds x events-per-second.
   (let ((r899 (gc-report :events 899 :seconds 1 :events-per-second 1000 :driver :miniaudio))
@@ -457,7 +491,7 @@ they override its values)."
     (true (search "events (1 notes sent" message))
     (true (search "pause (worst pause 1000.00 ms" message)))
   ;; A check whose fields are missing fails.
-  (fail (nami-play/measure:check-gc-report (list :events 10 :late 0 :dropped 0 :engine-late 0))
+  (fail (nami-play/measure:check-gc-report (list :events 10 :late 0 :dropped 0 :engine-late 0 :engine-late-events 0))
         'error))
 
 ;;; The measure package's own doc examples, which boot the engine for

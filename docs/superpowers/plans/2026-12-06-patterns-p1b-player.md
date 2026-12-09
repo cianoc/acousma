@@ -72,7 +72,6 @@
 6. **Offline renders offer two restarts:** `skip-event` and `abort`. `use-value` comes in P3.
 7. **Three blocks aren't run.** They are tagged `lisp no-run`, and the guide runner skips them: in the tutorial (`docs/guides/getting-started.md`), the block that loads the systems and the `(engine:boot)` block, which needs an audio device (the runner boots the `:null` driver instead); in `lisp/patterns/README.md`, the block that loads the systems (the test session has loaded them already). Every other `lisp` block in the tutorial and the README runs.
 8. **`nami-scales` has no documentation yet.** It doesn't exist yet; P2 creates it and documents it under this plan's rules.
-9. **The engine backend's lead is the output latency L.** A note must reach the engine D + one callback period before its onset, but the engine reports neither figure yet, only L (25.35 ms against 28.04 ms on a MacBook Pro at 256 × 3). Notes sent in the gap are still counted through the engine's :LATE replies. The engine session is asked to report D and the callback period.
 
 ## Review Focus
 

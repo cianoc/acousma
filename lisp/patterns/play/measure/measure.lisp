@@ -1,7 +1,8 @@
 ;;;; Measurement harness for the player: GC pauses during dense live playback
 ;;;; (GC-PAUSE-RUN) and heap growth over a simulated long run (MEMORY-RUN).
 ;;;; Both report their numbers. CHECK-GC-REPORT fails a GC-pause run with any
-;;;; late, dropped or engine-late note, with fewer than 90% of the expected
+;;;; late, dropped or engine-late note (by the player's count or the engine's
+;;;; own, from ENGINE-STATUS), with fewer than 90% of the expected
 ;;;; notes sent (except on the :null driver), or with a worst GC pause of half
 ;;;; the lookahead or more (approved by the user, 2026-12-06).
 
@@ -95,6 +96,10 @@ half its :LOOKAHEAD, or NIL when that is missing."
   (let ((lookahead (getf report :lookahead)))
     (and (realp lookahead) (/ lookahead 2))))
 
+(defun status-delta (before after key)
+  "The change of KEY between two ENGINE-STATUS plists."
+  (- (getf after key 0) (getf before key 0)))
+
 (defun print-gc-report (report)
   (let ((expected (expected-events report)))
     (format t "~&GC pause run: ~D notes sent of ~D expected (at least ~D needed~@[, ~A~]), ~D collections.~%"
@@ -109,6 +114,9 @@ half its :LOOKAHEAD, or NIL when that is missing."
           (getf report :late) (getf report :dropped) (getf report :engine-late)
           (let ((margin (getf report :min-margin)))
             (if margin (format nil "~,2F ms" (* 1000 margin)) "none")))
+  (format t "  engine status: late events ~D (notifications dropped ~D), likely underruns ~D, late callbacks ~D.~%"
+          (getf report :engine-late-events) (getf report :late-notifications-dropped)
+          (getf report :likely-underruns) (getf report :late-callbacks))
   (let* ((pauses (getf report :pauses))
          (worst (subseq (sort (copy-list pauses) #'> :key #'second)
                         0 (min 5 (length pauses)))))
@@ -140,6 +148,10 @@ Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS
 collections seen, :WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in
 seconds (to compare the worst pause with), :LATE, :DROPPED, :ENGINE-LATE and
 :MIN-MARGIN (the values of LATE-COUNT; the margin in seconds, or NIL),
+:ENGINE-LATE-EVENTS, :LATE-NOTIFICATIONS-DROPPED, :LIKELY-UNDERRUNS and
+:LATE-CALLBACKS (the change of the engine's own ENGINE-STATUS counts over the
+window: its exact late count, the late notifications it could not send, and
+its device health estimates; on the :NULL driver the last two are 0),
 :SECONDS and :EVENTS-PER-SECOND, as given (the notes expected are their
 product), :DENSE-SECONDS, the real seconds the window lasted, :DRIVER, the DRIVER
 given, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest
@@ -179,7 +191,8 @@ Examples (engine):
                                          (< (get-internal-real-time) give-up))
                               do (sleep 0.005)))))
                   (nami-play:reset-late-count)
-                  (let ((events-before (notes-counted backend))
+                  (let ((status-before (engine:engine-status server))
+                        (events-before (notes-counted backend))
                         (started (get-internal-real-time)))
                     (setf (gc-recorder-start recorder) started
                           (gc-recorder-previous recorder) sb-ext:*gc-real-time*)
@@ -188,7 +201,8 @@ Examples (engine):
                     (multiple-value-bind (late dropped engine-late min-margin)
                         (nami-play:late-count)
                       (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
-                      (let* ((elapsed (units->seconds (- (get-internal-real-time) started)))
+                      (let* ((status (engine:engine-status server))
+                             (elapsed (units->seconds (- (get-internal-real-time) started)))
                              (events (- (notes-counted backend) events-before))
                              (pauses (recorded-pauses recorder))
                              (times (mapcar #'second pauses)))
@@ -201,6 +215,15 @@ Examples (engine):
                                     :lookahead lookahead
                                     :late late :dropped dropped :engine-late engine-late
                                     :min-margin min-margin
+                                    :engine-late-events
+                                    (status-delta status-before status :late-events)
+                                    :late-notifications-dropped
+                                    (status-delta status-before status
+                                                  :late-notifications-dropped)
+                                    :likely-underruns
+                                    (status-delta status-before status :likely-underruns)
+                                    :late-callbacks
+                                    (status-delta status-before status :late-callbacks)
                                     :seconds seconds
                                     :events-per-second events-per-second
                                     :dense-seconds elapsed
@@ -216,7 +239,9 @@ Examples (engine):
   "Returns REPORT, a plist from GC-PAUSE-RUN, when it passes every check;
 otherwise signals an ERROR whose message names every check that failed:
 
-- late: :LATE, :DROPPED and :ENGINE-LATE must all be 0;
+- late: :LATE, :DROPPED, :ENGINE-LATE (the player's count of the engine's
+  :LATE notifications) and :ENGINE-LATE-EVENTS (the engine's own exact count)
+  must all be 0;
 - events: unless :DRIVER is :NULL (whose clock does not advance), :EVENTS must
   be at least 9/10 of :SECONDS x :EVENTS-PER-SECOND, the notes expected;
 - pause: :WORST-PAUSE must be below half the :LOOKAHEAD, on every driver.
@@ -228,26 +253,26 @@ of half the lookahead or more.
 Examples:
   (getf (check-gc-report '(:events 900 :seconds 1 :events-per-second 1000
                            :worst-pause 0.05 :lookahead 1/5
-                           :late 0 :dropped 0 :engine-late 0))
+                           :late 0 :dropped 0 :engine-late 0 :engine-late-events 0))
         :events)
   => 900
   (handler-case (check-gc-report '(:events 1000 :seconds 1 :events-per-second 1000
                                    :worst-pause 0.05 :lookahead 1/5
-                                   :late 0 :dropped 2 :engine-late 1))
+                                   :late 0 :dropped 2 :engine-late 1 :engine-late-events 1))
     (error (c) (princ-to-string c)))
-  => \"the GC pause run failed: late (dropped 2, engine-late 1)\"
+  => \"the GC pause run failed: late (dropped 2, engine-late 1, engine-late-events 1)\"
   (handler-case (check-gc-report '(:events 0 :seconds 1 :events-per-second 1000
                                    :driver :miniaudio :worst-pause 0.1d0 :lookahead 1/5
-                                   :late 0 :dropped 0 :engine-late 0))
+                                   :late 0 :dropped 0 :engine-late 0 :engine-late-events 0))
     (error (c) (princ-to-string c)))
   => \"the GC pause run failed: events (0 notes sent on the :MINIAUDIO driver, below 900, 9/10 of the 1000 expected); pause (worst pause 100.00 ms is not below 100.00 ms, half the lookahead)\"
   (getf (check-gc-report '(:events 0 :seconds 1 :events-per-second 1000
                            :driver :null :worst-pause 0.01 :lookahead 1/5
-                           :late 0 :dropped 0 :engine-late 0))
+                           :late 0 :dropped 0 :engine-late 0 :engine-late-events 0))
         :driver)
   => :NULL"
   (let ((failures '()))
-    (let ((bad (loop for key in '(:late :dropped :engine-late)
+    (let ((bad (loop for key in '(:late :dropped :engine-late :engine-late-events)
                      for n = (getf report key)
                      unless (eql n 0)
                        collect (format nil "~(~A~) ~A" key n))))

@@ -70,7 +70,8 @@ logged to *LOG*, rate-limited, as an ENGINE-LATE-NOTE, instead of being
 printed by the engine client. MIN-MARGIN, the
 smallest margin of the notes sent, in seconds: onset minus the backend's lead
 minus the time it was sent, negative for a late note; NIL when none was sent.
-The engine backend's lead is the engine's output latency. A note exactly one
+The engine backend's lead is the engine's required lead (its device latency
+plus one callback period). A note exactly one
 *LOOKAHEAD* late counts as LATE, not DROPPED. The values of a stopped
 scheduler stay readable until a new one starts.
 
@@ -501,7 +502,8 @@ Examples:
 How long before a note's onset the backend must have received
 it, in seconds. The scheduler counts a note sent later than that as late. A
 recording backend's lead is 0 unless given (MAKE-RECORDING-BACKEND's :LEAD, or
-SETF); the engine backend's is its server's output latency.
+SETF); the engine backend's is its server's required lead (the device latency
+D plus one callback period).
 
 Examples:
 
@@ -940,7 +942,7 @@ A backend that plays on an engine client server object.
 Make one with MAKE-ENGINE-BACKEND. BACKEND-NOW reads the server's clock,
 BACKEND-BUILD builds the instrument's synthdef for the server's block size,
 BACKEND-NOTE sends a play command at the onset and a free at the end and
-returns the node id, and BACKEND-LEAD is the server's output latency.
+returns the node id, and BACKEND-LEAD is the server's required lead.
 
 Examples:
 
