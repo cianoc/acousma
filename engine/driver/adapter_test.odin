@@ -610,3 +610,18 @@ test_device_latency_engine_frames :: proc(t: ^testing.T) {
 	// A device rate the device does not report (0): unchanged.
 	testing.expect_value(t, device_latency_engine_frames(true, 559, 1024, 0, 48000), 559)
 }
+
+// The one place a missing period becomes the block size (miniaudio and the
+// null driver's --report-period none).
+@(test)
+test_resolve_callback_period :: proc(t: ^testing.T) {
+	p, fell_back := resolve_callback_period(480, 64)
+	testing.expect_value(t, p, 480)
+	testing.expect(t, !fell_back)
+	p, fell_back = resolve_callback_period(0, 64)
+	testing.expect_value(t, p, 64)
+	testing.expect(t, fell_back)
+	p, fell_back = resolve_callback_period(-1, 128)
+	testing.expect_value(t, p, 128)
+	testing.expect(t, fell_back)
+}

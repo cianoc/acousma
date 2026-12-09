@@ -95,6 +95,31 @@
            (is = 0 (ac:server-output-latency s)))
       (ac:quit s))))
 
+;;; :REPORT-PERIOD :NONE takes the engine's "device reports no period" path:
+;;; the block size is reported as the period, with a warning at boot.
+(define-test boot-report-period-none
+  (let* ((log (make-string-output-stream))
+         (s (let ((*error-output* log))
+              (ac:boot :driver :null :block-size 128 :report-latency 512 :report-period :none))))
+    (unwind-protect
+         (progn
+           (is = 128 (ac:server-callback-period s))
+           (is = 512 (ac:server-device-latency s))
+           (is = (+ 512 128) (ac:server-required-lead s)))
+      (ac:quit s))
+    ;; QUIT joins the stderr drain, so every engine line is in LOG now.
+    (let ((text (get-output-stream-string log)))
+      (true (search "reports no callback period" text) "~A" text)
+      (true (search "understated" text) "~A" text)))
+  ;; Without it: period 0, no warning.
+  (let* ((log (make-string-output-stream))
+         (s (let ((*error-output* log)) (ac:boot :driver :null))))
+    (unwind-protect (is = 0 (ac:server-callback-period s))
+      (ac:quit s))
+    (false (search "reports no callback period" (get-output-stream-string log))))
+  (fail (ac:boot :driver :null :report-period :nope))
+  (fail (ac:boot :driver :miniaudio :report-period :none)))
+
 ;;; With :MINIAUDIO they are an error naming the option, before any engine
 ;;; starts (tests never open the audio device).
 (define-test boot-report-options-null-only

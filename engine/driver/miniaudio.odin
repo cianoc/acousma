@@ -39,7 +39,8 @@ import "engine:fpenv"
 // which D does not count.) The startup line prints both figures.
 // D and the scaled callback period (adapter.device_latency_frames and
 // adapter.period_frames) are what main reports at HELLO; when the device
-// reports no period, the block size is reported. The adapter's health
+// reports no period, the block size is reported, with a warning at boot
+// (resolve_callback_period). The adapter's health
 // counters go to the Device_Counters miniaudio_open is given (the engine's,
 // which STATUS reads).
 // The output latency L = D + FIFO depth + block (device_output_latency), which main passes to the
@@ -125,12 +126,13 @@ miniaudio_open :: proc(
 	// internal_period_frames is at the device's internal rate; the adapter counts
 	// frames at the engine rate (miniaudio resamples when they differ), so scale
 	// the period to the engine rate. A period, period count or internal rate the
-	// device does not report (0) leaves 0, which adapter_init turns into
-	// block_size and 2.
+	// device does not report (0) leaves 0; resolve_callback_period turns a 0
+	// period into block_size (with a warning), adapter_init a 0 count into 2.
 	engine_period := 0
 	if period > 0 && pb.internal_sample_rate > 0 {
 		engine_period = device_to_engine_frames(period, pb.internal_sample_rate, sample_rate)
 	}
+	engine_period, _ = resolve_callback_period(engine_period, block_size) // warns when it falls back
 	adapter_init(&d.adapter, channels, block_size, sample_rate, period_frames = engine_period, periods = periods, counters = counters)
 	estimated_device := period * periods // the fallback D, in device frames
 	estimated := device_to_engine_frames(estimated_device, pb.internal_sample_rate, sample_rate)

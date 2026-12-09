@@ -135,8 +135,11 @@ Example: (server-device-latency (boot :driver :null :report-latency 512)) => 512
 (setf (documentation 'server-callback-period 'function)
       "The callback period of SERVER's audio device, in frames at the engine's
 sample rate, as reported at HELLO. The null driver reports 0 unless SERVER
-was booted with :REPORT-PERIOD. With :MINIAUDIO, when the device reports no
-period, the block size is reported.
+was booted with :REPORT-PERIOD. When the device reports no period, the block
+size is reported instead (the engine warns at boot); :REPORT-PERIOD :NONE
+makes the null driver take that path.
+
+Example: (server-callback-period (boot :driver :null :report-period :none)) => 64
 
 Example: (server-callback-period (boot :driver :null :report-period 256)) => 256")
 
@@ -149,7 +152,9 @@ server explicitly (they are accessors of SERVER).
 
 Example:
   (boot :driver :null :report-latency 512 :report-period 256)
-  (server-required-lead) => 768"
+  (server-required-lead) => 768
+  (boot :driver :null :report-period :none)  ; warns; period = block size
+  (server-callback-period *server*) => 64"
   (check-type server server)
   (+ (server-device-latency server) (server-callback-period server)))
 
@@ -388,7 +393,10 @@ REPORT-LATENCY and REPORT-PERIOD (frames, from 0 to 2^32 - 1; default NIL,
 which is 0) are for the :NULL driver only, for tests: they set the device
 latency and callback period the engine reports at HELLO (see
 SERVER-DEVICE-LATENCY, SERVER-CALLBACK-PERIOD and SERVER-REQUIRED-LEAD) and
-change nothing else. Given with :MINIAUDIO, either is an error.
+change nothing else. REPORT-PERIOD :NONE acts like a device that reports no
+period: the engine reports the block size as the period and warns at boot
+that the required lead may be understated. Given with :MINIAUDIO, either is
+an error.
 
 Examples:
   (boot :driver :null)                       ; offline engine, for tests
@@ -399,7 +407,7 @@ Examples:
   (check-profile-overrides profile overrides)
   (check-type device (or null (and string (satisfies plusp-length))))
   (check-type report-latency (or null (unsigned-byte 32)))
-  (check-type report-period (or null (unsigned-byte 32)))
+  (check-type report-period (or null (unsigned-byte 32) (eql :none)))
   (when (and device (not (eq driver :miniaudio)))
     (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
   (loop for (option value) on (list :report-latency report-latency :report-period report-period) by #'cddr
@@ -424,7 +432,10 @@ Examples:
                             (append
                              (when device (list "--device" device))
                              (when report-latency (list "--report-latency" (format-number-arg report-latency)))
-                             (when report-period (list "--report-period" (format-number-arg report-period)))))
+                             (when report-period
+                               (list "--report-period" (if (eq report-period :none)
+                                                           "none"
+                                                           (format-number-arg report-period))))))
                      :input :stream :output :stream :error-output :stream))
            (server (%make-server :process process :shm-name name :log *error-output*
                                   :profile profile :profile-overrides (copy-list overrides)))

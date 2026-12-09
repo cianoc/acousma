@@ -1,6 +1,7 @@
 package driver
 
 import "base:intrinsics"
+import "core:fmt"
 import "engine:core"
 
 // The block adapter: sits between a device callback (any frame count, f32
@@ -231,4 +232,19 @@ device_output_latency :: proc "contextless" (device_latency_frames, block_size: 
 worst_case_load :: proc "contextless" (period, block_size: int) -> (blocks: int, load: f64) {
 	blocks = (period + block_size - 1) / block_size
 	return blocks, f64(blocks * block_size) / f64(period)
+}
+
+// The callback period to report and to give the adapter, in engine frames:
+// `period` when the device reports one (> 0), else block_size. The one place
+// this fallback is decided, for miniaudio (the device reports no period, or no
+// rate to scale it with) and for the null driver's --report-period none. A
+// fallback prints a warning on stderr: the required lead (D plus one period)
+// may be understated. Control side, at boot.
+resolve_callback_period :: proc(period, block_size: int) -> (reported: int, fell_back: bool) {
+	if period > 0 {return period, false}
+	fmt.eprintf(
+		"acousma-engine: warning: the device reports no callback period; reporting the block size %d instead, so the required lead (D plus one period) may be understated\n",
+		block_size,
+	)
+	return block_size, true
 }
