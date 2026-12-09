@@ -506,14 +506,17 @@ call is one instance per channel.
 
 Redefining a ugen with a new fingerprint (name, :VERSION, inputs or body)
 under the profile setting :PROPAGATE :AUTO (the :LIVE profile) compiles
-again every ugen and synthdef that uses it, directly or through other
-ugens, and builds the synthdefs; only if all of them succeed does it
-replace them all, with the ugen, and load them again on each server where
-any is loaded. Otherwise nothing changes and it signals
-UGEN-PROPAGATION-ERROR, naming each failure and its call sites (see
-PROPAGATE-UGEN). Under :PROPAGATE :EXPLICIT (the :INSTALLATION profile) it
-only records the new ugen; PROPAGATE-UGEN does the rest. Definitions are
-serialised: concurrent DEFUGEN and DEFSYNTH forms run one at a time.
+again every ugen and synthdef that uses it, directly or through other ugens,
+and builds the synthdefs; only if all of them succeed does it replace them
+all, with the ugen, and load them again on each server where any is loaded.
+Otherwise nothing changes and it signals UGEN-PROPAGATION-ERROR, naming each
+failure and its call sites (see PROPAGATE-UGEN). Under :PROPAGATE :EXPLICIT
+(the :INSTALLATION profile) it only records the new ugen; PROPAGATE-UGEN
+does the rest. The :PROPAGATE setting used is that of *SERVER*'s profile
+(PROFILE-SETTING, or *DEFAULT-PROFILE* with no server); a propagation loads
+the new synthdefs on every live server where any of them is loaded, whatever
+that server's profile. Definitions are serialised: concurrent DEFUGEN and
+DEFSYNTH forms run one at a time.
 
 Metadata, for the test framework (acousma/measure): DESCRIPTION; VERSION,
 part of the hash of every synthdef using the ugen; LATENCY in samples;

@@ -192,6 +192,10 @@ test wrappers (UGEN-TEST-SYNTHDEF) that use NAME are dropped, not compiled
 again; the next one is made from the new ugen. What
 DEFUGEN does by itself under the profile setting :PROPAGATE :AUTO; under
 :EXPLICIT (the :INSTALLATION profile), call it after redefining NAME.
+The :PROPAGATE setting used is that of *SERVER*'s profile (PROFILE-SETTING,
+or *DEFAULT-PROFILE* with no server); a propagation loads the new synthdefs
+on every live server where any of them is loaded, whatever that server's
+profile.
 Returns NAME's symbol."
   (bt2:with-recursive-lock-held (*definition-lock*)
     (let ((ugen (or (find-ugen name) (error "No ugen named ~S is defined." name))))
