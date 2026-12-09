@@ -2142,3 +2142,60 @@ the number of `odin build` runs."
                (is = 4 (length (ir-ops (ac:synthdef-ir (ac:ugen-test-synthdef 'inner :width 2))
                                        :input))))
           (dolist (w wrappers) (remhash w ac::*synthdefs*)))))))
+
+;;; Graphviz export (compiler/graphviz.lisp).
+
+(defun graphviz-lines (name)
+  (uiop:split-string (with-output-to-string (s) (ac:synthdef-graphviz name s))
+                     :separator '(#\Newline)))
+
+(defun graphviz-node-line-p (line)
+  (let ((trimmed (string-left-trim " " line)))
+    (and (> (length trimmed) 2) (string= "\"n" trimmed :end2 2)
+         (search "[label=" trimmed))))
+
+(define-test graphviz-shape
+  (define-test-tone)
+  (let* ((lines (graphviz-lines 'test-tone))
+         (ir (ac:synthdef-ir 'test-tone))
+         (live (ac::live-nodes ir)))
+    (true (and (>= (length (first lines)) 7) (string= "digraph" (first lines) :end2 7)))
+    ;; One node line per live node, each id once.
+    (is = (count t live) (count-if #'graphviz-node-line-p lines))
+    (dolist (node ir)
+      (is = (if (aref live (first node)) 1 0)
+          (count-if (lambda (l) (and (graphviz-node-line-p l)
+                                     (search (format nil "\"n~D\" [" (first node)) l)))
+                    lines)))
+    ;; One cluster per region, labelled with its kind.
+    (let ((regions (ac:synthdef-regions 'test-tone)))
+      (is = (length regions) (count-if (lambda (l) (search "subgraph cluster_" l)) lines))
+      (dolist (r regions)
+        (true (find-if (lambda (l) (search (format nil "~(~A~)\"" (getf r :kind)) l)) lines))))
+    ;; An edge for each operand of each live node; every input node is in a cluster.
+    (is = (loop for node in ir when (aref live (first node))
+                sum (length (ac::dot-edges node)))
+        (count-if (lambda (l) (search " -> " l)) lines))
+    (is equal lines (graphviz-lines 'test-tone))
+    (is string= "}" (car (last lines 2)))))
+
+(define-test graphviz-quoting
+  ;; Ops such as :+ and :* and keywords are quoted; no label breaks the DOT.
+  (define-test-tone)
+  (let ((text (format nil "~{~A~%~}" (graphviz-lines 'test-tone))))
+    (true (search " :*\\nw1 sample" text))
+    (is string= "a\\\"b\\\\c\\n" (ac::dot-escape (format nil "a\"b\\c~%")))))
+
+(define-test graphviz-dot-accepts
+  (define-test-tone)
+  (let ((dot (find-if #'probe-file '("/opt/homebrew/bin/dot" "/usr/bin/dot"))))
+    (if dot
+        (let ((text (with-output-to-string (s) (ac:synthdef-graphviz 'test-tone s))))
+          (multiple-value-bind (out err code)
+              (uiop:run-program (list dot "-Tsvg") :input (make-string-input-stream text)
+                                                   :output :string :error-output :string
+                                                   :ignore-error-status t)
+            (is = 0 code "dot -Tsvg rejected the output: ~A" err)
+            (true (search "<svg" out))))
+        (skip "dot is not installed (looked for /opt/homebrew/bin/dot and /usr/bin/dot)"
+          (true nil)))))

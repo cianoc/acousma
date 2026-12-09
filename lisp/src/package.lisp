@@ -49,6 +49,7 @@
    #:defsynth
    #:synthdef-ir
    #:synthdef-regions
+   #:synthdef-graphviz
    #:*vectorize-across-time*
    #:*simd*
    #:synthdef-params

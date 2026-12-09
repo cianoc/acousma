@@ -22,6 +22,7 @@
                (:file "compiler/defsynth")
                (:file "compiler/loop-ir")
                (:file "compiler/emit")
+               (:file "compiler/graphviz")
                (:file "compiler/build")
                (:file "compiler/jobs")
                (:file "compiler/propagate")
