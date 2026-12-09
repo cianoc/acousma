@@ -605,7 +605,7 @@ Examples:
   "Asks SERVER's engine for its status (a STATUS round trip) and returns a
 plist of counts, all integers:
 
-  :CALLBACKS            device callbacks so far
+  :CALLBACKS            device callbacks with at least one frame
   :LATE-CALLBACKS       callbacks more than 1.5 periods after the previous one
   :LIKELY-UNDERRUNS     times the frames delivered fell behind wall-clock time
                         x the sample rate by more than the device buffer
