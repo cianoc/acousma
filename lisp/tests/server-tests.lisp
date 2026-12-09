@@ -1190,21 +1190,54 @@ heap ~D, ~D notes not past their free time; at most ~D entries, heap ~D~%"
       (sends (s 0) (fail (ac:set-param node :freq 330 :server s) 'ac:unknown-node))
       (is eq nil (sends (s 0) (ac:free node :server s))))))
 
+(defun process-stopped-p (pid)
+  "True when process PID is stopped (state T): from /proc/PID/stat where it
+exists (Linux), else from ps (macOS)."
+  (let ((stat (format nil "/proc/~D/stat" pid)))
+    (if (probe-file stat)
+        (let* ((line (uiop:read-file-line stat))
+               (state (string-left-trim " " (subseq line (1+ (position #\) line :from-end t))))))
+          (and (plusp (length state)) (char= #\T (char state 0))))
+        (let ((state (string-trim '(#\Space #\Newline)
+                                  (uiop:run-program (list "ps" "-o" "stat=" "-p" (princ-to-string pid))
+                                                    :output :string :ignore-error-status t))))
+          (and (plusp (length state)) (char= #\T (char state 0)))))))
+
+(defun stop-engine (server)
+  "Sends SIGSTOP to SERVER's engine and waits (up to 5 s) until it is really
+stopped: kill returns once the signal is sent, and the engine may run on,
+draining the command ring, until the signal is delivered. True once it is."
+  (let ((pid (uiop:process-info-pid (ac:server-process server))))
+    (sb-unix:unix-kill pid sb-unix:sigstop)
+    (loop repeat 500
+          when (process-stopped-p pid) return t
+          do (sleep 0.01))))
+
 (defun fill-command-ring (server)
-  "Fills SERVER's command ring (its engine must be stopped) with SET_PARAMs
-to an unknown node, sent as SEND-COMMAND does but without waiting. Returns
-their futures."
+  "Fills SERVER's command ring (its engine must be stopped) with commands to
+an unknown node, sent as SEND-COMMAND does but without waiting: SET_PARAMs,
+then FREE_NODEs. A FREE_NODE is shorter than a SET_PARAM, so the room a
+SET_PARAM no longer fits in may still hold one; after the FREE_NODEs no
+FREE_NODE, nor any longer command (NEW_NODE), fits. Returns their futures.
+Gives up after 1,000,000 commands of each kind (the 1 MiB ring holds far
+fewer), so a running engine cannot make it loop forever."
   (let ((futures '()))
-    (loop
-      (let* ((id (incf (ac::server-next-id server)))
-             (octets (ac::encode-command :set-param id #x0001000000000063 -1 0d0 0 1d0))
-             (future (ac::make-future id)))
-        (bt2:with-lock-held ((ac::server-state-lock server))
-          (setf (gethash id (ac::server-pending server)) future))
-        (unless (= 1 (ac::%ac-send (ac::server-handle server) octets))
-          (ac::unregister server id)
-          (return futures))
-        (push future futures)))))
+    (flet ((fill-with (encode)
+             (loop repeat 1000000
+                   do (let* ((id (incf (ac::server-next-id server)))
+                             (octets (funcall encode id))
+                             (future (ac::make-future id)))
+                        (bt2:with-lock-held ((ac::server-state-lock server))
+                          (setf (gethash id (ac::server-pending server)) future))
+                        (unless (= 1 (ac::%ac-send (ac::server-handle server) octets))
+                          (ac::unregister server id)
+                          (return))
+                        (push future futures)))))
+      (fill-with (lambda (id)
+                   (ac::encode-command :set-param id #x0001000000000063 -1 0d0 0 1d0)))
+      (fill-with (lambda (id)
+                   (ac::encode-command :free-node id #x0001000000000063 -1 0d0))))
+    futures))
 
 (define-test node-table-failed-sends
   ;; With the engine stopped and its command ring full, FREE and PLAY signal
@@ -1218,11 +1251,18 @@ their futures."
            (futures '()))
       (true (ac:free a :server s :at (ac:samples 3000)))
       (ac:await (ac:set-param b :freq 330 :server s) :timeout 10)
-      (sb-unix:unix-kill pid sb-unix:sigstop)
       (unwind-protect
            (progn
+             ;; Fill the ring only once the engine is stopped, so nothing
+             ;; drains it; a second pass after a settle must add nothing.
+             (unless (stop-engine s)
+               (error "The engine did not stop within 5 s."))
              (setf futures (fill-command-ring s))
              (true (plusp (length futures)))
+             (sleep 0.02)
+             (let ((more (fill-command-ring s)))
+               (setf futures (append more futures))
+               (is = 0 (length more) "the ring drained after the engine stopped"))
              (fail (ac:free a :server s :at (ac:samples 2000)) 'ac:command-ring-full)
              (fail (ac:free b :server s) 'ac:command-ring-full)
              (setf count (node-table-count s))
