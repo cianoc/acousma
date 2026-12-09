@@ -46,6 +46,7 @@
    #:thd #:thd+n #:snr #:dc-offset #:alias-energy
    #:measured-latency #:onset-sample #:stable-p
    #:cost-ns-per-sample #:characteristic-frequency
+   #:measure-cost #:simd-gain #:denormal-cost
    #:assert-db
    ;; Ugen tests and contracts (contracts.lisp)
    #:deftest-ugen #:define-contract-tests))

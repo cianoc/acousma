@@ -36,7 +36,7 @@
 (defparameter +harness-exports+
   '("ah_open" "ah_block_size" "ah_close" "ah_num_defs" "ah_def_info" "ah_new" "ah_start" "ah_run"
     "ah_set_ftz" "ah_ftz_enabled" "ah_free" "ah_last_error" "ah_now_ns" "ah_fft_real" "ah_window_fill"
-    "ah_reset" "ah_state_equals_image"))
+    "ah_reset" "ah_state_equals_image" "ah_run_timed"))
 
 (defun load-harness-library ()
   "Loads the harness library from *HARNESS-LIBRARY-PATH* (once; again if the
@@ -348,8 +348,11 @@ FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE."
                                :int32 nargs :pointer idx :pointer vals :int32)
                       "run-synthdef: ah_start")))))
 
-(defun %render-instance (inst frames block-size in-vectors event-list)
-  "Runs INST (started) for FRAMES frames; (values out-vectors elapsed-ns)."
+(defun %render-instance (inst frames block-size in-vectors event-list &optional block-ns)
+  "Runs INST (started) for FRAMES frames; (values out-vectors elapsed-ns).
+With BLOCK-NS, a (simple-array (unsigned-byte 64) (*)) of at least
+ceiling(FRAMES / BLOCK-SIZE) elements, runs by ah_run_timed, which stores the
+wall time of each block's `process` call in it."
   (let* ((num-in (synthdef-info-num-in (synthdef-instance-info inst)))
          (num-out (synthdef-info-num-out (synthdef-instance-info inst)))
          (pointer (live-instance-pointer inst))
@@ -357,6 +360,11 @@ FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE."
                             collect (make-array frames :element-type 'double-float :initial-element 0d0)))
          (nevents (length event-list))
          (elapsed nil))
+    (when block-ns
+      (unless (and (typep block-ns '(simple-array (unsigned-byte 64) (*)))
+                   (>= (length block-ns) (ceiling frames block-size)))
+        (harness-error "run-synthdef: block-ns must be a (simple-array (unsigned-byte 64) (*)) of at least ~D elements."
+                       (ceiling frames block-size))))
     (cffi:with-foreign-objects ((ev-pos :int64 (max nevents 1)) (ev-param :uint16 (max nevents 1))
                                 (ev-val :double (max nevents 1)) (ev-frac :float (max nevents 1))
                                 (in-ptrs :pointer (max num-in 1)) (out-ptrs :pointer (max num-out 1)))
@@ -372,15 +380,24 @@ FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE."
          (lambda ()
            (fill-pointer-array in-ptrs in-vectors)
            (fill-pointer-array out-ptrs out-vectors)
-           (let* ((run (gethash "ah_run" *harness-symbols*))
-                  (clock (gethash "ah_now_ns" *harness-symbols*))
+           (let* ((clock (gethash "ah_now_ns" *harness-symbols*))
+                  (inputs (if in-vectors in-ptrs (cffi:null-pointer)))
                   (t0 (cffi:foreign-funcall-pointer clock () :uint64))
-                  (status (cffi:foreign-funcall-pointer
-                           run () :pointer pointer :int64 frames :int32 block-size
-                           :pointer (if in-vectors in-ptrs (cffi:null-pointer))
-                           :pointer out-ptrs
-                           :int32 nevents :pointer ev-pos :pointer ev-param
-                           :pointer ev-val :pointer ev-frac :int32))
+                  (status (if block-ns
+                              (sb-sys:with-pinned-objects (block-ns)
+                                (cffi:foreign-funcall-pointer
+                                 (gethash "ah_run_timed" *harness-symbols*) ()
+                                 :pointer pointer :int64 frames :int32 block-size
+                                 :pointer inputs :pointer out-ptrs
+                                 :int32 nevents :pointer ev-pos :pointer ev-param
+                                 :pointer ev-val :pointer ev-frac
+                                 :pointer (sb-sys:vector-sap block-ns) :int32))
+                              (cffi:foreign-funcall-pointer
+                               (gethash "ah_run" *harness-symbols*) ()
+                               :pointer pointer :int64 frames :int32 block-size
+                               :pointer inputs :pointer out-ptrs
+                               :int32 nevents :pointer ev-pos :pointer ev-param
+                               :pointer ev-val :pointer ev-frac :int32)))
                   (t1 (cffi:foreign-funcall-pointer clock () :uint64)))
              (setf elapsed (- t1 t0))
              (check-status status "run-synthdef: ah_run"))))))

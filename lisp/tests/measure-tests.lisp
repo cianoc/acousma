@@ -2216,3 +2216,90 @@ channel by channel; returns the SIMD outputs."
         (check-bit-equal (am:ugen-output '(lpf :freq 700 :simd nil) 512 :inputs (list x))
                          (am:ugen-output '(lpf :freq 700) 512 :inputs (list x))
                          "ugen-output, :simd nil vs t")))))
+
+;;; Cost: ns per sample by block, SIMD gain and denormal cost (Task 15).
+;;; Timing values are printed so the test log records them.
+
+(defun cost-ns (cost) (getf cost :ns-per-sample))
+
+(defun finite-positive-p (x)
+  (and (realp x) (plusp x) (< x sb-ext:double-float-positive-infinity)))
+
+(define-test measure-cost-plausible
+  (with-measurement-cache
+    (let* ((cost (am:measure-cost '(lpf :freq 1000)))
+           (ns (cost-ns cost)))
+      (format t "~&measure-cost (lpf :freq 1000): ~,3F ns/sample, ~,1F ns/block median, ~D ns/block max, ~D blocks~%"
+              ns (getf cost :ns-per-block) (getf cost :max-ns-per-block) (getf cost :blocks))
+      (true (finite-positive-p ns) "~A ns per sample" ns)
+      (is = (- (/ 480000 64) 16) (getf cost :blocks))
+      (is = (getf cost :ns-per-sample) (/ (getf cost :ns-per-block) 64))
+      (true (<= (getf cost :ns-per-block) (getf cost :max-ns-per-block))))
+    ;; Other block sizes and frame counts; the first 16 blocks are never counted.
+    (let ((am:*block-size* 32))
+      (is = (- 64 16) (getf (am:measure-cost '(lpf) :frames (* 64 32)) :blocks)))
+    (is = 1 (getf (am:measure-cost '(lpf) :frames (* 17 128) :block-size 128) :blocks))
+    ;; A synthdef by name.
+    (ac::define-synthdef 'cost-by-name '() '((out 0 (lpf (saw 220) 1000))) :internal t)
+    (let ((cost (am:measure-cost 'cost-by-name :frames (* 64 64) :simd nil)))
+      (true (finite-positive-p (cost-ns cost)))
+      (is = 48 (getf cost :blocks)))
+    ;; Too few frames for one counted block, or not whole blocks.
+    (fail (am:measure-cost '(lpf) :frames (* 16 64)) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames 2000) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames 0) am:measurement-error)
+    (fail (am:measure-cost '(lpf :simd nil) :simd t) am:measurement-error)
+    (fail (am:measure-cost 42) am:measurement-error)))
+
+(define-test simd-gain-reports
+  ;; The gain is reported, not asserted.
+  (with-measurement-cache
+    (let* ((gain (am:simd-gain '(lpf) :width 4))
+           (scalar (getf gain :scalar))
+           (simd (getf gain :simd)))
+      (format t "~&simd-gain (lpf) width 4: scalar ~,3F ns/sample, SIMD ~,3F ns/sample, ratio ~,3F~%"
+              (cost-ns scalar) (cost-ns simd) (getf gain :ratio))
+      (true (finite-positive-p (cost-ns scalar)))
+      (true (finite-positive-p (cost-ns simd)))
+      (true (finite-positive-p (getf gain :ratio)))
+      (is = (getf gain :ratio) (/ (cost-ns scalar) (cost-ns simd)))
+      (is = (- (/ 480000 64) 16) (getf scalar :blocks))
+      (is = (- (/ 480000 64) 16) (getf simd :blocks)))
+    (fail (am:simd-gain '(lpf :simd nil) :width 2) am:measurement-error)))
+
+(define-test denormal-tail-input-keeps-onepole-subnormal
+  ;; DENORMAL-COST's decaying input drives onepole (1000 Hz) into the
+  ;; subnormal range, where its state stays (b*z rounds back to z): without
+  ;; flush-to-zero every sample from 8192 on is subnormal, so the decaying
+  ;; run measures subnormal arithmetic; with it, they are all zero.
+  (with-measurement-cache
+    (let* ((frames 480000)
+           (x (am::decaying-input frames 64))
+           (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'onepole :block-size 64))
+                                          :block-size 64)))
+      (unwind-protect
+           (flet ((tail (ftz)
+                    (subseq (first (am:run-synthdef lib :frames frames :inputs (list x) :ftz ftz)) 8192)))
+             (is = (- frames 8192) (subnormal-count (tail nil)))
+             (true (every #'zerop (tail t))))
+        (am:close-synthdef-library lib)))))
+
+(define-test denormal-cost-with-ftz
+  ;; Timing-dependent: reported but not asserted when CI is set. With FTZ
+  ;; off the ratio is reported only (Apple silicon computes subnormals at
+  ;; full speed, so no spike is asserted).
+  (with-measurement-cache
+    (let* ((on (am:denormal-cost '(onepole) :ftz t))
+           (off (am:denormal-cost '(onepole) :ftz nil)))
+      (dolist (c (list on off))
+        (true (finite-positive-p (cost-ns (getf c :normal))))
+        (true (finite-positive-p (cost-ns (getf c :decaying))))
+        (is = (getf c :ratio) (/ (cost-ns (getf c :decaying)) (cost-ns (getf c :normal)))))
+      (format t "~&denormal-cost (onepole): FTZ on: normal ~,3F, decaying ~,3F ns/sample, ratio ~,3F; ~
+FTZ off: normal ~,3F, decaying ~,3F ns/sample, ratio ~,3F (max ns/block decaying: ~D on, ~D off)~%"
+              (cost-ns (getf on :normal)) (cost-ns (getf on :decaying)) (getf on :ratio)
+              (cost-ns (getf off :normal)) (cost-ns (getf off :decaying)) (getf off :ratio)
+              (getf (getf on :decaying) :max-ns-per-block) (getf (getf off :decaying) :max-ns-per-block))
+      (if (at::ci-p)
+          (format t "~&denormal-cost-with-ftz: ratio ~,3F (not asserted on CI)~%" (getf on :ratio))
+          (true (< (getf on :ratio) 1.5) "FTZ on: decaying/normal ratio ~,3F" (getf on :ratio))))))

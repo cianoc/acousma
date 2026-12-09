@@ -2,6 +2,7 @@ package harness
 
 import "core:fmt"
 import "core:testing"
+import "core:time"
 import "engine:core"
 import "engine:fpenv"
 
@@ -210,4 +211,47 @@ test_harness_load_and_prepare_flush :: proc(t: ^testing.T) {
 		testing.expectf(t, bits == 0, "def %d: bits %x, want +0", def, bits)
 	}
 	testing.expect(t, !fpenv.ftz_enabled())
+}
+
+@(test)
+test_run_timed :: proc(t: ^testing.T) {
+	// Blocks of 1024 frames: fixture_level writes every frame of a block, so
+	// each call of process takes well over the clock's tick (about 42 ns on
+	// Apple silicon) and no block time reads 0.
+	BS :: 1024
+	BLOCKS :: 40
+	FRAMES :: BS * BLOCKS
+	lib := ah_open(fixture_path(), 48000, BS)
+	testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error())
+	if lib == nil {return}
+	defer ah_close(lib)
+	inst := ah_new(lib, find_def(lib, "fixture_level"))
+	testing.expect(t, inst != nil)
+	if inst == nil {return}
+	defer ah_free(inst)
+	testing.expect_value(t, ah_start(inst, 0, 0, 0, nil, nil), 0)
+
+	out := make([]f64, FRAMES)
+	defer delete(out)
+	outs := [1][^]f64{raw_data(out)}
+	block_ns: [BLOCKS]u64
+	t0 := time.tick_now()
+	n := ah_run_timed(inst, FRAMES, BS, nil, raw_data(outs[:]), 0, nil, nil, nil, nil, raw_data(block_ns[:]))
+	wall := u64(time.tick_diff(t0, time.tick_now()))
+	testing.expectf(t, n == FRAMES, "ah_run_timed returned %d: %s", n, ah_last_error())
+	sum: u64
+	for ns, i in block_ns {
+		testing.expectf(t, ns > 0, "block %d: time 0", i)
+		sum += ns
+	}
+	testing.expectf(t, sum <= wall, "block times sum to %d ns, the call took %d ns", sum, wall)
+	// The output is ah_run's.
+	for v, i in out {
+		if v != 0.5 {
+			testing.expectf(t, false, "out[%d] = %v, want 0.5", i, v)
+			break
+		}
+	}
+	// A null block_ns is refused.
+	testing.expect(t, ah_run_timed(inst, BS, BS, nil, raw_data(outs[:]), 0, nil, nil, nil, nil, nil) < 0)
 }

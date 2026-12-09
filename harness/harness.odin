@@ -23,6 +23,7 @@ package harness
 //   ah_set_ftz(inst, enabled) -> i32            flush-to-zero (default) or forced off during this instance's ah_start and ah_run
 //   ah_ftz_enabled() -> i32                     1 if the calling thread flushes subnormals now
 //   ah_run(inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac) -> i32
+//   ah_run_timed(inst, ...as ah_run..., block_ns) -> i32  ah_run, writing each block's `process` time (ns, monotonic)
 //   ah_free(inst)                               safe on nil
 //   ah_reset(inst) -> i32                       test-only: `reset`, then the instance can be started again
 //   ah_state_equals_image(inst) -> i32          test-only: 1 if the state bytes equal the image, else 0
@@ -74,6 +75,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
+import "core:time"
 import "engine:abi"
 import "engine:core"
 import "engine:dsp"
@@ -383,34 +385,80 @@ ah_run :: proc "c" (
 ) -> i32 {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	return run_blocks("ah_run", inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac, nil)
+}
+
+// ah_run, and also writes each block's wall time in nanoseconds to
+// block_ns[k] (k = 0, 1, ...: one entry per call of block_size frames, the
+// last possibly shorter, so ceil(frames / block_size) entries). The time is
+// that of the synthdef's `process` call alone, from the monotonic clock
+// (time.tick_now: CLOCK_MONOTONIC_RAW); a block before the start offset,
+// where `process` is not called, records 0. block_ns must not be null.
+@(export)
+ah_run_timed :: proc "c" (
+	inst: rawptr,
+	frames: i64,
+	block_size: i32,
+	inputs: [^][^]f64,
+	outputs: [^][^]f64,
+	nevents: i32,
+	ev_pos: [^]i64,
+	ev_param: [^]u16,
+	ev_val: [^]f64,
+	ev_frac: [^]f32,
+	block_ns: [^]u64,
+) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	if block_ns == nil {return set_error(AH_ERR_ARG, "ah_run_timed: block_ns is null")}
+	return run_blocks("ah_run_timed", inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac, block_ns)
+}
+
+// The body of ah_run and ah_run_timed (block_ns nil: untimed). `who` names
+// the export in error messages.
+@(private)
+run_blocks :: proc(
+	who: string,
+	inst: rawptr,
+	frames: i64,
+	block_size: i32,
+	inputs: [^][^]f64,
+	outputs: [^][^]f64,
+	nevents: i32,
+	ev_pos: [^]i64,
+	ev_param: [^]u16,
+	ev_val: [^]f64,
+	ev_frac: [^]f32,
+	block_ns: [^]u64,
+) -> i32 {
 	n := (^Instance)(inst)
-	if n == nil {return set_error(AH_ERR_ARG, "ah_run: instance is null")}
-	if !n.started {return set_error(AH_ERR_STATE, "ah_run: ah_start was not called")}
+	if n == nil {return set_error(AH_ERR_ARG, "%s: instance is null", who)}
+	if !n.started {return set_error(AH_ERR_STATE, "%s: ah_start was not called", who)}
 	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
 	defer fpenv.restore(old_fp)
-	if frames < 0 || frames > i64(max(i32)) {return set_error(AH_ERR_ARG, "ah_run: frames %d out of range", frames)}
+	if frames < 0 || frames > i64(max(i32)) {return set_error(AH_ERR_ARG, "%s: frames %d out of range", who, frames)}
 	bs := int(block_size)
-	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "ah_run: block size %d is not a power of two", block_size)}
+	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "%s: block size %d is not a power of two", who, block_size)}
 	d := n.def.desc
 	if d.num_out > 0 && frames > 0 {
-		if outputs == nil {return set_error(AH_ERR_ARG, "ah_run: outputs is null")}
+		if outputs == nil {return set_error(AH_ERR_ARG, "%s: outputs is null", who)}
 		for c in 0 ..< d.num_out {
-			if outputs[c] == nil {return set_error(AH_ERR_ARG, "ah_run: output %d is null", c)}
+			if outputs[c] == nil {return set_error(AH_ERR_ARG, "%s: output %d is null", who, c)}
 		}
 	}
 	if nevents < 0 || (nevents > 0 && (ev_pos == nil || ev_param == nil || ev_val == nil)) {
-		return set_error(AH_ERR_ARG, "ah_run: bad events (nevents %d)", nevents)
+		return set_error(AH_ERR_ARG, "%s: bad events (nevents %d)", who, nevents)
 	}
 	for i in 0 ..< int(nevents) {
-		if ev_pos[i] < 0 {return set_error(AH_ERR_ARG, "ah_run: event %d at negative position %d", i, ev_pos[i])}
+		if ev_pos[i] < 0 {return set_error(AH_ERR_ARG, "%s: event %d at negative position %d", who, i, ev_pos[i])}
 		if i > 0 && ev_pos[i] < ev_pos[i - 1] {
-			return set_error(AH_ERR_ARG, "ah_run: events not sorted (event %d at %d after %d)", i, ev_pos[i], ev_pos[i - 1])
+			return set_error(AH_ERR_ARG, "%s: events not sorted (event %d at %d after %d)", who, i, ev_pos[i], ev_pos[i - 1])
 		}
 		if int(ev_param[i]) >= d.num_params {
-			return set_error(AH_ERR_ARG, "ah_run: event %d: parameter index %d, the synthdef has %d", i, ev_param[i], d.num_params)
+			return set_error(AH_ERR_ARG, "%s: event %d: parameter index %d, the synthdef has %d", who, i, ev_param[i], d.num_params)
 		}
 		if ev_frac != nil && !(ev_frac[i] >= 0 && ev_frac[i] < 1) {
-			return set_error(AH_ERR_ARG, "ah_run: event %d: frac %v not in [0, 1)", i, ev_frac[i])
+			return set_error(AH_ERR_ARG, "%s: event %d: frac %v not in [0, 1)", who, i, ev_frac[i])
 		}
 	}
 
@@ -468,6 +516,7 @@ ah_run :: proc "c" (
 				// Still pending: hold the events, output nothing.
 				for i in first ..< last {append(&n.held, Held_Event{ev_param[i], ev_val[i]})}
 				for c in 0 ..< d.num_out {mem.zero(outputs[c][pos:], len_ * size_of(f64))}
+				if block_ns != nil {block_ns[pos / bs] = 0}
 				n.time += i64(len_)
 				continue
 			}
@@ -493,7 +542,13 @@ ah_run :: proc "c" (
 		ctx.start_frac = first_block ? n.start_frac : 0
 		ctx.sample_time = t0
 		ctx.num_events = num_events
-		d.process(n.state, n.def.shared, &ctx)
+		if block_ns != nil {
+			t0 := time.tick_now()
+			d.process(n.state, n.def.shared, &ctx)
+			block_ns[pos / bs] = u64(time.tick_diff(t0, time.tick_now()))
+		} else {
+			d.process(n.state, n.def.shared, &ctx)
+		}
 
 		// Mix as the engine does into a zeroed bus.
 		for c in 0 ..< d.num_out {
