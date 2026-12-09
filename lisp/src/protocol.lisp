@@ -128,7 +128,11 @@ keyword; FIELDS are, in order:
 PARAMS is a flat list of alternating parameter index and value, e.g. (0 220).
 TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
 accepts any real and is converted to double-float. Conses only the vector
-returned (and the UTF-8 octets of a string with a non-ASCII character)."
+returned (and the UTF-8 octets of a string with a non-ASCII character).
+
+Example:
+  (encode-command :status 5)
+  => #(16 0 0 0 8 0 0 0 5 0 0 0 0 0 0 0)   ; length 16, type 8, request id 5"
   (declare (dynamic-extent fields))
   (let* ((code (command-type-code type))
          (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0) (8 0))))
@@ -210,7 +214,12 @@ returned (and the UTF-8 octets of a string with a non-ASCII character)."
                     :late-events e :late-notifications-dropped d)
 
 KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
-:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE."
+:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE.
+
+Example:
+  (decode-reply (coerce '(16 0 0 0 100 0 0 0 5 0 0 0 0 0 0 0)
+                        '(vector (unsigned-byte 8))))
+  => (:TYPE :OK :REQUEST-ID 5)"
   (let ((pos 0)
         (len (length octets)))
     (labels ((bad (fmt &rest args)

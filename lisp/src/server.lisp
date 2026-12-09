@@ -626,6 +626,8 @@ plist of counts, all integers:
                         SERVER (counted by the receiver, before
                         *NOTIFICATION-HOOK* runs)
 
+The fields are separate relaxed reads of the engine's counters, not one
+snapshot: under load they can differ by what happens between the reads.
 The first five are the device health estimates (miniaudio reports no
 xruns); the null driver has no device and reports 0 for them. Waits up to 5
 s for the reply (FUTURE-TIMEOUT); signals ENGINE-GONE if the engine is not

@@ -333,7 +333,7 @@ test_command_request_id :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_protocol_v3_roundtrip :: proc(t: ^testing.T) {
+test_load_and_new_node_layouts_unchanged_in_v4 :: proc(t: ^testing.T) {
 	// The v3 LOAD_SYNTHDEF and NEW_NODE layouts are unchanged in v4 (test_protocol_v4).
 	buf: [256]u8
 
