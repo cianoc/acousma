@@ -2,7 +2,7 @@ package core
 
 import "core:encoding/endian"
 
-// Wire protocol v2 (client <-> engine), carried over the SPSC byte rings.
+// Wire protocol v4 (client <-> engine), carried over the SPSC byte rings.
 //
 // Everything is little-endian. A message is a packed byte stream, not a
 // struct image: fields are NOT aligned (after a string the next i64 sits at
@@ -22,7 +22,8 @@ import "core:encoding/endian"
 // buffer is too small and never write past it.
 
 // v3: LOAD_SYNTHDEF carries a list of entries {path, descriptor, display_name}.
-PROTOCOL_VERSION :: 3
+// v4: HELLO_OK adds device_latency and callback_period; STATUS / STATUS_OK.
+PROTOCOL_VERSION :: 4
 HEADER_SIZE :: 16
 NEW_NODE_PARAM_SIZE :: 10 // index u16 + value f64
 
@@ -42,12 +43,14 @@ MSG_SET_PARAM :: 4
 MSG_FREE_NODE :: 5
 MSG_RENDER :: 6
 MSG_QUIT :: 7
+MSG_STATUS :: 8
 
 // Replies (engine -> client).
 MSG_OK :: 100
 MSG_HELLO_OK :: 101
 MSG_ERROR :: 102
 MSG_LATE :: 103
+MSG_STATUS_OK :: 104
 
 Error_Kind :: enum u16 {
 	bad_message      = 1,
@@ -107,6 +110,8 @@ Cmd_Render :: struct {
 	format: u8, // 0 = f32, 1 = f64
 }
 Cmd_Quit :: struct {}
+// No payload; replied to with STATUS_OK.
+Cmd_Status :: struct {}
 
 Command :: union {
 	Cmd_Hello,
@@ -116,6 +121,7 @@ Command :: union {
 	Cmd_Free_Node,
 	Cmd_Render,
 	Cmd_Quit,
+	Cmd_Status,
 }
 
 Reply_Ok :: struct {}
@@ -126,6 +132,8 @@ Reply_Hello_Ok :: struct {
 	block_size:       u32,
 	num_outputs:      u32,
 	output_latency:   i64,
+	device_latency:   u32, // D, frames (0 without a device)
+	callback_period:  u32, // the device's callback period, frames (0 without a device)
 }
 Reply_Error :: struct {
 	kind:    Error_Kind,
@@ -136,12 +144,27 @@ Reply_Late :: struct { // request_id is always 0
 	node_id: u64,
 	late_by: i64,
 }
+// Device health estimates (Device_Counters; 0 without a device) and the
+// late-event counts. late_events counts every late event the RT side
+// detected, including those whose report was dropped;
+// late_notifications_dropped = Engine.late_dropped (late_out full) +
+// Control_Rt.late_reports_dropped (RT -> control ring full).
+Reply_Status_Ok :: struct {
+	callbacks:                  u64,
+	late_callbacks:             u64,
+	likely_underruns:           u64,
+	worst_gap_ns:               u64,
+	oversized_callbacks:        u64,
+	late_events:                u64,
+	late_notifications_dropped: u64,
+}
 
 Reply :: union {
 	Reply_Ok,
 	Reply_Hello_Ok,
 	Reply_Error,
 	Reply_Late,
+	Reply_Status_Ok,
 }
 
 // ---------------------------------------------------------------- readers
@@ -419,6 +442,8 @@ decode_command :: proc "contextless" (bytes: []u8) -> (request_id: u64, c: Comma
 		c = rn
 	case MSG_QUIT:
 		c = Cmd_Quit{}
+	case MSG_STATUS:
+		c = Cmd_Status{}
 	case:
 		return
 	}
@@ -481,6 +506,8 @@ encode_command :: proc "contextless" (buf: []u8, request_id: u64, c: Command) ->
 		wr_u8(&w, v.format)
 	case Cmd_Quit:
 		wr_header(&w, MSG_QUIT, request_id)
+	case Cmd_Status:
+		wr_header(&w, MSG_STATUS, request_id)
 	case:
 		return 0
 	}
@@ -504,6 +531,8 @@ encode_reply :: proc "contextless" (buf: []u8, request_id: u64, rep: Reply) -> i
 		wr_u32(&w, v.block_size)
 		wr_u32(&w, v.num_outputs)
 		wr_i64(&w, v.output_latency)
+		wr_u32(&w, v.device_latency)
+		wr_u32(&w, v.callback_period)
 	case Reply_Error:
 		wr_header(&w, MSG_ERROR, request_id)
 		wr_u16(&w, u16(v.kind))
@@ -513,6 +542,15 @@ encode_reply :: proc "contextless" (buf: []u8, request_id: u64, rep: Reply) -> i
 		wr_header(&w, MSG_LATE, 0)
 		wr_u64(&w, v.node_id)
 		wr_i64(&w, v.late_by)
+	case Reply_Status_Ok:
+		wr_header(&w, MSG_STATUS_OK, request_id)
+		wr_u64(&w, v.callbacks)
+		wr_u64(&w, v.late_callbacks)
+		wr_u64(&w, v.likely_underruns)
+		wr_u64(&w, v.worst_gap_ns)
+		wr_u64(&w, v.oversized_callbacks)
+		wr_u64(&w, v.late_events)
+		wr_u64(&w, v.late_notifications_dropped)
 	case:
 		return 0
 	}
@@ -535,6 +573,8 @@ decode_reply :: proc "contextless" (bytes: []u8) -> (request_id: u64, rep: Reply
 		h.block_size = rd_u32(&r)
 		h.num_outputs = rd_u32(&r)
 		h.output_latency = rd_i64(&r)
+		h.device_latency = rd_u32(&r)
+		h.callback_period = rd_u32(&r)
 		rep = h
 	case MSG_ERROR:
 		e: Reply_Error
@@ -549,6 +589,16 @@ decode_reply :: proc "contextless" (bytes: []u8) -> (request_id: u64, rep: Reply
 		l.node_id = rd_u64(&r)
 		l.late_by = rd_i64(&r)
 		rep = l
+	case MSG_STATUS_OK:
+		st: Reply_Status_Ok
+		st.callbacks = rd_u64(&r)
+		st.late_callbacks = rd_u64(&r)
+		st.likely_underruns = rd_u64(&r)
+		st.worst_gap_ns = rd_u64(&r)
+		st.oversized_callbacks = rd_u64(&r)
+		st.late_events = rd_u64(&r)
+		st.late_notifications_dropped = rd_u64(&r)
+		rep = st
 	case:
 		return
 	}

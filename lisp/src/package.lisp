@@ -34,6 +34,9 @@
    #:server-block-size
    #:server-num-outputs
    #:server-output-latency
+   #:server-device-latency
+   #:server-callback-period
+   #:server-required-lead
    #:server-client-id
    #:server-alive-p
    #:boot
@@ -42,6 +45,7 @@
    #:*profile-overrides*
    #:profile-setting
    #:send-command
+   #:engine-status
    #:quit
    ;; Compiler (compiler/)
    #:*compiler-version*

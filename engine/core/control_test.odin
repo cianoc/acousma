@@ -713,7 +713,10 @@ test_hello :: proc(t: ^testing.T) {
 	context.allocator = track_begin(&tr)
 	defer track_end(t, &tr)
 	h: Harness
-	harness_init(&h, {engine = {sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256}})
+	harness_init(&h, {
+		engine = {sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256},
+		device_latency = 512, callback_period = 256,
+	})
 	defer harness_destroy(&h)
 
 	control_handle_command(&h.c, 7, Cmd_Hello{protocol_version = PROTOCOL_VERSION})
@@ -724,11 +727,113 @@ test_hello :: proc(t: ^testing.T) {
 	testing.expect_value(t, hello, Reply_Hello_Ok{
 		client_id = 1, protocol_version = PROTOCOL_VERSION,
 		sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256,
+		device_latency = 512, callback_period = 256,
 	})
 
 	control_handle_command(&h.c, 8, Cmd_Hello{protocol_version = 99})
 	if msg, eok := expect_error(t, &h, 8, .protocol_version, 0); eok {
-		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "3"), "message %q does not name both versions", msg)
+		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "4"), "message %q does not name both versions", msg)
+	}
+}
+
+// Without a device (the null driver), HELLO reports 0 for both.
+@(test)
+test_hello_no_device :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	control_handle_command(&h.c, 1, Cmd_Hello{protocol_version = PROTOCOL_VERSION})
+	r, ok := last_reply(t, &h, 1)
+	if !ok {return}
+	hello, is_hello := r.(Reply_Hello_Ok)
+	if !testing.expectf(t, is_hello, "want HELLO_OK, got %v", r) {return}
+	testing.expect_value(t, hello.device_latency, 0)
+	testing.expect_value(t, hello.callback_period, 0)
+}
+
+@(private = "file")
+expect_status :: proc(t: ^testing.T, h: ^Harness, rid: u64, loc := #caller_location) -> (s: Reply_Status_Ok, ok: bool) {
+	control_handle_command(&h.c, rid, Cmd_Status{})
+	r := last_reply(t, h, rid, loc) or_return
+	st, is_status := r.(Reply_Status_Ok)
+	if !testing.expectf(t, is_status, "want STATUS_OK, got %v", r, loc = loc) {return}
+	return st, true
+}
+
+// STATUS with no device counters given (the null driver): every field 0.
+@(test)
+test_status_null :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if st, ok := expect_status(t, &h, 1); ok {
+		testing.expect_value(t, st, Reply_Status_Ok{})
+	}
+}
+
+// STATUS reads the Device_Counters the Control was given.
+@(test)
+test_status_device_counters :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	dc: Device_Counters
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2}, device_counters = &dc})
+	defer harness_destroy(&h)
+	device_counter_add(&dc.callbacks, 100)
+	device_counter_add(&dc.late_callbacks, 2)
+	device_counter_add(&dc.likely_underruns, 1)
+	device_counter_set(&dc.worst_gap_ns, 25_000_000)
+	device_counter_add(&dc.oversized_callbacks, 3)
+	if st, ok := expect_status(t, &h, 1); ok {
+		testing.expect_value(t, st, Reply_Status_Ok{
+			callbacks = 100, late_callbacks = 2, likely_underruns = 1, worst_gap_ns = 25_000_000, oversized_callbacks = 3,
+		})
+	}
+}
+
+// Three late events while the RT -> control ring is full: every one is
+// counted in late_events, and all three reports are dropped (the ring holds
+// exactly two records, both taken), so the count is exact.
+@(test)
+test_status_late_events_ring_full :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2}, from_rt_ring_bytes = 2 * FROM_RT_RECORD_BYTES})
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	for _ in 0 ..< 10 {rt_tick(&h.c)} // render time 640
+	// Fill the ring with two reports nobody polls yet.
+	for i in 0 ..< 2 {
+		filler := Rt_Report{kind = .Late, late = {node_id = 1000 + u64(i), late_by = 1}}
+		testing.expect(t, ring_write(h.c.from_rt, mem.ptr_to_bytes(&filler)))
+	}
+	for id in u64(1) ..= 3 {
+		new_node(&h, 10 + id, id, "fixture_ramp", time = 100)
+		expect_ok(t, &h, 10 + id)
+	}
+	rt_tick(&h.c) // all three start late; no report fits
+	if st, ok := expect_status(t, &h, 20); ok {
+		testing.expect_value(t, st.late_events, 3)
+		testing.expect_value(t, st.late_notifications_dropped, 3)
+	}
+	// Once polled and with room, a fourth late event is reported, not dropped.
+	control_poll(&h.c)
+	new_node(&h, 21, 4, "fixture_ramp", time = 100)
+	rt_tick(&h.c)
+	if st, ok := expect_status(t, &h, 22); ok {
+		testing.expect_value(t, st.late_events, 4)
+		testing.expect_value(t, st.late_notifications_dropped, 3)
 	}
 }
 

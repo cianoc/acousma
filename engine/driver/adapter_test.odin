@@ -574,4 +574,21 @@ test_health_clock_backwards :: proc(t: ^testing.T) {
 	health_cb(&r, 4_000_000_000, 480)
 	health_expect(t, &r, 3, 0, 0)
 	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(P480))
+	// The next callback's gap is measured from the latest time seen (5.01 s),
+	// not from the backwards reading: one period, not late.
+	health_cb(&r, 5_020_000_000, 480)
+	health_expect(t, &r, 4, 0, 0)
+	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(P480))
+}
+
+// Device frames scaled to the engine rate: round(frames x engine / device).
+// A device rate of 0 (not reported) leaves the frames as they are.
+@(test)
+test_device_to_engine_frames :: proc(t: ^testing.T) {
+	testing.expect_value(t, device_to_engine_frames(960, 44100, 48000), 1045) // 1044.9
+	testing.expect_value(t, device_to_engine_frames(1024, 48000, 48000), 1024)
+	testing.expect_value(t, device_to_engine_frames(441, 44100, 48000), 480)
+	testing.expect_value(t, device_to_engine_frames(1000, 96000, 48000), 500)
+	testing.expect_value(t, device_to_engine_frames(960, 0, 48000), 960)
+	testing.expect_value(t, device_to_engine_frames(0, 44100, 48000), 0)
 }

@@ -77,6 +77,51 @@
     (fail (ac:boot :driver :miniaudio :device 3))
     (is eq before ac:*server*)))
 
+;;; :REPORT-LATENCY and :REPORT-PERIOD change only what the null driver
+;;; reports at HELLO.
+(define-test boot-report-latency-and-period
+  (with-null-server (s)
+    (is = 0 (ac:server-device-latency s))
+    (is = 0 (ac:server-callback-period s))
+    (is = 0 (ac:server-required-lead s))
+    (is = 0 (ac:server-required-lead)))
+  (let ((s (ac:boot :driver :null :report-latency 512 :report-period 256)))
+    (unwind-protect
+         (progn
+           (is = 512 (ac:server-device-latency s))
+           (is = 256 (ac:server-callback-period s))
+           (is = 768 (ac:server-required-lead s))
+           (is = 768 (ac:server-required-lead))
+           (is = 0 (ac:server-output-latency s)))
+      (ac:quit s))))
+
+;;; With :MINIAUDIO they are an error naming the option, before any engine
+;;; starts (tests never open the audio device).
+(define-test boot-report-options-null-only
+  (let ((before ac:*server*))
+    (dolist (option '(:report-latency :report-period))
+      (let ((c (handler-case (progn (ac:boot :driver :miniaudio option 512) nil)
+                 (error (e) e))))
+        (true c "~S with :MINIAUDIO was accepted" option)
+        (when c
+          (let ((text (princ-to-string c)))
+            (true (search (symbol-name option) (string-upcase text)) "~A" text)
+            (true (search "NULL" (string-upcase text)) "~A" text)))))
+    (fail (ac:boot :driver :null :report-latency -1))
+    (fail (ac:boot :driver :null :report-period 1.5))
+    (is eq before ac:*server*)))
+
+;;; ENGINE-STATUS on a null server: every key, device counters 0.
+(define-test engine-status-null
+  (with-null-server (s)
+    (let ((status (ac:engine-status s)))
+      (is equal '(:callbacks :late-callbacks :likely-underruns :worst-gap-ns :oversized-callbacks
+                  :late-events :late-notifications-dropped :late-notifications-received)
+          (loop for key in status by #'cddr collect key))
+      (loop for (key value) on status by #'cddr
+            do (is eql 0 value "~S" key)))
+    (is equal (ac:engine-status s) (ac:engine-status))))
+
 (define-test boot-without-engine-executable
   (let ((ac:*engine-path* #p"/nonexistent/acousma-engine"))
     (fail (ac:boot :driver :null) 'ac:engine-start-failed)))

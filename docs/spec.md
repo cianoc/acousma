@@ -142,7 +142,7 @@ Sizes never depend on runtime arguments: a parameter that bounds a size uses its
 
 **Growable limits and introspection.** Nothing is fixed at boot except sample rate and block size: node counts, buffers, buses and instance pools grow through the control thread. Their initial sizes (node table, buffer table, buses, spawn arena, default pool sizes, growth watermarks) are set in the engine options at boot, and can be set per server profile; they are starting points, not limits. Every increase sends a notification (what grew, from and to, and why). `(engine-config)` returns the current effective configuration, and `(engine-config :suggested)` returns it with sizes raised to this session's high-water marks, as an options form ready to save and use at the next boot.
 
-- `(engine-status)`: capacity and usage for nodes, per-synthdef pools, buffer memory, buses, queue fill levels, CPU per node, xruns, late events.
+- `(engine-status)`: capacity and usage for nodes, per-synthdef pools, buffer memory, buses, queue fill levels, CPU per node, xruns, late events. It is a STATUS round trip to the engine. Device health is estimated, since miniaudio reports no xruns. A **late callback** is one that arrives more than 1.5 periods after the previous one. A **likely underrun** is counted when the frames delivered since the first callback fall behind the elapsed wall-clock time × the sample rate by more than the device buffer (periods × period frames); the comparison then starts again from that callback. Both are reported with the worst gap between callbacks, here and when the engine closes. Late events are counted exactly, including those whose notification was dropped because a queue was full. `(engine-status)` also counts the dropped notifications: those dropped because the RT thread's list of pending late reports was full, plus those dropped because the ring from the RT thread to the control thread was full.
 - Push notifications when anything grows, and especially when the RT thread had to refuse something (pool exhausted, spawn refused).
 - An optional periodic stats stream for dashboards and meters.
 
@@ -171,6 +171,7 @@ The engine's sample counter is the only source of time; seconds, beats and host 
 
 - Each client sets its own latency (e.g. 100 ms). Its scheduler wakes at target − latency and sends the event timestamped for the target.
 - The engine reports the minimum safe latency (block + device buffer + queue hop + latency budget), and the Lisp scheduler raises its own latency to match automatically.
+- At HELLO the engine reports its device latency D and its callback period, in frames. An event sent after its onset minus D minus one period is late. `server-device-latency`, `server-callback-period` and `server-required-lead` (D plus one period, in frames) return them. The null driver reports 0 for both unless the server is booted with `:report-latency` and `:report-period`. These change only what is reported, for tests.
 - Late events play immediately and send a structured "late by N ms" notification.
 - Events at the same timestamp keep send order; across clients, a stable tie-break.
 

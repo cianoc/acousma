@@ -1,6 +1,6 @@
 (in-package #:acousma)
 
-;;;; Wire protocol v3, the Lisp side of engine/core/protocol.odin, which it
+;;;; Wire protocol v4, the Lisp side of engine/core/protocol.odin, which it
 ;;;; must match byte for byte.
 ;;;;
 ;;;; Little-endian, packed (no alignment). Header, 16 bytes: size u32 (whole
@@ -10,18 +10,19 @@
 ;;;; equal the length, every field must fit and the payload must be consumed
 ;;;; exactly; anything else signals MALFORMED-MESSAGE.
 
-(defconstant +protocol-version+ 3)
+(defconstant +protocol-version+ 4)
 (defconstant +header-size+ 16)
 
 (defparameter *command-types*
   '((:hello . 1) (:load-synthdef . 2) (:new-node . 3) (:set-param . 4)
-    (:free-node . 5) (:render . 6) (:quit . 7))
+    (:free-node . 5) (:render . 6) (:quit . 7) (:status . 8))
   "Command names and their type codes.")
 
 (defconstant +msg-ok+ 100)
 (defconstant +msg-hello-ok+ 101)
 (defconstant +msg-error+ 102)
 (defconstant +msg-late+ 103)
+(defconstant +msg-status-ok+ 104)
 
 (defparameter *error-kinds*
   #(nil :bad-message :protocol-version :load-failed :unknown-synthdef
@@ -33,7 +34,7 @@
   (:report (lambda (c s) (format s "Malformed Acousma message: ~A" (malformed-message-reason c)))))
 
 (defun command-type-code (type)
-  "TYPE is a code (1..7) or a keyword such as :SET-PARAM."
+  "TYPE is a code (1..8) or a keyword such as :SET-PARAM."
   (cond ((and (integerp type) (rassoc type *command-types*)) type)
         ((and (symbolp type) (cdr (assoc type *command-types*))))
         (t (error "Unknown Acousma command type ~S." type))))
@@ -122,6 +123,7 @@ keyword; FIELDS are, in order:
   5 :free-node      node-id time frac
   6 :render         until path format (0 or :f32, 1 or :f64)
   7 :quit
+  8 :status
 
 PARAMS is a flat list of alternating parameter index and value, e.g. (0 220).
 TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
@@ -129,7 +131,7 @@ accepts any real and is converted to double-float. Conses only the vector
 returned (and the UTF-8 octets of a string with a non-ASCII character)."
   (declare (dynamic-extent fields))
   (let* ((code (command-type-code type))
-         (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0))))
+         (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0) (8 0))))
     (unless (= (length fields) arity)
       (error "Command ~S takes ~D field~:P, got ~D: ~S." type arity (length fields)
              (copy-list fields)))
@@ -156,7 +158,7 @@ returned (and the UTF-8 octets of a string with a non-ASCII character)."
                         (4 34)
                         (5 24)
                         (6 (+ 8 (wire-string-size b) 1))
-                        (7 0))))
+                        ((7 8) 0))))
              (out (make-array size :element-type '(unsigned-byte 8)))
              (pos 0))
         (declare (type fixnum pos))
@@ -188,7 +190,7 @@ returned (and the UTF-8 octets of a string with a non-ASCII character)."
           (6 (setf pos (put-i64 out pos a))
            (setf pos (put-str out pos b))
            (setf pos (put-u8 out pos (render-format-code c))))
-          (7))
+          ((7 8)))
         (assert (= pos size))
         out))))
 
@@ -199,9 +201,13 @@ returned (and the UTF-8 octets of a string with a non-ASCII character)."
 
   (:type :ok       :request-id r)
   (:type :hello-ok :request-id r :client-id c :protocol-version v
-                   :sample-rate f :block-size b :num-outputs n :output-latency l)
+                   :sample-rate f :block-size b :num-outputs n :output-latency l
+                   :device-latency d :callback-period p)
   (:type :error    :request-id r :kind k :node-id n :message m)
   (:type :late     :request-id 0 :node-id n :late-by k)
+  (:type :status-ok :request-id r :callbacks c :late-callbacks l
+                    :likely-underruns u :worst-gap-ns g :oversized-callbacks o
+                    :late-events e :late-notifications-dropped d)
 
 KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
 :UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE."
@@ -241,7 +247,8 @@ KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
                    (list :type :hello-ok :request-id request-id
                          :client-id (uint 2) :protocol-version (uint 4)
                          :sample-rate (f64) :block-size (uint 4)
-                         :num-outputs (uint 4) :output-latency (i64)))
+                         :num-outputs (uint 4) :output-latency (i64)
+                         :device-latency (uint 4) :callback-period (uint 4)))
                   ((= type +msg-error+)
                    (let ((code (uint 2)))
                      (unless (<= 1 code 9)
@@ -250,6 +257,12 @@ KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
                            :kind (aref *error-kinds* code) :node-id (uint 8) :message (str))))
                   ((= type +msg-late+)
                    (list :type :late :request-id request-id :node-id (uint 8) :late-by (i64)))
+                  ((= type +msg-status-ok+)
+                   (list :type :status-ok :request-id request-id
+                         :callbacks (uint 8) :late-callbacks (uint 8)
+                         :likely-underruns (uint 8) :worst-gap-ns (uint 8)
+                         :oversized-callbacks (uint 8) :late-events (uint 8)
+                         :late-notifications-dropped (uint 8)))
                   (t (bad "unknown reply type ~D" type)))))
           (unless (= pos len)
             (bad "~D trailing bytes" (- len pos)))

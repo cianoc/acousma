@@ -106,6 +106,10 @@ LOAD replies on this thread while holding the lock definitions take (see
   block-size
   num-outputs
   output-latency
+  (device-latency 0)                    ; D, frames (HELLO_OK)
+  (callback-period 0)                   ; frames (HELLO_OK)
+  ;; :LATE notifications the receiver has received (it alone increments it).
+  (late-notifications-received 0 :type sb-ext:word)
   client-id
   ;; Nodes and synthdefs (nodes.lisp): NODES-LOCK guards the counter and the
   ;; node table, LOAD-LOCK the name bindings.
@@ -119,6 +123,32 @@ LOAD replies on this thread while holding the lock definitions take (see
 (defmethod print-object ((s server) stream)
   (print-unreadable-object (s stream :type t :identity t)
     (format stream "~A ~:[dead~;alive~]" (server-shm-name s) (server-alive s))))
+
+(setf (documentation 'server-device-latency 'function)
+      "The device latency D of SERVER's engine, in frames at the engine's
+sample rate, as reported at HELLO: from the callback's entry until its first
+frame is heard. The null driver reports 0 unless SERVER was booted with
+:REPORT-LATENCY.
+
+Example: (server-device-latency (boot :driver :null :report-latency 512)) => 512")
+
+(setf (documentation 'server-callback-period 'function)
+      "The callback period of SERVER's audio device, in frames at the engine's
+sample rate, as reported at HELLO. The null driver reports 0 unless SERVER
+was booted with :REPORT-PERIOD.
+
+Example: (server-callback-period (boot :driver :null :report-period 256)) => 256")
+
+(defun server-required-lead (&optional (server *server*))
+  "The lead an event needs, in frames: SERVER's device latency D plus one
+callback period (SERVER-DEVICE-LATENCY plus SERVER-CALLBACK-PERIOD, both from
+HELLO). An event sent later than its onset minus this lead is late.
+
+Example:
+  (boot :driver :null :report-latency 512 :report-period 256)
+  (server-required-lead) => 768"
+  (check-type server server)
+  (+ (server-device-latency server) (server-callback-period server)))
 
 (defun server-alive-p (server)
   "True while the engine is running and attached."
@@ -224,7 +254,9 @@ of loaded versions (nodes.lisp)."
   (let ((type (getf reply :type))
         (id (getf reply :request-id)))
     (if (eq type :late)
-        (notify server (list :late :node-id (getf reply :node-id) :late-by (getf reply :late-by)))
+        (progn
+          (sb-ext:atomic-incf (server-late-notifications-received server))
+          (notify server (list :late :node-id (getf reply :node-id) :late-by (getf reply :late-by))))
         (let ((future (bt2:with-lock-held ((server-state-lock server))
                         (let ((f (gethash id (server-pending server))))
                           (when f (remhash id (server-pending server)))
@@ -238,7 +270,7 @@ of loaded versions (nodes.lisp)."
                (incf (server-unmatched-replies server)))
              (log-message server "reply for no pending request: ~S" reply))
             ((eq type :ok) (fulfil future t))
-            ((eq type :hello-ok) (fulfil future (cddddr reply)))
+            ((member type '(:hello-ok :status-ok)) (fulfil future (cddddr reply)))
             ((eq type :error)
              (fail future (make-condition 'engine-error :kind (getf reply :kind)
                                                         :node-id (getf reply :node-id)
@@ -337,7 +369,7 @@ ENGINE-GONE instead of waiting forever."
 (declaim (ftype function read-build-environment-if-possible)) ; compiler/build.lisp
 
 (defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device
-                  (profile :live) (overrides '()))
+                  (profile :live) (overrides '()) report-latency report-period)
   "Starts an engine process, connects to it and says HELLO. Returns the
 server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. DEVICE (a string,
 :MINIAUDIO only) picks the playback device by a case-insensitive match on its
@@ -347,12 +379,30 @@ default device. Signals ENGINE-START-FAILED if the engine does not start
 several). PROFILE is a key of *SERVER-PROFILES* and OVERRIDES a plist of
 that profile's settings (see PROFILE-SETTING); an unknown one is an error
 naming the valid ones. Reads the build environment (see
-REFRESH-BUILD-ENVIRONMENT)."
+REFRESH-BUILD-ENVIRONMENT).
+
+REPORT-LATENCY and REPORT-PERIOD (frames, from 0 to 2^32 - 1; default NIL,
+which is 0) are for the :NULL driver only, for tests: they set the device
+latency and callback period the engine reports at HELLO (see
+SERVER-DEVICE-LATENCY, SERVER-CALLBACK-PERIOD and SERVER-REQUIRED-LEAD) and
+change nothing else. Given with :MINIAUDIO, either is an error.
+
+Examples:
+  (boot :driver :null)                       ; offline engine, for tests
+  (boot :device \"BlackHole\")               ; real-time, on that device
+  (boot :driver :null :report-latency 512 :report-period 256)
+  (server-required-lead) => 768"
   (check-type driver (member :miniaudio :null))
   (check-profile-overrides profile overrides)
   (check-type device (or null (and string (satisfies plusp-length))))
+  (check-type report-latency (or null (unsigned-byte 32)))
+  (check-type report-period (or null (unsigned-byte 32)))
   (when (and device (not (eq driver :miniaudio)))
     (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
+  (loop for (option value) on (list :report-latency report-latency :report-period report-period) by #'cddr
+        when (and value (not (eq driver :null)))
+          do (error "~S is for the null driver only (~S ~S); ~S ~S reports the device's own latency and period."
+                    option :driver :null :driver driver))
   (load-client-library)
   ;; The build environment (see REFRESH-BUILD-ENVIRONMENT); the engine does
   ;; not need Odin, so a failed read only warns here.
@@ -368,7 +418,10 @@ REFRESH-BUILD-ENVIRONMENT)."
                             "--block-size" (format-number-arg block-size)
                             "--outputs" (format-number-arg outputs)
                             "--driver" (string-downcase (symbol-name driver))
-                            (when device (list "--device" device)))
+                            (append
+                             (when device (list "--device" device))
+                             (when report-latency (list "--report-latency" (format-number-arg report-latency)))
+                             (when report-period (list "--report-period" (format-number-arg report-period)))))
                      :input :stream :output :stream :error-output :stream))
            (server (%make-server :process process :shm-name name :log *error-output*
                                   :profile profile :profile-overrides (copy-list overrides)))
@@ -404,12 +457,56 @@ REFRESH-BUILD-ENVIRONMENT)."
                        (server-sample-rate server) (getf hello :sample-rate)
                        (server-block-size server) (getf hello :block-size)
                        (server-num-outputs server) (getf hello :num-outputs)
-                       (server-output-latency server) (getf hello :output-latency)))
+                       (server-output-latency server) (getf hello :output-latency)
+                       (server-device-latency server) (getf hello :device-latency)
+                       (server-callback-period server) (getf hello :callback-period)))
                (setf ok t)))
         (unless ok
           (shutdown server)))
       (bt2:with-lock-held (*servers-lock*) (push server *servers*))
       (setf *server* server))))
+
+;;; Status
+
+(defun engine-status (&optional (server *server*))
+  "Asks SERVER's engine for its status (a STATUS round trip) and returns a
+plist of counts, all integers:
+
+  :CALLBACKS            device callbacks so far
+  :LATE-CALLBACKS       callbacks more than 1.5 periods after the previous one
+  :LIKELY-UNDERRUNS     times the frames delivered fell behind wall-clock time
+                        x the sample rate by more than the device buffer
+  :WORST-GAP-NS         the longest time between two callbacks, nanoseconds
+  :OVERSIZED-CALLBACKS  callbacks asking for more frames than the engine's
+                        block adapter holds (the excess was played as silence)
+  :LATE-EVENTS          every late event the engine's RT thread detected,
+                        including those whose notification was dropped
+  :LATE-NOTIFICATIONS-DROPPED
+                        late notifications the engine dropped: those dropped
+                        because the RT thread's list of pending late reports
+                        was full (the engine's Engine.late_dropped), plus
+                        those dropped because the ring from the RT thread to
+                        the control thread was full
+                        (Control_Rt.late_reports_dropped)
+  :LATE-NOTIFICATIONS-RECEIVED
+                        :LATE notifications this client has received from
+                        SERVER (counted by the receiver, before
+                        *NOTIFICATION-HOOK* runs)
+
+The first five are the device health estimates (miniaudio reports no
+xruns); the null driver has no device and reports 0 for them. Waits up to 5
+s for the reply (FUTURE-TIMEOUT); signals ENGINE-GONE if the engine is not
+running.
+
+Example:
+  (engine-status)
+  => (:CALLBACKS 0 :LATE-CALLBACKS 0 :LIKELY-UNDERRUNS 0 :WORST-GAP-NS 0
+      :OVERSIZED-CALLBACKS 0 :LATE-EVENTS 0 :LATE-NOTIFICATIONS-DROPPED 0
+      :LATE-NOTIFICATIONS-RECEIVED 0)"
+  (check-type server server)
+  (let ((status (await (send-command server :status) :timeout 5)))
+    (append status
+            (list :late-notifications-received (server-late-notifications-received server)))))
 
 ;;; Quit
 
