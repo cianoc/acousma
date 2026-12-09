@@ -281,6 +281,12 @@ in this thread, or NIL. Conses nothing."
        (string= (build-environment-odin-version a) (build-environment-odin-version b))
        (equal (build-environment-cache-home a) (build-environment-cache-home b))))
 
+(defvar *build-environment-warned* '()
+  "The failure messages READ-BUILD-ENVIRONMENT-IF-POSSIBLE has already warned
+about since the last successful read, so a session without Odin gets one
+warning per distinct message, not one per DEFSYNTH. Guarded by
+*BUILD-ENVIRONMENTS-LOCK*.")
+
 (defun read-build-environment (&key recheck-odin)
   "Reads the build environment now: the flags file (ODIN-FLAGS-FILE), the
 Odin path (ODIN-PATH) and its version (ODIN-VERSION: one stat, and `odin
@@ -288,10 +294,11 @@ version` only if the executable changed, or always with RECHECK-ODIN), and
 the default cache directory.
 Makes it the current snapshot for this thread's values of *ODIN-PATH* and
 *ODIN-FLAGS-FILE*, unless it equals the current one, which is kept (so
-memoized hashes stay valid). Returns the current snapshot. If the read
-fails it signals, and the current snapshot is kept. Called at load time, by
-DEFINE-SYNTHDEF, by every build entry point, by a PLAY that builds, by BOOT
-and by REFRESH-BUILD-ENVIRONMENT."
+memoized hashes stay valid). Returns the current snapshot. A successful
+read clears *BUILD-ENVIRONMENT-WARNED*, so a failure after it warns again.
+If the read fails it signals, and the current snapshot is kept. Called at
+load time, by DEFINE-SYNTHDEF, by every build entry point, by a PLAY that
+builds, by BOOT and by REFRESH-BUILD-ENVIRONMENT."
   (when *build-environment-read-hook*
     (funcall *build-environment-read-hook*))
   (let* ((flags-file (odin-flags-file))
@@ -305,6 +312,7 @@ and by REFRESH-BUILD-ENVIRONMENT."
                :odin-version (odin-version :path path :recheck recheck-odin)
                :cache-home (uiop:xdg-cache-home "acousma" "synthdefs"))))
     (bt2:with-lock-held (*build-environments-lock*)
+      (setf *build-environment-warned* '())
       (let ((old (find-build-environment)))
         (if (same-build-environment-p old new)
             old
@@ -313,12 +321,6 @@ and by REFRESH-BUILD-ENVIRONMENT."
                     (cons new (subseq others 0 (min (length others)
                                                     (1- +max-build-environments+)))))
               new))))))
-
-(defvar *build-environment-warned* '()
-  "The failure messages READ-BUILD-ENVIRONMENT-IF-POSSIBLE has already warned
-about since the last successful read, so a session without Odin gets one
-warning per distinct message, not one per DEFSYNTH. Guarded by
-*BUILD-ENVIRONMENTS-LOCK*.")
 
 (defun read-build-environment-if-possible (&key (warn t))
   "READ-BUILD-ENVIRONMENT, for DEFINE-SYNTHDEF, BOOT and loading, none of
@@ -331,9 +333,7 @@ or NIL.
 Example, with no Odin on the PATH, two definitions warn once:
   (defsynth a () (out 0 0d0))   ; WARNING: Acousma could not read ...
   (defsynth b () (out 0 0d0))   ; no further warning"
-  (handler-case (prog1 (read-build-environment)
-                  (bt2:with-lock-held (*build-environments-lock*)
-                    (setf *build-environment-warned* '())))
+  (handler-case (read-build-environment)
     (error (e)
       (when warn
         (let ((message (princ-to-string e)))

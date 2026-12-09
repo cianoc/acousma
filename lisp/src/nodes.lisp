@@ -390,14 +390,18 @@ tried; returns (server . error) for each whose LOAD failed, in order."
 ;;; time has passed: PLAY, SET-PARAM and FREE drop them first, under
 ;;; SERVER-NODES-LOCK, in amortised O(log n) per call.
 ;;;
-;;; Each node in SERVER-NODE-FREE-TIMES has exactly one live pair in the
-;;; heap, the one whose time is EQL to its free time. A FREE earlier than a
-;;; node's free time pushes a new pair and leaves the old one stale (as does
-;;; a failed FREE, restored); a stale pair is skipped when popped. So the
-;;; stale pairs number (heap size - free-time count), and when they are more
-;;; than half the heap, FREE rebuilds it from the live pairs in O(n)
-;;; (COMPACT-FREE-HEAP), amortised O(1): the heap never holds more than
-;;; twice the nodes not yet past their free time, plus one.
+;;; Each node in SERVER-NODE-FREE-TIMES has a live pair in the heap, one
+;;; whose time is EQL to its free time: one pair, or two after a failed FREE
+;;; was restored (the restore pushes the previous time again, in case its
+;;; old pair was compacted away). Two are harmless: they have the same time,
+;;; so they pop in the same pass, the first dropping the node and the second
+;;; then skipped. A FREE earlier than a node's free time pushes a new pair
+;;; and leaves the old one stale (as does a failed FREE); a stale pair is
+;;; skipped when popped. So the stale pairs number about (heap size -
+;;; free-time count), and when that is more than half the heap, FREE
+;;; rebuilds it from the live pairs in O(n) (COMPACT-FREE-HEAP), amortised
+;;; O(1): the heap holds about twice the nodes not yet past their free time
+;;; at most (plus one, and any restored duplicates).
 ;;;
 ;;; The checks and the sends are separate steps: SET-PARAM decides under the
 ;;; lock, with a clock read just before, and sends after releasing it, so it

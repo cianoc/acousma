@@ -1269,8 +1269,13 @@ fewer), so a running engine cannot make it loop forever."
              (fail (ac:play 'test-tone :server s :at (ac:samples 100)) 'ac:command-ring-full)
              (is = count (node-table-count s) "a failed PLAY left an entry"))
         (sb-unix:unix-kill pid sb-unix:sigcont))
-      (dolist (f futures)
-        (handler-case (ac:await f :timeout 10) (ac:engine-error ())))
+      ;; Every filler reply, within one 10 s deadline in all.
+      (let ((deadline (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
+        (dolist (f futures)
+          (handler-case
+              (ac:await f :timeout (max 0 (/ (- deadline (get-internal-real-time))
+                                             internal-time-units-per-second)))
+            (ac:engine-error ()))))
       ;; A: the free time is 3000 again.
       (true (sends (s 1) (ac:set-param a :freq 330 :server s :at (ac:samples 2500))))
       (true (sends (s 1) (ac:free a :server s :at (ac:samples 2000))))
@@ -1315,22 +1320,39 @@ fewer), so a running engine cannot make it loop forever."
 
 (define-test unreadable-environment-warns-once
   ;; Two DEFSYNTHs while the environment cannot be read give one warning.
+  ;; Any successful read (here a refresh) clears the list, so the same
+  ;; message warns again after it.
   (let ((warnings 0)
-        (ac::*build-environment-warned* '())
-        (ac::*build-environment-read-hook* (lambda () (error "no odin here"))))
-    (handler-bind ((warning (lambda (w)
-                              (when (search "could not read the build environment"
-                                            (princ-to-string w))
-                                (incf warnings)
-                                (muffle-warning w)))))
-      (ac:defsynth warn-once-a ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))
-      (ac:defsynth warn-once-b ((freq 330d0)) (out 0 (* 0.2d0 (saw freq)))))
-    (is = 1 warnings "~D warnings" warnings)
-    ;; A different message warns again.
-    (let ((ac::*build-environment-read-hook* (lambda () (error "still no odin"))))
-      (handler-bind ((warning #'muffle-warning))
-        (ac:defsynth warn-once-c ((freq 330d0)) (out 0 (* 0.2d0 (saw freq)))))
-      (is = 2 (length ac::*build-environment-warned*)))))
+        (ac::*build-environment-warned* '()))
+    (flet ((counting (thunk)
+             (handler-bind ((warning (lambda (w)
+                                       (when (search "could not read the build environment"
+                                                     (princ-to-string w))
+                                         (incf warnings)
+                                         (muffle-warning w)))))
+               (funcall thunk))))
+      (unwind-protect
+           (progn
+             (let ((ac::*build-environment-read-hook* (lambda () (error "no odin here"))))
+               (counting (lambda ()
+                           (ac:defsynth warn-once-a ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))
+                           (ac:defsynth warn-once-b ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))))
+               (is = 1 warnings "~D warnings" warnings))
+             ;; A different message warns again.
+             (let ((ac::*build-environment-read-hook* (lambda () (error "still no odin"))))
+               (counting (lambda ()
+                           (ac:defsynth warn-once-c ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))))
+               (is = 2 warnings "~D warnings" warnings)
+               (is = 2 (length ac::*build-environment-warned*)))
+             ;; A successful refresh clears the list; the first message warns again.
+             (ac:refresh-build-environment)
+             (is = 0 (length ac::*build-environment-warned*))
+             (let ((ac::*build-environment-read-hook* (lambda () (error "no odin here"))))
+               (counting (lambda ()
+                           (ac:defsynth warn-once-a ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))))
+               (is = 3 warnings "~D warnings" warnings)))
+        (dolist (name '(warn-once-a warn-once-b warn-once-c))
+          (remhash name ac::*synthdefs*))))))
 
 (define-test play-redefinition-reloads
   ;; A new version of a synthdef is loaded by the next PLAY: a redefinition
