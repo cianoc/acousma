@@ -95,9 +95,27 @@ track_end :: proc(t: ^testing.T, tr: ^mem.Tracking_Allocator) {
 	mem.tracking_allocator_destroy(tr)
 }
 
+// LOADs the fixture's two synthdefs under their descriptor names.
 load_fixture :: proc(t: ^testing.T, h: ^Harness, loc := #caller_location) -> bool {
-	control_handle_command(&h.c, 1, Cmd_Load_Synthdef{path = fixture_path("fixture")})
-	return expect_ok(t, h, 1, loc)
+	path := fixture_path("fixture")
+	return load_entries(
+		t, h, 1, {{path, "fixture_level", "fixture_level"}, {path, "fixture_ramp", "fixture_ramp"}}, loc,
+	)
+}
+
+load_entries :: proc(t: ^testing.T, h: ^Harness, rid: u64, entries: []Load_Entry, loc := #caller_location) -> bool {
+	cmd, made := make_load_cmd(entries, context.temp_allocator)
+	if !testing.expect(t, made, "bad entries", loc = loc) {return false}
+	control_handle_command(&h.c, rid, cmd)
+	return expect_ok(t, h, rid, loc)
+}
+
+// LOADs `entries` and expects the one atomic-failure error; returns its message.
+load_entries_fail :: proc(t: ^testing.T, h: ^Harness, rid: u64, entries: []Load_Entry, loc := #caller_location) -> (msg: string, ok: bool) {
+	cmd, made := make_load_cmd(entries, context.temp_allocator)
+	if !testing.expect(t, made, "bad entries", loc = loc) {return}
+	control_handle_command(&h.c, rid, cmd)
+	return expect_error(t, h, rid, .invalid_argument, 0, loc)
 }
 
 new_node :: proc(h: ^Harness, rid: u64, id: u64, def: string, time: i64 = -1) {
@@ -362,8 +380,7 @@ test_control_errors :: proc(t: ^testing.T) {
 	defer harness_destroy(&h)
 
 	path := fixture_path("does_not_exist")
-	control_handle_command(&h.c, 1, Cmd_Load_Synthdef{path = path})
-	if msg, ok := expect_error(t, &h, 1, .load_failed, 0); ok {
+	if msg, ok := load_entries_fail(t, &h, 1, {{path, "x", "x"}}); ok {
 		testing.expectf(t, strings.contains(msg, path), "message %q does not name the file", msg)
 	}
 	if !load_fixture(t, &h) {return}
@@ -411,9 +428,10 @@ test_reload_same_hash_is_a_rebind :: proc(t: ^testing.T) {
 HASHED_HEX :: "0b41c20000000000000000000000000000000000000000000000000000000000"
 HASHED_B_HEX :: "7e57b00000000000000000000000000000000000000000000000000000000000"
 
+// LOADs the one synthdef of fixture library `fixture` ("hashed" or "hashed_b") as `name`.
 load_as :: proc(t: ^testing.T, h: ^Harness, rid: u64, fixture: string, name: string, loc := #caller_location) -> bool {
-	control_handle_command(&h.c, rid, Cmd_Load_Synthdef{path = fixture_path(fixture), display_name = name})
-	return expect_ok(t, h, rid, loc)
+	descriptor := HASHED_HEX if fixture == "hashed" else HASHED_B_HEX
+	return load_entries(t, h, rid, {{fixture_path(fixture), descriptor, name}}, loc)
 }
 
 @(test)
@@ -530,8 +548,9 @@ test_rebind_keeps_old_version_for_its_nodes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.c.by_hash), 2)
 }
 
+// A library with two synthdefs binds any subset of them, each under its own name.
 @(test)
-test_load_with_name_needs_one_synthdef :: proc(t: ^testing.T) {
+test_load_picks_descriptors :: proc(t: ^testing.T) {
 	tr: mem.Tracking_Allocator
 	context.allocator = track_begin(&tr)
 	defer track_end(t, &tr)
@@ -539,12 +558,121 @@ test_load_with_name_needs_one_synthdef :: proc(t: ^testing.T) {
 	harness_init(&h)
 	defer harness_destroy(&h)
 
-	// The fixture holds two synthdefs: a display name cannot pick one.
-	control_handle_command(&h.c, 1, Cmd_Load_Synthdef{path = fixture_path("fixture"), display_name = "x"})
-	expect_error(t, &h, 1, .load_failed, 0)
+	path := fixture_path("fixture")
+	if !load_entries(t, &h, 1, {{path, "fixture_ramp", "r"}}) {return}
+	testing.expect_value(t, len(h.c.names), 1)
+	testing.expect_value(t, len(h.c.by_hash), 1) // the unnamed fixture_level is unloaded again
+	new_node(&h, 2, 1, "r")
+	expect_ok(t, &h, 2)
+	new_node(&h, 3, 2, "fixture_level")
+	expect_error(t, &h, 3, .unknown_synthdef, 2)
+}
+
+@(test)
+test_load_entries_atomic :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	path := fixture_path("fixture")
+	// Two valid entries and one naming a missing descriptor: nothing is bound or kept loaded.
+	if msg, ok := load_entries_fail(t, &h, 1, {{path, "fixture_level", "a"}, {path, "no_such_descriptor", "b"}, {path, "fixture_ramp", "c"}}); ok {
+		testing.expectf(t, strings.contains(msg, "no_such_descriptor"), "message %q does not name the entry", msg)
+		testing.expectf(t, !strings.contains(msg, "fixture_level"), "message %q names a valid entry", msg)
+		testing.expectf(t, strings.contains(msg, "entry 1"), "message %q does not number the entry", msg)
+	}
+	testing.expect_value(t, len(h.replies), 1) // one reply
+	testing.expect_value(t, len(h.c.names), 0)
 	testing.expect_value(t, len(h.c.by_hash), 0)
 	testing.expect_value(t, len(h.c.libs), 0)
+	new_node(&h, 2, 1, "a")
+	expect_error(t, &h, 2, .unknown_synthdef, 1)
+
+	// The same LOAD without the bad entry binds both, and a NEW_NODE right after sees both.
+	if !load_entries(t, &h, 3, {{path, "fixture_level", "a"}, {path, "fixture_ramp", "c"}}) {return}
+	testing.expect_value(t, len(h.c.names), 2)
+	testing.expect_value(t, h.c.libs_opened, 2) // the failed LOAD opened (and closed) it once too
+	new_node(&h, 4, 1, "a")
+	expect_ok(t, &h, 4)
+	new_node(&h, 5, 2, "c")
+	expect_ok(t, &h, 5)
+}
+
+@(test)
+test_load_entries_name_every_failure :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	path := fixture_path("fixture")
+	missing := fixture_path("does_not_exist")
+	if msg, ok := load_entries_fail(t, &h, 1, {{path, "nope1", "a"}, {path, "fixture_ramp", "ok"}, {missing, "x", "b"}}); ok {
+		testing.expect(t, strings.contains(msg, "nope1"))
+		testing.expect(t, strings.contains(msg, missing))
+	}
 	testing.expect_value(t, len(h.c.names), 0)
+	testing.expect_value(t, len(h.c.libs), 0)
+}
+
+// Entries of one LOAD that share a display name or a descriptor: the latest bind wins,
+// and nothing is freed twice or used after it is freed (the tracking allocator checks).
+@(test)
+test_load_entries_sharing_names :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	path := fixture_path("fixture")
+	// One name, two descriptors: the name ends on the last, the first is unloaded.
+	if !load_entries(t, &h, 1, {{path, "fixture_level", "x"}, {path, "fixture_ramp", "x"}}) {return}
+	testing.expect_value(t, len(h.c.names), 1)
+	testing.expect_value(t, len(h.c.by_hash), 1)
+	testing.expect_value(t, h.c.names["x"], "fixture_ramp")
+	testing.expect(t, "fixture_level" not_in h.c.by_hash)
+	new_node(&h, 2, 1, "x")
+	expect_ok(t, &h, 2)
+	testing.expect(t, string(h.c.nodes[1].def.desc.name) == "fixture_ramp")
+
+	// The first def is freed by the rebind, then named again under another name.
+	if !load_entries(t, &h, 3, {{path, "fixture_level", "a"}, {path, "fixture_ramp", "a"}, {path, "fixture_level", "b"}}) {return}
+	testing.expect_value(t, h.c.names["a"], "fixture_ramp")
+	testing.expect_value(t, h.c.names["b"], "fixture_level")
+	testing.expect_value(t, len(h.c.by_hash), 2)
+
+	// The same descriptor under two names, and twice under one name.
+	if !load_entries(t, &h, 4, {{path, "fixture_ramp", "c"}, {path, "fixture_ramp", "d"}, {path, "fixture_ramp", "d"}}) {return}
+	testing.expect_value(t, h.c.names["c"], "fixture_ramp")
+	testing.expect_value(t, h.c.names["d"], "fixture_ramp")
+	testing.expect_value(t, len(h.c.names), 5)
+	rt_tick(&h.c)
+	control_poll(&h.c)
+}
+
+@(test)
+test_load_rejects_empty_name :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+
+	path := fixture_path("fixture")
+	if msg, ok := load_entries_fail(t, &h, 1, {{path, "fixture_ramp", ""}}); ok {
+		testing.expectf(t, strings.contains(msg, "empty"), "message %q does not say the name is empty", msg)
+	}
+	testing.expect_value(t, len(h.c.names), 0)
+	testing.expect_value(t, len(h.c.by_hash), 0)
+	testing.expect_value(t, len(h.c.libs), 0)
 }
 
 @(test)
@@ -585,7 +713,10 @@ test_hello :: proc(t: ^testing.T) {
 	context.allocator = track_begin(&tr)
 	defer track_end(t, &tr)
 	h: Harness
-	harness_init(&h, {engine = {sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256}})
+	harness_init(&h, {
+		engine = {sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256},
+		device_latency = 512, callback_period = 256,
+	})
 	defer harness_destroy(&h)
 
 	control_handle_command(&h.c, 7, Cmd_Hello{protocol_version = PROTOCOL_VERSION})
@@ -596,11 +727,113 @@ test_hello :: proc(t: ^testing.T) {
 	testing.expect_value(t, hello, Reply_Hello_Ok{
 		client_id = 1, protocol_version = PROTOCOL_VERSION,
 		sample_rate = 44100, block_size = 128, num_outputs = 3, output_latency = 256,
+		device_latency = 512, callback_period = 256,
 	})
 
 	control_handle_command(&h.c, 8, Cmd_Hello{protocol_version = 99})
 	if msg, eok := expect_error(t, &h, 8, .protocol_version, 0); eok {
-		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "2"), "message %q does not name both versions", msg)
+		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "4"), "message %q does not name both versions", msg)
+	}
+}
+
+// Without a device (the null driver), HELLO reports 0 for both.
+@(test)
+test_hello_no_device :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	control_handle_command(&h.c, 1, Cmd_Hello{protocol_version = PROTOCOL_VERSION})
+	r, ok := last_reply(t, &h, 1)
+	if !ok {return}
+	hello, is_hello := r.(Reply_Hello_Ok)
+	if !testing.expectf(t, is_hello, "want HELLO_OK, got %v", r) {return}
+	testing.expect_value(t, hello.device_latency, 0)
+	testing.expect_value(t, hello.callback_period, 0)
+}
+
+@(private = "file")
+expect_status :: proc(t: ^testing.T, h: ^Harness, rid: u64, loc := #caller_location) -> (s: Reply_Status_Ok, ok: bool) {
+	control_handle_command(&h.c, rid, Cmd_Status{})
+	r := last_reply(t, h, rid, loc) or_return
+	st, is_status := r.(Reply_Status_Ok)
+	if !testing.expectf(t, is_status, "want STATUS_OK, got %v", r, loc = loc) {return}
+	return st, true
+}
+
+// STATUS with no device counters given (the null driver): every field 0.
+@(test)
+test_status_null :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if st, ok := expect_status(t, &h, 1); ok {
+		testing.expect_value(t, st, Reply_Status_Ok{})
+	}
+}
+
+// STATUS reads the Device_Counters the Control was given.
+@(test)
+test_status_device_counters :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	dc: Device_Counters
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2}, device_counters = &dc})
+	defer harness_destroy(&h)
+	device_counter_add(&dc.callbacks, 100)
+	device_counter_add(&dc.late_callbacks, 2)
+	device_counter_add(&dc.likely_underruns, 1)
+	device_counter_set(&dc.worst_gap_ns, 25_000_000)
+	device_counter_add(&dc.oversized_callbacks, 3)
+	if st, ok := expect_status(t, &h, 1); ok {
+		testing.expect_value(t, st, Reply_Status_Ok{
+			callbacks = 100, late_callbacks = 2, likely_underruns = 1, worst_gap_ns = 25_000_000, oversized_callbacks = 3,
+		})
+	}
+}
+
+// Three late events while the RT -> control ring is full: every one is
+// counted in late_events, and all three reports are dropped (the ring holds
+// exactly two records, both taken), so the count is exact.
+@(test)
+test_status_late_events_ring_full :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2}, from_rt_ring_bytes = 2 * FROM_RT_RECORD_BYTES})
+	defer harness_destroy(&h)
+	if !load_fixture(t, &h) {return}
+
+	for _ in 0 ..< 10 {rt_tick(&h.c)} // render time 640
+	// Fill the ring with two reports nobody polls yet.
+	for i in 0 ..< 2 {
+		filler := Rt_Report{kind = .Late, late = {node_id = 1000 + u64(i), late_by = 1}}
+		testing.expect(t, ring_write(h.c.from_rt, mem.ptr_to_bytes(&filler)))
+	}
+	for id in u64(1) ..= 3 {
+		new_node(&h, 10 + id, id, "fixture_ramp", time = 100)
+		expect_ok(t, &h, 10 + id)
+	}
+	rt_tick(&h.c) // all three start late; no report fits
+	if st, ok := expect_status(t, &h, 20); ok {
+		testing.expect_value(t, st.late_events, 3)
+		testing.expect_value(t, st.late_notifications_dropped, 3)
+	}
+	// Once polled and with room, a fourth late event is reported, not dropped.
+	control_poll(&h.c)
+	new_node(&h, 21, 4, "fixture_ramp", time = 100)
+	rt_tick(&h.c)
+	if st, ok := expect_status(t, &h, 22); ok {
+		testing.expect_value(t, st.late_events, 4)
+		testing.expect_value(t, st.late_notifications_dropped, 3)
 	}
 }
 

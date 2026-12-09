@@ -9,7 +9,12 @@ it through shared-memory rings.
 - Odin `dev-2026-12` (see `tools/odin-version`).
 - A C compiler (`cc`) and `ar`: `make` compiles `engine/driver/ma_info.c`, the
   small helper through which the engine reads miniaudio's structs.
-- SBCL.
+- SBCL, exactly the version in `tools/sbcl-version` (`2.6.11`). It is pinned
+  like Odin because the bit-exact references depend on how SBCL compiles
+  floating point (Ubuntu's SBCL 2.2.9 fuses `(- x (* k v))` into one FMSUB on
+  arm64). Any other version, older or newer, is refused by every Lisp target
+  with a message naming both versions; `SBCL=/path/to/sbcl` selects another
+  binary.
 - Quicklisp, with these libraries available: `cffi` and `bordeaux-threads`
   (needed by `acousma`), and `parachute` (needed by the tests and, at run
   time, by `acousma/measure`, whose `deftest-ugen` and contract tests are
@@ -25,8 +30,9 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
 
 - clang and make; `libzstd-dev` (to build SBCL 2.6 from source); PulseAudio
   (`pulseaudio`, `pulseaudio-utils`) for the headless real-time check.
-- SBCL 2.6.x, built from source: Ubuntu's SBCL 2.2.9 lacks functions the client
-  uses.
+- SBCL 2.6.11 (`tools/sbcl-version`), built from source on arm64: Ubuntu's
+  SBCL 2.2.9 lacks functions the client uses and is refused by the version
+  guard.
 - Odin `dev-2026-12` for linux-arm64 or linux-amd64.
 
 ## Build and test
@@ -43,6 +49,16 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
 On Linux, `tools/linux-check.sh` runs `make && make test`, starts PulseAudio
 with a null sink (`acousma_null`) and runs `make test-realtime` against it, so
 it needs no sound card; it prints `LINUX CHECK PASSED` or the failing step.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request, in one job
+(`linux-amd64`, `ubuntu-latest`): `tools/ci-setup.sh` installs the Odin and
+SBCL releases named in `tools/odin-version` and `tools/sbcl-version`, plus
+Quicklisp and its libraries (cached by version); then `make` and `make test`.
+CI does not run the real-time checks (no audio device); run
+`tools/linux-check.sh` for those. Timing-dependent assertions are reported
+but not asserted when the `CI` environment variable is set.
 
 ## Quickstart
 
@@ -63,6 +79,68 @@ picks the playback device by a case-insensitive match on its name (a name
 equal to it, else the one name containing it); the engine's own flag is
 `build/acousma-engine --driver miniaudio --device NAME`. If the name matches
 no device, or several, the engine's message lists the device names.
+
+### Arithmetic, loading and `now`
+
+`(- x)` flips the sign of x (so `(- 0d0)` is -0d0) and `(/ x)` is `(/ 1d0 x)`;
+a constant-zero divisor is a compile error. Arithmetic on constants is never
+folded in Lisp: the emitted Odin computes it.
+
+The client protocol is version 4. HELLO_OK now reports the device latency D and
+the callback period, and STATUS / `(engine-status)` returns device health and
+late-event totals. `LOAD_SYNTHDEF` carries a list of entries
+`{path, descriptor, display name}` (`acousma:load-synthdef-entries`; for a
+compiled synthdef the descriptor is its hash). The engine checks every entry
+first and, if any fails, binds nothing and answers with one `invalid_argument`
+error naming each failing entry; otherwise it binds all the display names in
+one step, so a `NEW_NODE` sent after the `LOAD` sees all of them. An empty
+display name is an error.
+
+`(now)` never returns less than the value it last returned for that server.
+
+### Writing ugens
+
+Ugens are written in Lisp with `defugen`; the built-ins (`saw`, `sin-osc`,
+`pulse`, `lpf`, `hpf`, `bpf`, `onepole`) are defined this way in
+`lisp/src/compiler/ugen-library.lisp`. A one-pole lowpass:
+
+    (acousma:defugen leaky (in (coef :range (0d0 1d0) :default 0.5d0))
+      :description "One-pole lowpass."
+      :version 1
+      (state (z 0d0))
+      (let ((y (+ (* (- 1d0 coef) in) (* coef z))))
+        (setf z y)
+        y))
+
+An input is `name` or `(name &key range default units (expand t))`. `(state
+(var init) ...)` comes first; each INIT is a constant or init-rate expression
+and goes into the synth's initial state, not its `start`. `(setf var expr)`,
+at the top level of the body or of a `let` or `let*` body there (not in an
+argument or an `if` branch), sets a state variable: later forms of the same
+sample see the new value, and so does the next sample. The last form is the
+output. Other
+options are `:latency`, `:characteristic`, `:max-output`, `:min-block-size`
+and `:reference` (a closure the measure tests compare the ugen against).
+
+A call passes inputs positionally, then by keyword, as `(lpf in :freq 500)`;
+missing inputs take their defaults, and an input without a default is
+required. The body is compiled once into a template and inlined at each call
+with its own state; list arguments expand it across channels, except for
+inputs declared `:expand nil`, which take the whole list (the template is
+compiled for each width they are given, so `(chan xs 2)` on such an input
+needs at least three channels at the call). A ugen can call only the ugens
+defined before it. A synthdef's hash covers each ugen it uses (its `:version`,
+inputs and body). Under the `:live` profile, redefining a ugen compiles and
+builds again every synthdef and ugen that uses it and switches them all or
+none (see `defugen`); under `:installation`, call `propagate-ugen`.
+
+A server's profile is a named bundle of settings chosen at boot:
+`(boot :profile :installation :overrides '(:compile-jobs 2))`. `:live` (the
+default) and `:installation` differ in `:propagate` (`:auto` or
+`:explicit`). `:compile-jobs` is how many synthdef builds run at once:
+`:auto` keeps cores free for audio, or give a number. With no server
+running, `*default-profile*` and `*profile-overrides*` apply. See the
+docstrings of `boot`, `profile-setting` and `*server-profiles*`.
 
 ## Measuring ugens
 

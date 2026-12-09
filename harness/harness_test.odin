@@ -2,7 +2,9 @@ package harness
 
 import "core:fmt"
 import "core:testing"
+import "core:time"
 import "engine:core"
+import "engine:fpenv"
 
 fixture_path :: proc() -> cstring {
 	return fmt.ctprintf("build/fixtures/fixture.%s", core.dylib_ext())
@@ -139,4 +141,165 @@ test_harness_fft_and_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, w[0], 0.0)
 	testing.expect_value(t, w[N / 2], 1.0)
 	testing.expect(t, ah_window_fill(7, N, raw_data(w[:])) < 0)
+}
+
+// fp_probe outputs the smallest normal double times 0.25: +0 under FTZ, the
+// subnormal 2^-1024 without.
+@(private = "file")
+probe_first_sample :: proc(t: ^testing.T, ftz: Maybe(i32), def: i32 = 0) -> (bits: u64, ok: bool) {
+	path := fmt.ctprintf("build/fixtures/fp_probe.%s", core.dylib_ext())
+	lib := ah_open(path, 48000, 64)
+	if !testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error()) {return}
+	defer ah_close(lib)
+	inst := ah_new(lib, def)
+	if !testing.expect(t, inst != nil) {return}
+	defer ah_free(inst)
+	if v, set := ftz.?; set {testing.expect_value(t, ah_set_ftz(inst, v), 0)}
+	testing.expect_value(t, ah_start(inst, 0, 0, 0, nil, nil), 0)
+	out: [64]f64
+	outs := [1][^]f64{raw_data(out[:])}
+	n := ah_run(inst, 64, 64, nil, raw_data(outs[:]), 0, nil, nil, nil, nil)
+	if !testing.expectf(t, n == 64, "ah_run returned %d: %s", n, ah_last_error()) {return}
+	for v in out {testing.expect_value(t, transmute(u64)v, transmute(u64)out[0])}
+	return transmute(u64)out[0], true
+}
+
+@(test)
+test_harness_ftz_default_on :: proc(t: ^testing.T) {
+	testing.expect(t, !fpenv.ftz_enabled(), "FTZ is off on a fresh test thread")
+	bits, ok := probe_first_sample(t, nil)
+	if !ok {return}
+	testing.expect_value(t, bits, u64(0))
+	testing.expect(t, !fpenv.ftz_enabled(), "the caller's mode is restored after ah_run")
+}
+
+@(test)
+test_harness_ftz_off_per_instance :: proc(t: ^testing.T) {
+	bits, ok := probe_first_sample(t, i32(0))
+	if !ok {return}
+	testing.expect_value(t, bits, u64(1) << 50) // 2^-1024
+	testing.expect(t, !fpenv.ftz_enabled())
+	bits, ok = probe_first_sample(t, i32(1))
+	if !ok {return}
+	testing.expect_value(t, bits, u64(0))
+}
+
+@(test)
+test_harness_ftz_off_overrides_callers :: proc(t: ^testing.T) {
+	// A caller with FTZ on, running with ftz=0: subnormal output, and FTZ still on afterwards.
+	old := fpenv.enable_ftz()
+	defer fpenv.restore(old)
+	bits, ok := probe_first_sample(t, i32(0))
+	if !ok {return}
+	testing.expect_value(t, bits, u64(1) << 50)
+	testing.expect(t, fpenv.ftz_enabled(), "the caller's FTZ is still on after ah_run")
+	testing.expect_value(t, ah_ftz_enabled(), i32(1))
+	bits, ok = probe_first_sample(t, nil)
+	if !ok {return}
+	testing.expect_value(t, bits, u64(0))
+	testing.expect(t, fpenv.ftz_enabled())
+}
+
+@(test)
+test_harness_load_and_prepare_flush :: proc(t: ^testing.T) {
+	// load and prepare compute 2^-1024 * ... and store it; with FTZ it is +0.
+	// (def 1: fp_probe_load, def 2: fp_probe_prepare; the caller's mode is off.)
+	testing.expect(t, !fpenv.ftz_enabled())
+	for def in i32(1) ..= 2 {
+		bits, ok := probe_first_sample(t, nil, def)
+		if !ok {return}
+		testing.expectf(t, bits == 0, "def %d: bits %x, want +0", def, bits)
+	}
+	testing.expect(t, !fpenv.ftz_enabled())
+}
+
+@(test)
+test_run_timed :: proc(t: ^testing.T) {
+	// Blocks of 1024 frames: fixture_level writes every frame of a block, so
+	// each call of process takes well over the clock's tick (about 42 ns on
+	// Apple silicon) and no block time reads 0.
+	BS :: 1024
+	BLOCKS :: 40
+	FRAMES :: BS * BLOCKS
+	lib := ah_open(fixture_path(), 48000, BS)
+	testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error())
+	if lib == nil {return}
+	defer ah_close(lib)
+	inst := ah_new(lib, find_def(lib, "fixture_level"))
+	testing.expect(t, inst != nil)
+	if inst == nil {return}
+	defer ah_free(inst)
+	testing.expect_value(t, ah_start(inst, 0, 0, 0, nil, nil), 0)
+
+	out := make([]f64, FRAMES)
+	defer delete(out)
+	outs := [1][^]f64{raw_data(out)}
+	block_ns: [BLOCKS]u64
+	t0 := time.tick_now()
+	n := ah_run_timed(inst, FRAMES, BS, nil, raw_data(outs[:]), 0, nil, nil, nil, nil, raw_data(block_ns[:]))
+	wall := u64(time.tick_diff(t0, time.tick_now()))
+	testing.expectf(t, n == FRAMES, "ah_run_timed returned %d: %s", n, ah_last_error())
+	sum: u64
+	for ns, i in block_ns {
+		testing.expectf(t, ns > 0, "block %d: time 0", i)
+		sum += ns
+	}
+	testing.expectf(t, sum <= wall, "block times sum to %d ns, the call took %d ns", sum, wall)
+	// The output is ah_run's.
+	for v, i in out {
+		if v != 0.5 {
+			testing.expectf(t, false, "out[%d] = %v, want 0.5", i, v)
+			break
+		}
+	}
+	// A null block_ns is refused.
+	testing.expect(t, ah_run_timed(inst, BS, BS, nil, raw_data(outs[:]), 0, nil, nil, nil, nil, nil) < 0)
+}
+
+@(test)
+test_run_grouped :: proc(t: ^testing.T) {
+	// fixture_ramp outputs its sample time: after one ah_run block, grouped
+	// runs continue the timeline and output exactly what ah_run gives.
+	BS :: 64
+	GB :: 32 // blocks per group: 2048 frames, well over the clock's tick
+	GROUPS :: 20
+	FRAMES :: GB * BS * GROUPS
+	lib := ah_open(fixture_path(), 48000, BS)
+	testing.expectf(t, lib != nil, "ah_open: %s", ah_last_error())
+	if lib == nil {return}
+	defer ah_close(lib)
+	def := find_def(lib, "fixture_ramp")
+	inst := ah_new(lib, def)
+	testing.expect(t, inst != nil)
+	if inst == nil {return}
+	defer ah_free(inst)
+	out := make([]f64, FRAMES)
+	defer delete(out)
+	outs := [1][^]f64{raw_data(out)}
+	group_ns: [GROUPS]u64
+	// Not started, or started but not yet running: refused.
+	testing.expect(t, ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:])) < 0)
+	testing.expect_value(t, ah_start(inst, 0, 0, 0, nil, nil), 0)
+	testing.expect(t, ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:])) < 0)
+	testing.expect_value(t, ah_run(inst, BS, BS, nil, raw_data(outs[:]), 0, nil, nil, nil, nil), i32(BS))
+	// Not a whole number of groups, or no group_ns: refused.
+	testing.expect(t, ah_run_grouped(inst, FRAMES + BS, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:])) < 0)
+	testing.expect(t, ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), nil) < 0)
+
+	t0 := time.tick_now()
+	n := ah_run_grouped(inst, FRAMES, BS, GB, nil, raw_data(outs[:]), raw_data(group_ns[:]))
+	wall := u64(time.tick_diff(t0, time.tick_now()))
+	testing.expectf(t, n == FRAMES, "ah_run_grouped returned %d: %s", n, ah_last_error())
+	sum: u64
+	for ns, g in group_ns {
+		testing.expectf(t, ns > 0, "group %d: time 0", g)
+		sum += ns
+	}
+	testing.expectf(t, sum <= wall, "group times sum to %d ns, the call took %d ns", sum, wall)
+	for v, i in out {
+		if v != f64(BS + i) {
+			testing.expectf(t, false, "out[%d] = %v, want %v", i, v, f64(BS + i))
+			break
+		}
+	}
 }

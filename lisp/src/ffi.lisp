@@ -13,7 +13,9 @@
 ;;;; undefined alien when the library is not loaded yet).
 
 (defvar *odin-path* nil
-  "The Odin executable. NIL means the environment variable ODIN_PATH, else \"odin\".")
+  "The Odin executable. NIL means the environment variable ODIN_PATH, else \"odin\".
+Part of the build environment (see REFRESH-BUILD-ENVIRONMENT): a snapshot
+read while it is bound with LET serves that binding only.")
 
 (defvar *engine-path* nil
   "The engine executable. NIL means build/acousma-engine under the repository.")
@@ -109,6 +111,21 @@ so the saved image holds no foreign state."
 (pushnew 'client-library-save-hook sb-ext:*save-hooks*)
 
 ;;; Thin wrappers. See client/client.odin for the contract of each.
+;;;
+;;; The ones on PLAY's path (ac_send, ac_recv, ac_timing, ac_host_now_ns)
+;;; call through SB-ALIEN with the function type known at compile time:
+;;; CFFI:FOREIGN-FUNCALL-POINTER on a pointer held in a variable makes SBCL
+;;; build the alien function value at run time, which costs about 2.6 us and
+;;; 4.4 KB per call. A CFFI pointer is a SAP on SBCL.
+
+(defmacro alien-call (pointer return-type &rest types-and-args)
+  "Calls the C function at POINTER (a SAP) with the alien TYPES-AND-ARGS
+(alternating type and argument), returning RETURN-TYPE."
+  (let ((types (loop for (type) on types-and-args by #'cddr collect type))
+        (args (loop for (nil arg) on types-and-args by #'cddr collect arg)))
+    `(sb-alien:alien-funcall
+      (sb-alien:sap-alien ,pointer (function ,return-type ,@types))
+      ,@args)))
 
 (defconstant +recv-invalid+ (- (expt 2 31))
   "ac_recv's result for invalid arguments (I32_MIN).")
@@ -124,26 +141,35 @@ so the saved image holds no foreign state."
 (defun %ac-send (handle octets)
   "1 sent, 0 ring full, -1 error. OCTETS is a simple (unsigned-byte 8) vector."
   (declare (type (simple-array (unsigned-byte 8) (*)) octets))
-  (cffi:with-pointer-to-vector-data (p octets)
-    (cffi:foreign-funcall-pointer *ac-send* () :pointer handle :pointer p :int32 (length octets) :int32)))
+  (sb-sys:with-pinned-objects (octets)
+    (alien-call *ac-send* (sb-alien:signed 32)
+                sb-sys:system-area-pointer handle
+                sb-sys:system-area-pointer (sb-sys:vector-sap octets)
+                (sb-alien:signed 32) (length octets))))
 
 (defun %ac-recv (handle buffer capacity timeout-ms)
   "Bytes received into the foreign BUFFER, 0 on timeout, -needed if CAPACITY is
 too small, +RECV-INVALID+ for invalid arguments."
-  (cffi:foreign-funcall-pointer *ac-recv* () :pointer handle :pointer buffer
-                                :int32 capacity :int32 timeout-ms :int32))
+  (alien-call *ac-recv* (sb-alien:signed 32)
+              sb-sys:system-area-pointer handle
+              sb-sys:system-area-pointer buffer
+              (sb-alien:signed 32) capacity
+              (sb-alien:signed 32) timeout-ms))
 
 (defun %ac-timing (handle)
   "The engine's timing record as a plist, or NIL on error."
   (cffi:with-foreign-object (out :uint64 4)
-    (when (= 1 (cffi:foreign-funcall-pointer *ac-timing* () :pointer handle :pointer out :int32))
+    (when (= 1 (alien-call *ac-timing* (sb-alien:signed 32)
+                           sb-sys:system-area-pointer handle
+                           sb-sys:system-area-pointer out))
       (list :seq (cffi:mem-aref out :uint64 0)
             :sample-time (cffi:mem-aref out :int64 1)
             :host-ns (cffi:mem-aref out :uint64 2)
             :output-latency (cffi:mem-aref out :int64 3)))))
 
 (defun %ac-host-now-ns ()
-  (cffi:foreign-funcall-pointer *ac-host-now-ns* () :uint64))
+  "The client library's monotonic clock, in nanoseconds."
+  (alien-call *ac-host-now-ns* (sb-alien:unsigned 64)))
 
 ;;; libc
 

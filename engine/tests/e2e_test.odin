@@ -48,9 +48,15 @@ client_close :: proc(api: ^Client_Api) {
 	posix.dlclose(api.lib)
 }
 
+// A LOAD_SYNTHDEF binding descriptor `name` of the library at `path` to the same display name.
+// Allocated from the temp allocator.
+load_one_cmd :: proc(path, name: string) -> core.Cmd_Load_Synthdef {
+	c, _ := core.make_load_cmd({{path, name, name}}, context.temp_allocator)
+	return c
+}
+
 // Sends one command (retrying while the ring is full) and returns its reply,
 // skipping replies to other requests (LATE has request id 0).
-@(private = "file")
 rpc :: proc(t: ^testing.T, api: ^Client_Api, h: rawptr, rid: u64, c: core.Command, timeout_ms: i32 = 5000, loc := #caller_location) -> (r: core.Reply, ok: bool) {
 	buf := make([]u8, 2048, context.temp_allocator) // decoded replies borrow it
 	n := core.encode_command(buf, rid, c)
@@ -136,7 +142,7 @@ test_engine_process_render :: proc(t: ^testing.T) {
 	testing.expect_value(t, hello.sample_rate, 48000)
 	testing.expect_value(t, hello.block_size, 64)
 
-	r, rok = rpc(t, &api, h, next(&rid), core.Cmd_Load_Synthdef{path = fixture})
+	r, rok = rpc(t, &api, h, next(&rid), load_one_cmd(fixture, "fixture_ramp"))
 	if !rok {return}
 	testing.expectf(t, r == core.Reply(core.Reply_Ok{}), "LOAD_SYNTHDEF: %v", r)
 

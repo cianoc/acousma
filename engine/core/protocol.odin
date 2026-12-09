@@ -2,7 +2,7 @@ package core
 
 import "core:encoding/endian"
 
-// Wire protocol v2 (client <-> engine), carried over the SPSC byte rings.
+// Wire protocol v4 (client <-> engine), carried over the SPSC byte rings.
 //
 // Everything is little-endian. A message is a packed byte stream, not a
 // struct image: fields are NOT aligned (after a string the next i64 sits at
@@ -21,8 +21,9 @@ import "core:encoding/endian"
 // fit, and the payload must be consumed exactly. Encoders return 0 when the
 // buffer is too small and never write past it.
 
-// v2: LOAD_SYNTHDEF carries the display name to bind to the library's hash.
-PROTOCOL_VERSION :: 2
+// v3: LOAD_SYNTHDEF carries a list of entries {path, descriptor, display_name}.
+// v4: HELLO_OK adds device_latency and callback_period; STATUS / STATUS_OK.
+PROTOCOL_VERSION :: 4
 HEADER_SIZE :: 16
 NEW_NODE_PARAM_SIZE :: 10 // index u16 + value f64
 
@@ -42,12 +43,14 @@ MSG_SET_PARAM :: 4
 MSG_FREE_NODE :: 5
 MSG_RENDER :: 6
 MSG_QUIT :: 7
+MSG_STATUS :: 8
 
 // Replies (engine -> client).
 MSG_OK :: 100
 MSG_HELLO_OK :: 101
 MSG_ERROR :: 102
 MSG_LATE :: 103
+MSG_STATUS_OK :: 104
 
 Error_Kind :: enum u16 {
 	bad_message      = 1,
@@ -58,18 +61,28 @@ Error_Kind :: enum u16 {
 	bad_param        = 6,
 	not_offline      = 7,
 	io_error         = 8,
+	invalid_argument = 9,
 }
 
 // `time` is speaker time in samples; -1 means "as soon as possible".
 Cmd_Hello :: struct {
 	protocol_version: u32,
 }
-// Loads the library at `path` unless its hash is loaded already, then binds
-// `display_name` to that hash (the latest LOAD wins). An empty display name
-// binds each synthdef in the library to its own descriptor name instead.
-Cmd_Load_Synthdef :: struct {
+// Loads the libraries the entries name (each path once, unless its hashes are
+// loaded already) and binds every entry's display name to the descriptor of
+// that name in its library (the latest bind wins). All entries are validated
+// first; if any fails nothing is bound. The entries stay in their wire form
+// (count entries in entries_raw, each three strings: path, descriptor,
+// display_name), so decoding never allocates; read them with next_load_entry,
+// build them with make_load_cmd.
+Load_Entry :: struct {
 	path:         string,
+	descriptor:   string, // the descriptor's name in its library (the hash, for compiled synthdefs)
 	display_name: string,
+}
+Cmd_Load_Synthdef :: struct {
+	count:       u16, // at least 1
+	entries_raw: []u8,
 }
 Cmd_New_Node :: struct {
 	node_id:    u64,
@@ -97,6 +110,8 @@ Cmd_Render :: struct {
 	format: u8, // 0 = f32, 1 = f64
 }
 Cmd_Quit :: struct {}
+// No payload; replied to with STATUS_OK.
+Cmd_Status :: struct {}
 
 Command :: union {
 	Cmd_Hello,
@@ -106,6 +121,7 @@ Command :: union {
 	Cmd_Free_Node,
 	Cmd_Render,
 	Cmd_Quit,
+	Cmd_Status,
 }
 
 Reply_Ok :: struct {}
@@ -116,6 +132,8 @@ Reply_Hello_Ok :: struct {
 	block_size:       u32,
 	num_outputs:      u32,
 	output_latency:   i64,
+	device_latency:   u32, // D, frames (0 without a device)
+	callback_period:  u32, // the device's callback period, frames (0 without a device)
 }
 Reply_Error :: struct {
 	kind:    Error_Kind,
@@ -126,12 +144,27 @@ Reply_Late :: struct { // request_id is always 0
 	node_id: u64,
 	late_by: i64,
 }
+// Device health estimates (Device_Counters; 0 without a device) and the
+// late-event counts. late_events counts every late event the RT side
+// detected, including those whose report was dropped;
+// late_notifications_dropped = Engine.late_dropped (late_out full) +
+// Control_Rt.late_reports_dropped (RT -> control ring full).
+Reply_Status_Ok :: struct {
+	callbacks:                  u64,
+	late_callbacks:             u64,
+	likely_underruns:           u64,
+	worst_gap_ns:               u64,
+	oversized_callbacks:        u64,
+	late_events:                u64,
+	late_notifications_dropped: u64,
+}
 
 Reply :: union {
 	Reply_Ok,
 	Reply_Hello_Ok,
 	Reply_Error,
 	Reply_Late,
+	Reply_Status_Ok,
 }
 
 // ---------------------------------------------------------------- readers
@@ -314,6 +347,43 @@ put_new_node_param :: proc "contextless" (raw: []u8, i: int, index: u16, value: 
 	endian.put_f64(raw[off + 2:off + 10], .Little, value)
 }
 
+// Reads the entry at byte offset `pos` of a decoded LOAD_SYNTHDEF's entries_raw
+// and advances `pos`. ok is false at the end or on a malformed entry.
+next_load_entry :: proc "contextless" (c: Cmd_Load_Synthdef, pos: ^int) -> (e: Load_Entry, ok: bool) {
+	r := Reader{b = c.entries_raw, pos = pos^, ok = true}
+	e.path = rd_str(&r)
+	e.descriptor = rd_str(&r)
+	e.display_name = rd_str(&r)
+	if !r.ok {return {}, false}
+	pos^ = r.pos
+	return e, true
+}
+
+// Builds a Cmd_Load_Synthdef from `entries` (at least 1, each string at most
+// 65535 bytes); ok is false otherwise. Free with delete_load_cmd.
+make_load_cmd :: proc(entries: []Load_Entry, allocator := context.allocator) -> (c: Cmd_Load_Synthdef, ok: bool) {
+	if len(entries) == 0 || len(entries) > int(max(u16)) {return}
+	size := 0
+	for e in entries {
+		for s in ([3]string{e.path, e.descriptor, e.display_name}) {
+			if len(s) > int(max(u16)) {return}
+			size += 2 + len(s)
+		}
+	}
+	raw := make([]u8, size, allocator)
+	w := Writer{b = raw, ok = true}
+	for e in entries {
+		wr_str(&w, e.path)
+		wr_str(&w, e.descriptor)
+		wr_str(&w, e.display_name)
+	}
+	return Cmd_Load_Synthdef{count = u16(len(entries)), entries_raw = raw}, true
+}
+
+delete_load_cmd :: proc(c: Cmd_Load_Synthdef, allocator := context.allocator) {
+	delete(c.entries_raw, allocator)
+}
+
 // ---------------------------------------------------------------- commands
 
 // Returns (request_id, command, ok). ok is false for any malformed message.
@@ -326,8 +396,16 @@ decode_command :: proc "contextless" (bytes: []u8) -> (request_id: u64, c: Comma
 		c = Cmd_Hello{protocol_version = rd_u32(&r)}
 	case MSG_LOAD_SYNTHDEF:
 		l: Cmd_Load_Synthdef
-		l.path = rd_str(&r)
-		l.display_name = rd_str(&r)
+		l.count = rd_u16(&r)
+		if !r.ok || l.count == 0 {return}
+		l.entries_raw = rd_take(&r, len(body) - r.pos)
+		// The entries must exactly fill the remainder.
+		pos := 0
+		for _ in 0 ..< l.count {
+			_, eok := next_load_entry(l, &pos)
+			if !eok {return}
+		}
+		if pos != len(l.entries_raw) {return}
 		c = l
 	case MSG_NEW_NODE:
 		n: Cmd_New_Node
@@ -364,6 +442,8 @@ decode_command :: proc "contextless" (bytes: []u8) -> (request_id: u64, c: Comma
 		c = rn
 	case MSG_QUIT:
 		c = Cmd_Quit{}
+	case MSG_STATUS:
+		c = Cmd_Status{}
 	case:
 		return
 	}
@@ -391,9 +471,11 @@ encode_command :: proc "contextless" (buf: []u8, request_id: u64, c: Command) ->
 		wr_header(&w, MSG_HELLO, request_id)
 		wr_u32(&w, v.protocol_version)
 	case Cmd_Load_Synthdef:
+		if v.count == 0 {return 0}
 		wr_header(&w, MSG_LOAD_SYNTHDEF, request_id)
-		wr_str(&w, v.path)
-		wr_str(&w, v.display_name)
+		wr_u16(&w, v.count)
+		d := wr_take(&w, len(v.entries_raw))
+		if w.ok {copy(d, v.entries_raw)}
 	case Cmd_New_Node:
 		if len(v.params_raw) != int(v.count) * NEW_NODE_PARAM_SIZE {return 0}
 		wr_header(&w, MSG_NEW_NODE, request_id)
@@ -424,6 +506,8 @@ encode_command :: proc "contextless" (buf: []u8, request_id: u64, c: Command) ->
 		wr_u8(&w, v.format)
 	case Cmd_Quit:
 		wr_header(&w, MSG_QUIT, request_id)
+	case Cmd_Status:
+		wr_header(&w, MSG_STATUS, request_id)
 	case:
 		return 0
 	}
@@ -447,6 +531,8 @@ encode_reply :: proc "contextless" (buf: []u8, request_id: u64, rep: Reply) -> i
 		wr_u32(&w, v.block_size)
 		wr_u32(&w, v.num_outputs)
 		wr_i64(&w, v.output_latency)
+		wr_u32(&w, v.device_latency)
+		wr_u32(&w, v.callback_period)
 	case Reply_Error:
 		wr_header(&w, MSG_ERROR, request_id)
 		wr_u16(&w, u16(v.kind))
@@ -456,6 +542,15 @@ encode_reply :: proc "contextless" (buf: []u8, request_id: u64, rep: Reply) -> i
 		wr_header(&w, MSG_LATE, 0)
 		wr_u64(&w, v.node_id)
 		wr_i64(&w, v.late_by)
+	case Reply_Status_Ok:
+		wr_header(&w, MSG_STATUS_OK, request_id)
+		wr_u64(&w, v.callbacks)
+		wr_u64(&w, v.late_callbacks)
+		wr_u64(&w, v.likely_underruns)
+		wr_u64(&w, v.worst_gap_ns)
+		wr_u64(&w, v.oversized_callbacks)
+		wr_u64(&w, v.late_events)
+		wr_u64(&w, v.late_notifications_dropped)
 	case:
 		return 0
 	}
@@ -478,11 +573,13 @@ decode_reply :: proc "contextless" (bytes: []u8) -> (request_id: u64, rep: Reply
 		h.block_size = rd_u32(&r)
 		h.num_outputs = rd_u32(&r)
 		h.output_latency = rd_i64(&r)
+		h.device_latency = rd_u32(&r)
+		h.callback_period = rd_u32(&r)
 		rep = h
 	case MSG_ERROR:
 		e: Reply_Error
 		kind := rd_u16(&r)
-		if kind < u16(Error_Kind.bad_message) || kind > u16(Error_Kind.io_error) {return}
+		if kind < u16(Error_Kind.bad_message) || kind > u16(Error_Kind.invalid_argument) {return}
 		e.kind = Error_Kind(kind)
 		e.node_id = rd_u64(&r)
 		e.message = rd_str(&r)
@@ -492,6 +589,16 @@ decode_reply :: proc "contextless" (bytes: []u8) -> (request_id: u64, rep: Reply
 		l.node_id = rd_u64(&r)
 		l.late_by = rd_i64(&r)
 		rep = l
+	case MSG_STATUS_OK:
+		st: Reply_Status_Ok
+		st.callbacks = rd_u64(&r)
+		st.late_callbacks = rd_u64(&r)
+		st.likely_underruns = rd_u64(&r)
+		st.worst_gap_ns = rd_u64(&r)
+		st.oversized_callbacks = rd_u64(&r)
+		st.late_events = rd_u64(&r)
+		st.late_notifications_dropped = rd_u64(&r)
+		rep = st
 	case:
 		return
 	}

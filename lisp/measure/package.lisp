@@ -20,7 +20,10 @@
    #:synthdef-info-num-in
    #:synthdef-info-num-out
    #:synthdef-info-latency
-   #:run-synthdef
+   #:run-synthdef #:ftz-enabled-p
+   #:synthdef-instance #:new-synthdef-instance #:free-synthdef-instance #:with-synthdef-instance
+   #:start-synthdef-instance #:render-synthdef-instance
+   #:reset-synthdef-instance #:state-equals-image-p
    #:fft-real
    #:window
    #:now-ns
@@ -43,6 +46,7 @@
    #:thd #:thd+n #:snr #:dc-offset #:alias-energy
    #:measured-latency #:onset-sample #:stable-p
    #:cost-ns-per-sample #:characteristic-frequency
+   #:measure-cost #:simd-gain #:denormal-cost
    #:assert-db
    ;; Ugen tests and contracts (contracts.lisp)
    #:deftest-ugen #:define-contract-tests))

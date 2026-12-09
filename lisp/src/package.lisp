@@ -34,25 +34,53 @@
    #:server-block-size
    #:server-num-outputs
    #:server-output-latency
+   #:server-device-latency
+   #:server-callback-period
+   #:server-required-lead
    #:server-client-id
    #:server-alive-p
    #:boot
+   #:*server-profiles*
+   #:*default-profile*
+   #:*profile-overrides*
+   #:profile-setting
    #:send-command
+   #:engine-status
    #:quit
    ;; Compiler (compiler/)
    #:*compiler-version*
    #:*synthdef-cache-directory*
    #:defsynth
    #:synthdef-ir
+   #:synthdef-regions
+   #:synthdef-graphviz
+   #:*vectorize-across-time*
+   #:*simd*
    #:synthdef-params
    #:synthdef-num-outputs
    #:synthdef-hash
    #:build-synthdef
-   ;; Ugens (compiler/ugens.lisp) and their test wrappers (compiler/wrap.lisp)
+   #:build-synthdefs
+   #:refresh-build-environment
+   #:build-statistics
+   #:reset-build-statistics
+   #:resolve-compile-jobs
+   #:synth-build-errors
+   #:synth-build-errors-failures
+   #:batched-build-fallback
+   #:batched-build-fallback-names
+   #:batched-build-fallback-error
+   ;; Ugens (compiler/ugens.lisp, compiler/defugen.lisp) and their test
+   ;; wrappers (compiler/wrap.lisp)
+   #:defugen
    #:ugen-metadata
+   ;; Propagation (compiler/propagate.lisp)
+   #:synthdef-dependencies
+   #:propagate-ugen
    #:ugen-test-synthdef
    ;; Nodes and times (nodes.lisp), offline rendering (render.lisp)
    #:play
+   #:load-synthdef-entries
    #:set-param
    #:free
    #:now
@@ -74,6 +102,16 @@
    #:synth-compile-error-form
    #:synth-compile-error-message
    #:single-float-literal
+   #:ugen-propagation-error
+   #:ugen-propagation-error-ugen
+   #:ugen-propagation-error-failures
+   #:propagation-load-failed
+   #:synthdef-load-refused
+   #:synthdef-load-refused-server
+   #:synthdef-load-refused-synthdef
+   #:synthdef-load-refused-cause
+   #:propagation-load-failed-ugen
+   #:propagation-load-failed-failures
    #:synth-build-error
    #:synth-build-error-name
    #:synth-build-error-command
@@ -83,4 +121,7 @@
    #:unknown-param
    #:unknown-param-synthdef
    #:unknown-param-param
-   #:unknown-param-known))
+   #:unknown-param-known
+   #:unknown-node
+   #:unknown-node-node
+   #:unknown-node-server))

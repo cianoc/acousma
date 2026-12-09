@@ -26,6 +26,73 @@
     (true (find-test (intern (format nil "CONTRACT/~A" (symbol-name ugen))))
           "no contract test for ~A" ugen)))
 
+(define-test contract-5-runs
+  ;; Check 5 (SIMD vs scalar) runs for every built-in ugen, at widths 2, 3
+  ;; (a pad lane) and 4, and passes: it is not skipped.
+  (dolist (ugen *built-in-ugens*)
+    (multiple-value-bind (failed passed)
+        (run-quietly (find-test (intern (format nil "CONTRACT/~A" (symbol-name ugen)))))
+      (is equal '() failed "~A failed: ~S" ugen failed)
+      (dolist (width '(2 3 4))
+        (true (some (lambda (d) (and (search "contract 5 (simd vs scalar)" d)
+                                     (search (format nil "width ~D" width) d)))
+                    passed)
+              "~A: no passed contract 5 result at width ~D" ugen width)))))
+
+(define-test contract-5-catches-a-simd-difference
+  ;; With two-lane vector additions made one ulp off (b * (1 + 2^-52)), in a
+  ;; cache of their own, onepole fails check 5 at width 2, and only there:
+  ;; each failure names the width, the lane, the parameters, the seed and
+  ;; the first differing sample.
+  (let ((cache (merge-pathnames (format nil "build/test-lisp-synthdefs-~D-simd-mutant/"
+                                        (cffi:foreign-funcall "getpid" :int))
+                                (ac:repository-root)))
+        (original (fdefinition 'ac::node-expression)))
+    (unwind-protect
+         (let ((ac:*synthdef-cache-directory* cache))
+           (setf (fdefinition 'ac::node-expression)
+                 (lambda (op args &key lanes)
+                   (if (and (eql lanes 2) (eq op :+))
+                       (format nil "(~A + ~A * 1.0000000000000002)" (first args) (second args))
+                       (funcall original op args :lanes lanes))))
+           (let ((failed (run-quietly (find-test 'contract/onepole))))
+             (is = 2 (length failed) "failures: ~S" failed)
+             (loop for d in failed
+                   for lane from 0
+                   do (true (search "contract 5 (simd vs scalar) onepole: width 2" d) "not check 5 at width 2: ~A" d)
+                      (true (search (format nil "lane ~D" lane) d) "no lane: ~A" d)
+                      (true (search "params (:freq " d) "no parameters: ~A" d)
+                      (true (search "seed 1" d) "no seed: ~A" d)
+                      (true (search "SIMD and scalar first differ at sample " d) "no sample: ~A" d))))
+      (setf (fdefinition 'ac::node-expression) original)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+;;; Special values through parameters (check 2).
+
+(define-test special-values-through-parameters
+  ;; For saw (freq is a wrapper parameter) the contract run covers NaN, +inf,
+  ;; -inf, 1d300 and -1d300, each as a start argument and as an event, and
+  ;; completes for every one. A saw at NaN frequency is non-finite: that is a
+  ;; note naming the first non-finite sample, which passes.
+  (multiple-value-bind (failed passed) (run-quietly (find-test 'contract/saw))
+    (is equal '() failed "saw failed: ~S" failed)
+    (dolist (value '("nan" "+inf" "-inf" "1d300" "-1d300"))
+      (dolist (mode '("start" "event"))
+        (let ((hits (remove-if-not
+                     (lambda (d) (and (search "contract 2 (bounded)" d)
+                                      (search (format nil "parameter :freq = ~A at ~A:" value mode) d)))
+                     passed)))
+          (is = 1 (length hits) "saw freq = ~A at ~A: ~S" value mode hits))))
+    (let ((d (find-if (lambda (d) (search "parameter :freq = nan at start:" d)) passed)))
+      (true (and d (search "non-finite output at sample " d) (search "reported, not a failure" d))
+            "no note for NaN at start: ~A" d))
+    ;; The event note names a sample at or after the event frame (1000): an
+    ;; event sent at frame 0 would name sample 0 or 1.
+    (let* ((d (find-if (lambda (d) (search "parameter :freq = nan at event:" d)) passed))
+           (sample (and d (number-after "non-finite output at sample " d))))
+      (true (and sample (>= sample 1000))
+            "NaN event note names sample ~S, not one at or after frame 1000: ~A" sample d))))
+
 ;;; The spec's example (docs/spec.md, Testing and measuring ugens).
 
 (deftest-ugen lpf-basics
@@ -51,19 +118,14 @@
 
 (defun define-bad-ugens ()
   ;; y = 1e7 * x: white noise makes it exceed :max-output (1e6).
-  (ac::define-ugen bad-gain ((in))
-    :sample (lambda (x) (list (format nil "$out := ~A * ~A" (ac::odin-f64 1d7) x)))
+  (ac:defugen bad-gain ((in))
     :reference (lambda (sr)
                  (declare (ignore sr))
                  (lambda (inputs) (* 1d7 (first inputs))))
-    :description "Test only: a gain of 1e7.")
+    :description "Test only: a gain of 1e7."
+    (* 1d7 in))
   ;; A saw whose phase advances by freq/48000, whatever the sample rate.
-  (ac::define-ugen drifting-osc ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
-    :state (phase)
-    :sample (lambda (freq)
-              (list "$out := (2 * $phase) - 1"
-                    (format nil "$phase += ~A / ~A" freq (ac::odin-f64 48000d0))
-                    "$phase -= m_floor($phase)"))
+  (ac:defugen drifting-osc ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
     :reference (lambda (sr)
                  (declare (ignore sr))
                  (let ((phase 0d0))
@@ -73,8 +135,12 @@
                        (decf phase (ffloor phase))
                        y))))
     :characteristic (:fundamental freq)
-    :libm ("floor")
-    :description "Test only: a saw that ignores the sample rate."))
+    :description "Test only: a saw that ignores the sample rate."
+    (state (phase 0d0))
+    (let ((y (- (* 2d0 phase) 1d0)))
+      (setf phase (+ phase (/ freq 48000d0)))
+      (setf phase (- phase (floor phase)))
+      y)))
 
 (defun remove-bad-ugens ()
   (remhash "BAD-GAIN" ac::*ugens*)

@@ -1,19 +1,36 @@
 (in-package #:acousma)
 
-;;;; The ugen registry. A ugen is defined once with DEFINE-UGEN: its inputs
-;;;; (with roles, ranges and defaults), its state, the Odin it lowers to, a
-;;;; pure-Lisp reference implementation, and metadata the test framework reads
-;;;; (latency, characteristic frequency, ...). The ugens themselves are in
-;;;; ugen-library.lisp. Everything is f64, and the operation order of a ugen's
-;;;; Odin is the contract with its reference: change neither without changing
-;;;; both (and the ugen's :VERSION).
+;;;; The ugen registry. A ugen is defined with DEFUGEN (defugen.lisp): its
+;;;; inputs (with ranges and defaults), a body in the synth language, which is
+;;;; compiled once into an IR template and inlined at each call, an optional
+;;;; pure-Lisp reference implementation, and metadata the test framework
+;;;; reads (latency, characteristic frequency, ...). The built-in ugens are in
+;;;; ugen-library.lisp. Everything is f64, and the operation order of a
+;;;; built-in's body is the contract with its reference: change neither
+;;;; without changing both (and the ugen's :VERSION).
 ;;;;
 ;;;; libm functions are declared as foreign procs (m_<name>): they are the same
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.4.0"
+(defparameter *compiler-version* "0.17.0"
   "The version of the defsynth compiler; part of every synthdef hash.")
+
+(defvar *vectorize-across-time* t
+  "True (the default) to emit each stateless (:vector) region of a synthdef
+as a #simd[4]f64 loop across time, between scalar prologue and epilogue
+loops; NIL to emit every region as one scalar loop. Part of the synthdef
+hash, so the two builds are cached apart; read when the hash is computed
+and the source emitted, in the same thread.")
+
+(defvar *simd* t
+  "The default of BUILD-SYNTHDEF's :SIMD option, read when the hash is
+computed and the source emitted, in the same thread. True (the default):
+a :per-sample region of width N >= 2 computes its values and state in
+#simd[W]f64 lanes (SIMD across channels; see EMIT-SYNTHDEF-BODY), and
+:vector regions are vectorised across time when *VECTORIZE-ACROSS-TIME*.
+NIL: no SIMD at all; every channel is scalar code. Part of the synthdef
+hash.")
 
 ;;; Odin text helpers
 
@@ -46,231 +63,135 @@ digits becomes _, and a leading digit gets a s_ prefix."
         id)))
 
 
+;;; The operators of the expression language: (symbol-name arity IR-op). Each
+;;; becomes one node (id op . operand-ids), emitted by EXPRESSION-CODE
+;;; (emit.lisp). IF takes both branches as ordinary operands, so both are
+;;; evaluated on every sample (SuperCollider's semantics).
+
+(defparameter *expression-operators*
+  '(("MIN" 2 :min) ("MAX" 2 :max) ("ABS" 1 :abs)
+    ("FLOOR" 1 :floor) ("SQRT" 1 :sqrt) ("SIN" 1 :sin) ("COS" 1 :cos)
+    ("TAN" 1 :tan) ("EXP" 1 :exp) ("LOG" 1 :log)
+    ("<" 2 :<) ("<=" 2 :<=) (">" 2 :>) (">=" 2 :>=) ("=" 2 :=) ("/=" 2 :/=)
+    ("IF" 3 :if)
+    ("SAMPLE-RATE" 0 :sample-rate)))
+
+(defparameter *reserved-operator-names*
+  (append '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT" "LET" "LET*" "PI"
+            "CHAN" "MIX" "SPLAY" "PACK" "Z1" "FB" "FB-VAR" "STATE" "SETF" "ARG")
+          (mapcar #'first *expression-operators*))
+  "Names a ugen cannot take (see DEFUGEN).")
+
 ;;; The registry
 
 (defstruct (ugen (:constructor %make-ugen))
   (name nil :type symbol :read-only t)
-  (op nil :type keyword :read-only t)        ; the IR op: the name as a keyword
-  (inputs '() :read-only t)                  ; ((name :role r :range r :default d :units u) ...)
-  (state '() :read-only t)                   ; state field names (symbols)
-  (coefficients nil :read-only t)            ; (lambda (coef-operand ...) -> lines) or NIL
-  (sample nil :read-only t)                  ; (lambda (signal-operand ...) -> lines)
-  (reference nil :read-only t)               ; (lambda (sample-rate) -> (lambda (inputs) -> y))
+  (inputs '() :read-only t)                  ; ((name :range r :default d :units u :expand e) ...)
+  (state '() :read-only t)                   ; the names of the body's state variables
+  (body '() :read-only t)                    ; the body forms, as written
+  (reference nil :read-only t)               ; NIL or (lambda (sample-rate) -> (lambda (inputs) -> y))
   (latency 0 :read-only t)
   (min-block-size 1 :read-only t)
   (characteristic nil :read-only t)
   (max-output 1d6 :read-only t)
   (description nil :read-only t)
   (version 1 :read-only t)
-  (libm '() :read-only t))                   ; libm functions the code calls, e.g. ("tan")
+  ;; Compiled IR templates (defugen.lisp) by the widths of the inputs that
+  ;; do not expand; emptied whenever any ugen is defined, as a template
+  ;; holds the ugens its body calls inlined. Not read-only only so that
+  ;; FRESH-UGEN (propagate.lisp) can give a COPY-UGEN its own table.
+  (templates (make-hash-table :test 'equal))
+  ;; The names (strings, sorted) of the ugens its body calls, transitively,
+  ;; as compiled when it was defined (or last checked by propagate.lisp).
+  (uses '()))
 
-(defvar *ugens* (make-hash-table :test 'equal)
+;; A ugen's body compiled (defugen.lisp).
+(defstruct (template (:constructor %make-template))
+  (nodes '() :read-only t)              ; graph IR; (id :arg i w) for each input i
+  (output nil :read-only t)             ; the id of the ugen's value
+  (expands '() :read-only t)            ; per input, whether it expands
+  (widths #() :read-only t)             ; node widths, by id
+  (dependent #() :read-only t)          ; by id: depends on an expanding input, or on state that does
+  (widenable nil :read-only t)          ; true when every dependent node, and the output, is 1 wide
+  (ugens '() :read-only t))             ; names of the ugens it inlines, transitively
+
+(defvar *ugens* (make-hash-table :test 'equal :synchronized t)
   "Ugens by symbol name. Operators in a body are matched by symbol name, so
-they work from any package.")
+they work from any package. Synchronized: read from any thread (PLAY);
+written only under *DEFINITION-LOCK*.")
+
+(defvar *ugens-lock* (bt2:make-lock :name "acousma ugen registry")
+  "Held while the registry or a template cache changes.")
+
+(defvar *definition-lock* (bt2:make-recursive-lock :name "acousma definitions")
+  "Serialises definitions: DEFUGEN (with the propagation it starts),
+DEFSYNTH and PROPAGATE-UGEN each hold it from start to end, so each sees the
+registries as the one before left them. Taken before *UGENS-LOCK* and a
+server's load lock. A propagation holds it while it awaits the engine's
+replies to its LOADs, which the receiver thread delivers; so code running
+on the receiver thread (*NOTIFICATION-HOOK*) must not define ugens or
+synthdefs, or it waits for the LOAD it is holding up.")
 
 (defun find-ugen (symbol)
   "The ugen named by SYMBOL's name, or NIL."
   (and (symbolp symbol) symbol
        (values (gethash (symbol-name symbol) *ugens*))))
 
-(defun find-ugen-by-op (op)
-  "The ugen whose IR op is the keyword OP, or NIL."
-  (find-ugen op))
-
 (defun input-name (input) (first input))
-(defun input-role (input) (getf (rest input) :role))
 (defun input-range (input) (getf (rest input) :range))
 (defun input-default (input) (getf (rest input) :default))
-
-(defun ugen-inputs-with-role (ugen role)
-  "The positions of UGEN's inputs with ROLE, in declaration order."
-  (loop for input in (ugen-inputs ugen)
-        for i from 0
-        when (eq (input-role input) role) collect i))
-
-(defun normalize-ugen-input (ugen-name spec)
-  "SPEC, (name &key (role :signal) range default units), checked, with every key present."
-  (let ((spec (if (symbolp spec) (list spec) spec)))
-    (destructuring-bind (name &key (role :signal) range default units) spec
-      (unless (and (symbolp name) name (not (keywordp name)))
-        (error "define-ugen ~S: input name ~S is not a symbol." ugen-name name))
-      (unless (member role '(:signal :coef))
-        (error "define-ugen ~S: input ~S has role ~S; expected :SIGNAL or :COEF." ugen-name name role))
-      (when range
-        (unless (and (consp range) (= (length range) 2) (every #'realp range)
-                     (<= (first range) (second range)))
-          (error "define-ugen ~S: input ~S has range ~S; expected (lo hi), lo <= hi."
-                 ugen-name name range)))
-      (unless (or (null default) (realp default))
-        (error "define-ugen ~S: input ~S has default ~S; expected a number." ugen-name name default))
-      (list name :role role
-                 :range (and range (mapcar (lambda (x) (coerce x 'double-float)) range))
-                 :default (and default (coerce default 'double-float))
-                 :units units))))
-
-(defun register-ugen (name inputs &key state coefficients sample reference (latency 0)
-                                       (min-block-size 1) characteristic (max-output 1d6)
-                                       description (version 1) libm)
-  "Checks and registers ugen NAME; the function behind DEFINE-UGEN. Returns NAME."
-  (check-type name (and symbol (not null) (not keyword)))
-  (when (member (symbol-name name) '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT")
-                :test #'string=)
-    (error "define-ugen: ~S names a built-in operator or IR op." name))
-  (let ((inputs (mapcar (lambda (spec) (normalize-ugen-input name spec)) inputs)))
-    (let ((names (mapcar (lambda (i) (symbol-name (input-name i))) inputs)))
-      (unless (= (length names) (length (remove-duplicates names :test #'string=)))
-        (error "define-ugen ~S: duplicate input names in ~S." name names)))
-    (unless (functionp sample)
-      (error "define-ugen ~S: :sample must be a function." name))
-    (unless (or (null coefficients) (functionp coefficients))
-      (error "define-ugen ~S: :coefficients must be a function or NIL." name))
-    (when (and (find :coef inputs :key #'input-role) (null coefficients))
-      (error "define-ugen ~S: it has :coef inputs but no :coefficients." name))
-    (unless (functionp reference)
-      (error "define-ugen ~S: :reference must be a function." name))
-    (unless (every (lambda (s) (and (symbolp s) s (not (keywordp s)))) state)
-      (error "define-ugen ~S: :state must be a list of symbols, not ~S." name state))
-    (check-type latency (integer 0))
-    (check-type min-block-size (integer 1))
-    (check-type version (integer 0))
-    (check-type max-output (real 0))
-    (unless (every #'stringp libm)
-      (error "define-ugen ~S: :libm must be a list of strings, not ~S." name libm))
-    (when characteristic
-      (unless (and (consp characteristic) (= (length characteristic) 2)
-                   (member (first characteristic) '(:fundamental :cutoff :center))
-                   (find (symbol-name (second characteristic)) inputs
-                         :key (lambda (i) (symbol-name (input-name i))) :test #'string=))
-        (error "define-ugen ~S: :characteristic ~S must be (:fundamental, :cutoff or :center input)."
-               name characteristic)))
-    (setf (gethash (symbol-name name) *ugens*)
-          (%make-ugen :name name :op (intern (symbol-name name) :keyword)
-                      :inputs inputs :state state :coefficients coefficients :sample sample
-                      :reference reference :latency latency :min-block-size min-block-size
-                      :characteristic characteristic
-                      :max-output (coerce max-output 'double-float)
-                      :description description :version version :libm libm))
-    name))
-
-(defmacro define-ugen (name (&rest inputs) &key state coefficients sample reference (latency 0)
-                                                (min-block-size 1) characteristic (max-output 1d6)
-                                                description (version 1) libm)
-  "Defines ugen NAME, usable in DEFSYNTH bodies as (NAME input ...). Internal.
-
-INPUTS: each (name &key (role :signal) range default units). A :SIGNAL input
-is read every sample; a :COEF input is constant per segment, and the
-coefficients that depend on it are recomputed at start and when it changes
-(every sample if it is audio-rate). RANGE is (lo hi).
-
-STATE: names of the per-instance state fields (zero at start).
-
-COEFFICIENTS: (lambda (coef-input ...) -> lines) and SAMPLE: (lambda
-(signal-input ...) -> lines), each called with the Odin expressions of the
-:COEF (resp. :SIGNAL) inputs in declaration order, returning lines of Odin.
-In those lines $name is a node-local name (a state field, a coefficient or a
-temporary) and $out is the ugen's output, which SAMPLE must declare. sr (the
-sample rate) is in scope. Coefficients that SAMPLE reads are kept in the
-state when every :COEF input is constant per segment.
-
-REFERENCE: (lambda (sample-rate) -> (lambda (inputs) -> y)), a fresh closure
-per run taking the list of every input's value at one sample, in declaration
-order, and implementing the same equations in the same order.
-
-CHARACTERISTIC: NIL, (:fundamental input), (:cutoff input) or (:center
-input). LIBM: names of the libm functions the code calls (as m_<name>).
-VERSION is part of the hash of every synthdef using the ugen."
-  `(register-ugen ',name ',inputs
-                  :state ',state :coefficients ,coefficients :sample ,sample :reference ,reference
-                  :latency ,latency :min-block-size ,min-block-size
-                  :characteristic ',characteristic :max-output ,max-output
-                  :description ,description :version ,version :libm ',libm))
+(defun input-expands-p (input) (getf (rest input) :expand))
 
 (defun ugen-metadata (name)
   "A plist describing ugen NAME (a symbol, matched by name), or NIL: :NAME
-:INPUTS (each (name :role :range :default :units)) :STATE :COEFFICIENTS
-:SAMPLE :REFERENCE :LATENCY :MIN-BLOCK-SIZE :CHARACTERISTIC :MAX-OUTPUT
-:DESCRIPTION :VERSION :LIBM."
+:INPUTS (each (name :range :default :units :expand)) :STATE (the state
+variables' names) :TEMPLATE (the IR template with every input one channel
+wide, see TEMPLATE-FORM; NIL for a ugen whose :EXPAND NIL input must be wider)
+:REFERENCE :LATENCY :MIN-BLOCK-SIZE :CHARACTERISTIC :MAX-OUTPUT
+:DESCRIPTION :VERSION :LIBM (the libm functions the template calls, in
+order of first use)."
   (let ((u (find-ugen name)))
     (and u
-         (list :name (ugen-name u) :inputs (ugen-inputs u) :state (ugen-state u)
-               :coefficients (ugen-coefficients u) :sample (ugen-sample u)
-               :reference (ugen-reference u) :latency (ugen-latency u)
-               :min-block-size (ugen-min-block-size u) :characteristic (ugen-characteristic u)
-               :max-output (ugen-max-output u) :description (ugen-description u)
-               :version (ugen-version u) :libm (ugen-libm u)))))
+         (let ((template (ugen-base-template u)))
+           (list :name (ugen-name u) :inputs (ugen-inputs u) :state (ugen-state u)
+                 :template (and template (template-form template))
+                 :reference (ugen-reference u) :latency (ugen-latency u)
+                 :min-block-size (ugen-min-block-size u) :characteristic (ugen-characteristic u)
+                 :max-output (ugen-max-output u) :description (ugen-description u)
+                 :version (ugen-version u)
+                 :libm (and template (libm-functions-in (template-nodes template))))))))
 
-;;; Node-local names in ugen code: $name -> n<id>_name, $out -> n<id>.
-
-(defun local-name-char-p (ch)
-  (or (char<= #\a ch #\z) (char<= #\A ch #\Z) (char<= #\0 ch #\9) (char= ch #\_)))
-
-(defun map-local-names (line fn)
-  "LINE with every $name replaced by (FUNCALL FN name)."
-  (with-output-to-string (s)
-    (let ((i 0) (n (length line)))
-      (loop while (< i n)
-            do (let ((ch (char line i)))
-                 (if (and (char= ch #\$) (< (1+ i) n) (local-name-char-p (char line (1+ i))))
-                     (let ((end (or (position-if-not #'local-name-char-p line :start (1+ i)) n)))
-                       (write-string (funcall fn (string-downcase (subseq line (1+ i) end))) s)
-                       (setf i end))
-                     (progn (write-char ch s) (incf i))))))))
-
-(defun local-names-in (lines)
-  "The $names used in LINES, in order of first use."
-  (let ((names '()))
-    (dolist (line lines (nreverse names))
-      (map-local-names line (lambda (name) (pushnew name names :test #'string=) "")))))
-
-(defun declared-local-names (lines)
-  "The $names LINES declare (a line starting \"$name :=\"), in order."
-  (loop for line in lines
-        for trimmed = (string-left-trim '(#\Space #\Tab) line)
-        for end = (and (> (length trimmed) 1) (char= (char trimmed 0) #\$)
-                       (or (position-if-not #'local-name-char-p trimmed :start 1) (length trimmed)))
-        when (and end (search " :=" trimmed :start2 end :end2 (min (length trimmed) (+ end 3))))
-          collect (string-downcase (subseq trimmed 1 end))))
-
-(defun localize (id lines)
-  "LINES with their $names made local to node ID."
-  (mapcar (lambda (line)
-            (map-local-names line (lambda (name)
-                                    (if (string= name "out")
-                                        (format nil "n~D" id)
-                                        (format nil "n~D_~A" id name)))))
-          lines))
-
-(defun ugen-code (ugen coef-operands signal-operands)
-  "(values coefficient-lines sample-lines kept-coefficients) of UGEN for the
-given operand expressions, with $names unexpanded. KEPT-COEFFICIENTS are the
-coefficients SAMPLE reads, in declaration order."
-  (let* ((coefficient-lines (and (ugen-coefficients ugen)
-                                 (apply (ugen-coefficients ugen) coef-operands)))
-         (sample-lines (apply (ugen-sample ugen) signal-operands))
-         (used (local-names-in sample-lines)))
-    (values coefficient-lines sample-lines
-            (remove-if-not (lambda (name) (member name used :test #'string=))
-                           (declared-local-names coefficient-lines)))))
+(defun canonical-forms (forms)
+  "FORMS with every symbol but NIL, T and keywords replaced by its name (the
+compiler matches operators by name; the package a body was read in does not
+change it), and each uninterned symbol (a macro's gensym) by (:uninterned n),
+n counting them in order of first appearance, so a fingerprint prints the
+same in every session."
+  (let ((uninterned '()))
+    (labels ((walk (x)
+               (cond ((consp x) (cons (walk (car x)) (walk (cdr x))))
+                     ((or (null x) (eq x t) (keywordp x) (not (symbolp x))) x)
+                     ((symbol-package x) (symbol-name x))
+                     (t (list :uninterned
+                              (or (position x uninterned)
+                                  (progn (setf uninterned (append uninterned (list x)))
+                                         (1- (length uninterned)))))))))
+      (walk forms))))
 
 (defun ugen-fingerprint (ugen)
-  "What identifies UGEN's compiled code, for the content hash: its name,
-version, state, libm functions and code for placeholder operands."
-  (let ((coef (loop for i in (ugen-inputs-with-role ugen :coef) collect (format nil "<~D>" i)))
-        (signal (loop for i in (ugen-inputs-with-role ugen :signal) collect (format nil "<~D>" i))))
-    (multiple-value-bind (coefficient-lines sample-lines) (ugen-code ugen coef signal)
-      (list (symbol-name (ugen-name ugen)) (ugen-version ugen)
-            (mapcar #'symbol-name (ugen-state ugen)) (ugen-libm ugen)
-            coefficient-lines sample-lines))))
+  "What identifies UGEN's code, for the content hash: its name, :VERSION,
+inputs and body forms, canonical (CANONICAL-FORMS); the ugens it calls have
+their own fingerprints."
+  (list (symbol-name (ugen-name ugen)) (ugen-version ugen)
+        (canonical-forms (list :inputs (ugen-inputs ugen) :body (ugen-body ugen)))))
 
-(defun ugens-used (ir)
-  "The ugens the nodes of IR use, sorted by name."
-  (sort (remove-duplicates (loop for node in ir
-                                 for u = (find-ugen-by-op (second node))
-                                 when u collect u))
-        #'string< :key (lambda (u) (symbol-name (ugen-name u)))))
+(defun libm-functions-in (ir)
+  "The names of the libm functions the nodes of IR call, in order of first use."
+  (let ((names '()))
+    (dolist (node ir (nreverse names))
+      (let ((f (libm-function-of-op (second node))))
+        (when f (pushnew (string-downcase (symbol-name f)) names :test #'string=))))))
 
 (defun libm-functions-used (ir)
   "The names of the libm functions the nodes of IR use, sorted."
-  (sort (remove-duplicates (loop for u in (ugens-used ir) append (copy-list (ugen-libm u)))
-                           :test #'string=)
-        #'string<))
+  (sort (libm-functions-in ir) #'string<))

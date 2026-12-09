@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-amd64:
+    # A hung harness run fails here rather than after the 6-hour default.
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read tool versions
+        id: versions
+        run: |
+          echo "odin=$(cat tools/odin-version)" >> "$GITHUB_OUTPUT"
+          echo "sbcl=$(cat tools/sbcl-version)" >> "$GITHUB_OUTPUT"
+      # The Odin and SBCL downloads and Quicklisp, by version.
+      - uses: actions/cache@v6
+        with:
+          path: ~/acousma-tools
+          key: tools-${{ runner.os }}-odin-${{ steps.versions.outputs.odin }}-sbcl-${{ steps.versions.outputs.sbcl }}-${{ hashFiles('tools/ci-setup.sh') }}
+      - name: Install toolchain
+        run: |
+          tools/ci-setup.sh "$HOME/acousma-tools"
+          cat "$HOME/acousma-tools/path" >> "$GITHUB_PATH"
+      - run: make
+      - run: make test

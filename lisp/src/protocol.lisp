@@ -1,6 +1,6 @@
 (in-package #:acousma)
 
-;;;; Wire protocol v2, the Lisp side of engine/core/protocol.odin, which it
+;;;; Wire protocol v4, the Lisp side of engine/core/protocol.odin, which it
 ;;;; must match byte for byte.
 ;;;;
 ;;;; Little-endian, packed (no alignment). Header, 16 bytes: size u32 (whole
@@ -10,30 +10,31 @@
 ;;;; equal the length, every field must fit and the payload must be consumed
 ;;;; exactly; anything else signals MALFORMED-MESSAGE.
 
-(defconstant +protocol-version+ 2)
+(defconstant +protocol-version+ 4)
 (defconstant +header-size+ 16)
 
 (defparameter *command-types*
   '((:hello . 1) (:load-synthdef . 2) (:new-node . 3) (:set-param . 4)
-    (:free-node . 5) (:render . 6) (:quit . 7))
+    (:free-node . 5) (:render . 6) (:quit . 7) (:status . 8))
   "Command names and their type codes.")
 
 (defconstant +msg-ok+ 100)
 (defconstant +msg-hello-ok+ 101)
 (defconstant +msg-error+ 102)
 (defconstant +msg-late+ 103)
+(defconstant +msg-status-ok+ 104)
 
 (defparameter *error-kinds*
   #(nil :bad-message :protocol-version :load-failed :unknown-synthdef
-    :unknown-node :bad-param :not-offline :io-error)
-  "Error_Kind codes 1..8 as keywords, indexed by code.")
+    :unknown-node :bad-param :not-offline :io-error :invalid-argument)
+  "Error_Kind codes 1..9 as keywords, indexed by code.")
 
 (define-condition malformed-message (error)
   ((reason :initarg :reason :reader malformed-message-reason))
   (:report (lambda (c s) (format s "Malformed Acousma message: ~A" (malformed-message-reason c)))))
 
 (defun command-type-code (type)
-  "TYPE is a code (1..7) or a keyword such as :SET-PARAM."
+  "TYPE is a code (1..8) or a keyword such as :SET-PARAM."
   (cond ((and (integerp type) (rassoc type *command-types*)) type)
         ((and (symbolp type) (cdr (assoc type *command-types*))))
         (t (error "Unknown Acousma command type ~S." type))))
@@ -50,26 +51,59 @@
     (sb-kernel:make-double-float (if (logbitp 31 hi) (- hi (ash 1 32)) hi)
                                  (ldb (byte 32 0) u))))
 
-;;; Writer: an adjustable octet vector.
+;;; Writer. ENCODE-COMMAND sizes the message first, then fills one simple
+;;; octet vector in place, so a command conses that vector and nothing else
+;;; (a string with a non-ASCII character also conses its UTF-8 octets).
+;;; Each PUT- function writes at POS and returns the position after it.
 
-(defun put-uint (out value nbytes)
-  (dotimes (i nbytes)
-    (vector-push-extend (ldb (byte 8 (* 8 i)) value) out)))
+(deftype octets () '(simple-array (unsigned-byte 8) (*)))
 
-(defun put-u8 (out v) (check-type v (unsigned-byte 8)) (put-uint out v 1))
-(defun put-u16 (out v) (check-type v (unsigned-byte 16)) (put-uint out v 2))
-(defun put-u32 (out v) (check-type v (unsigned-byte 32)) (put-uint out v 4))
-(defun put-u64 (out v) (check-type v (unsigned-byte 64)) (put-uint out v 8))
-(defun put-i64 (out v) (check-type v (signed-byte 64)) (put-uint out (ldb (byte 64 0) v) 8))
-(defun put-f64 (out v) (check-type v real) (put-uint out (double-bits v) 8))
+(declaim (inline put-uint))
+(defun put-uint (out pos value nbytes)
+  "Writes the NBYTES low bytes of the integer VALUE (two's complement, so a
+negative VALUE is written as its unsigned pattern) little-endian at POS."
+  (declare (type octets out) (type fixnum pos nbytes) (type integer value))
+  (dotimes (i nbytes (+ pos nbytes))
+    (setf (aref out (+ pos i)) (ldb (byte 8 (* 8 i)) value))))
 
-(defun put-str (out s)
-  (let ((octets (sb-ext:string-to-octets (if (pathnamep s) (uiop:native-namestring s) s)
-                                         :external-format :utf-8)))
-    (unless (<= (length octets) #xffff)
-      (error "String of ~D UTF-8 bytes is too long for the wire (max 65535)." (length octets)))
-    (put-u16 out (length octets))
-    (loop for b across octets do (vector-push-extend b out))))
+(defun put-u8 (out pos v) (check-type v (unsigned-byte 8)) (put-uint out pos v 1))
+(defun put-u16 (out pos v) (check-type v (unsigned-byte 16)) (put-uint out pos v 2))
+(defun put-u32 (out pos v) (check-type v (unsigned-byte 32)) (put-uint out pos v 4))
+(defun put-u64 (out pos v) (check-type v (unsigned-byte 64)) (put-uint out pos v 8))
+(defun put-i64 (out pos v) (check-type v (signed-byte 64)) (put-uint out pos v 8))
+
+(defun put-f64 (out pos v)
+  "Writes the binary64 bit pattern of the real V (converted to double-float)."
+  (check-type v real)
+  (let ((d (float v 1d0)))
+    (put-uint out (put-uint out pos (sb-kernel:double-float-low-bits d) 4)
+              (sb-kernel:double-float-high-bits d) 4)))
+
+(defun wire-string (s)
+  "S (a string, or a pathname as its native namestring) as PUT-STR writes it:
+S itself when every character is ASCII (so it is written without consing),
+else its UTF-8 octets. Signals an error if that is over 65535 bytes."
+  (let* ((s (if (pathnamep s) (uiop:native-namestring s) s))
+         (w (if (and (stringp s) (every (lambda (c) (< (char-code c) 128)) s))
+                s
+                (sb-ext:string-to-octets s :external-format :utf-8))))
+    (unless (<= (length w) #xffff)
+      (error "String of ~D UTF-8 bytes is too long for the wire (max 65535)." (length w)))
+    w))
+
+(defun wire-string-size (w)
+  "The bytes PUT-STR writes for W (from WIRE-STRING): its u16 length and its bytes."
+  (+ 2 (length w)))
+
+(defun put-str (out pos w)
+  "Writes W (from WIRE-STRING) as a u16 byte length followed by its UTF-8 bytes."
+  (declare (type octets out) (type fixnum pos))
+  (let ((n (length w)))
+    (setf pos (put-u16 out pos n))
+    (etypecase w
+      (string (dotimes (i n) (setf (aref out (+ pos i)) (char-code (char w i)))))
+      (octets (replace out w :start1 pos)))
+    (+ pos n)))
 
 (defun render-format-code (format)
   (case format
@@ -82,46 +116,87 @@
 keyword; FIELDS are, in order:
 
   1 :hello          protocol-version
-  2 :load-synthdef  path (string or pathname) display-name
+  2 :load-synthdef  entries: a non-empty list of (path descriptor display-name),
+                    path a string or pathname, the others strings
   3 :new-node       node-id def-name time frac params
   4 :set-param      node-id time frac index value
   5 :free-node      node-id time frac
   6 :render         until path format (0 or :f32, 1 or :f64)
   7 :quit
+  8 :status
 
 PARAMS is a flat list of alternating parameter index and value, e.g. (0 220).
 TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
-accepts any real and is converted to double-float."
+accepts any real and is converted to double-float. Conses only the vector
+returned (and the UTF-8 octets of a string with a non-ASCII character).
+
+Example:
+  (encode-command :status 5)
+  => #(16 0 0 0 8 0 0 0 5 0 0 0 0 0 0 0)   ; length 16, type 8, request id 5"
+  (declare (dynamic-extent fields))
   (let* ((code (command-type-code type))
-         (out (make-array 64 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
-         (arity (ecase code (1 1) (2 2) (3 5) (4 5) (5 3) (6 3) (7 0))))
+         (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0) (8 0))))
     (unless (= (length fields) arity)
-      (error "Command ~S takes ~D field~:P, got ~D: ~S." type arity (length fields) fields))
+      (error "Command ~S takes ~D field~:P, got ~D: ~S." type arity (length fields)
+             (copy-list fields)))
     (check-type request-id (unsigned-byte 64))
-    (put-u32 out 0)                     ; size, patched below
-    (put-u16 out code)
-    (put-u16 out 0)                     ; flags
-    (put-u64 out request-id)
     (destructuring-bind (&optional a b c d e) fields
-      (ecase code
-        (1 (put-u32 out a))
-        (2 (put-str out a) (put-str out b))
+      ;; Checked, and the strings prepared, before sizing.
+      (case code
+        (2 (check-type a cons)
+         (unless (and (<= 1 (length a) #xffff)
+                      (every (lambda (entry) (and (listp entry) (= (length entry) 3))) a))
+           (error "LOAD_SYNTHDEF entries must be a list of 1 to 65535 (path descriptor display-name): ~S." a))
+         (setf a (mapcar (lambda (entry) (mapcar #'wire-string entry)) a)))
         (3 (check-type e list)
          (unless (evenp (length e))
            (error "NEW_NODE parameters must alternate index and value: ~S." e))
-         (put-u64 out a) (put-str out b) (put-i64 out c) (put-f64 out d)
-         (put-u16 out (/ (length e) 2))
-         (loop for (index value) on e by #'cddr
-               do (put-u16 out index) (put-f64 out value)))
-        (4 (put-u64 out a) (put-i64 out b) (put-f64 out c) (put-u16 out d) (put-f64 out e))
-        (5 (put-u64 out a) (put-i64 out b) (put-f64 out c))
-        (6 (put-i64 out a) (put-str out b) (put-u8 out (render-format-code c)))
-        (7)))
-    (let ((result (make-array (length out) :element-type '(unsigned-byte 8))))
-      (replace result out)
-      (let ((size (length result)))
-        (dotimes (i 4) (setf (aref result i) (ldb (byte 8 (* 8 i)) size))))
-      result)))
+         (setf b (wire-string b)))
+        (6 (setf b (wire-string b))))
+      (let* ((size (+ +header-size+
+                      (ecase code
+                        (1 4)
+                        (2 (+ 2 (loop for entry in a
+                                      sum (loop for w in entry sum (wire-string-size w)))))
+                        (3 (+ 8 (wire-string-size b) 8 8 2 (* 10 (floor (length e) 2))))
+                        (4 34)
+                        (5 24)
+                        (6 (+ 8 (wire-string-size b) 1))
+                        ((7 8) 0))))
+             (out (make-array size :element-type '(unsigned-byte 8)))
+             (pos 0))
+        (declare (type fixnum pos))
+        (setf pos (put-u32 out pos size))
+        (setf pos (put-u16 out pos code))
+        (setf pos (put-u16 out pos 0))  ; flags
+        (setf pos (put-u64 out pos request-id))
+        (ecase code
+          (1 (setf pos (put-u32 out pos a)))
+          (2 (setf pos (put-u16 out pos (length a)))
+           (dolist (entry a)
+             (dolist (w entry) (setf pos (put-str out pos w)))))
+          (3 (setf pos (put-u64 out pos a))
+           (setf pos (put-str out pos b))
+           (setf pos (put-i64 out pos c))
+           (setf pos (put-f64 out pos d))
+           (setf pos (put-u16 out pos (floor (length e) 2)))
+           (loop for (index value) on e by #'cddr
+                 do (setf pos (put-u16 out pos index))
+                    (setf pos (put-f64 out pos value))))
+          (4 (setf pos (put-u64 out pos a))
+           (setf pos (put-i64 out pos b))
+           (setf pos (put-f64 out pos c))
+           (setf pos (put-u16 out pos d))
+           (setf pos (put-f64 out pos e)))
+          (5 (setf pos (put-u64 out pos a))
+           (setf pos (put-i64 out pos b))
+           (setf pos (put-f64 out pos c)))
+          (6 (setf pos (put-i64 out pos a))
+           (setf pos (put-str out pos b))
+           (setf pos (put-u8 out pos (render-format-code c))))
+          ((7 8)))
+        (assert (= pos size))
+        out))))
 
 ;;; Reader
 
@@ -130,12 +205,21 @@ accepts any real and is converted to double-float."
 
   (:type :ok       :request-id r)
   (:type :hello-ok :request-id r :client-id c :protocol-version v
-                   :sample-rate f :block-size b :num-outputs n :output-latency l)
+                   :sample-rate f :block-size b :num-outputs n :output-latency l
+                   :device-latency d :callback-period p)
   (:type :error    :request-id r :kind k :node-id n :message m)
   (:type :late     :request-id 0 :node-id n :late-by k)
+  (:type :status-ok :request-id r :callbacks c :late-callbacks l
+                    :likely-underruns u :worst-gap-ns g :oversized-callbacks o
+                    :late-events e :late-notifications-dropped d)
 
 KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
-:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR. Signals MALFORMED-MESSAGE."
+:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE.
+
+Example:
+  (decode-reply (coerce '(16 0 0 0 100 0 0 0 5 0 0 0 0 0 0 0)
+                        '(vector (unsigned-byte 8))))
+  => (:TYPE :OK :REQUEST-ID 5)"
   (let ((pos 0)
         (len (length octets)))
     (labels ((bad (fmt &rest args)
@@ -172,15 +256,22 @@ KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
                    (list :type :hello-ok :request-id request-id
                          :client-id (uint 2) :protocol-version (uint 4)
                          :sample-rate (f64) :block-size (uint 4)
-                         :num-outputs (uint 4) :output-latency (i64)))
+                         :num-outputs (uint 4) :output-latency (i64)
+                         :device-latency (uint 4) :callback-period (uint 4)))
                   ((= type +msg-error+)
                    (let ((code (uint 2)))
-                     (unless (<= 1 code 8)
+                     (unless (<= 1 code 9)
                        (bad "unknown error kind ~D" code))
                      (list :type :error :request-id request-id
                            :kind (aref *error-kinds* code) :node-id (uint 8) :message (str))))
                   ((= type +msg-late+)
                    (list :type :late :request-id request-id :node-id (uint 8) :late-by (i64)))
+                  ((= type +msg-status-ok+)
+                   (list :type :status-ok :request-id request-id
+                         :callbacks (uint 8) :late-callbacks (uint 8)
+                         :likely-underruns (uint 8) :worst-gap-ns (uint 8)
+                         :oversized-callbacks (uint 8) :late-events (uint 8)
+                         :late-notifications-dropped (uint 8)))
                   (t (bad "unknown reply type ~D" type)))))
           (unless (= pos len)
             (bad "~D trailing bytes" (- len pos)))

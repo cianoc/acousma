@@ -20,8 +20,14 @@ package harness
 //   ah_def_info(lib, i, out: ^Def_Info) -> i32  pointers in Def_Info live as long as lib
 //   ah_new(lib, def) -> inst                    aligned zeroed state, then prepare
 //   ah_start(inst, start_offset, start_frac, nargs, idx, vals) -> i32
+//   ah_set_ftz(inst, enabled) -> i32            flush-to-zero (default) or forced off during this instance's ah_start and ah_run
+//   ah_ftz_enabled() -> i32                     1 if the calling thread flushes subnormals now
 //   ah_run(inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac) -> i32
+//   ah_run_timed(inst, ...as ah_run..., block_ns) -> i32  ah_run, writing each block's `process` time (ns, monotonic)
+//   ah_run_grouped(inst, frames, block_size, group_blocks, inputs, outputs, group_ns) -> i32  no events; one time per group of blocks
 //   ah_free(inst)                               safe on nil
+//   ah_reset(inst) -> i32                       test-only: `reset`, then the instance can be started again
+//   ah_state_equals_image(inst) -> i32          test-only: 1 if the state bytes equal the image, else 0
 //   ah_last_error() -> cstring                  "" if none; valid until the next failing call on this thread
 //   ah_now_ns() -> u64                          CLOCK_MONOTONIC
 //   ah_fft_real(n, x, re, im) -> i32            dsp.fft_real; re and im hold n/2+1 bins
@@ -52,6 +58,17 @@ package harness
 // built for (a power of two); the Lisp side also records it and checks it
 // before ah_run. ah_block_size reads it back from the Load_Env given to load.
 //
+// Reuse (spec, "Initialisation in three phases"). ah_reset calls the
+// synthdef's `reset` (with flush-to-zero, as ah_new runs `prepare`) and returns the
+// instance to the state ah_new left it in: not started, its sample counter at
+// 0, no held events. Then ah_start runs `start` again; `prepare` is not rerun.
+//
+// The initial state image. Compiler-built synthdefs keep it as the first field
+// of Shared, at offset 0: ah_state_equals_image compares the instance's
+// state_size bytes with the first state_size bytes of the synthdef's shared
+// data, and fails (AH_ERR_ARG) when shared_size is smaller than state_size.
+// Not meaningful for other synthdefs.
+//
 // Every export that sets up a context frees its temporary allocator on return
 // (load_library and set_error format with it).
 
@@ -59,9 +76,11 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
+import "core:time"
 import "engine:abi"
 import "engine:core"
 import "engine:dsp"
+import "engine:fpenv"
 
 AH_ERR_ARG :: -1 // invalid argument
 AH_ERR_STATE :: -2 // call out of order (e.g. ah_run before ah_start)
@@ -95,6 +114,7 @@ Instance :: struct {
 	time:         i64, // instance sample counter at the next frame to run
 	held:         [dynamic]Held_Event, // events before the start, applied at it
 	services:     abi.Engine_Services,
+	ftz:          bool, // ah_start and ah_run flush subnormals to zero for their duration (ah_set_ftz)
 }
 
 @(thread_local)
@@ -140,7 +160,10 @@ ah_open :: proc "c" (path: cstring, sample_rate: f64, block_size: i32) -> rawptr
 		sample_rate = sample_rate,
 		block_size  = int(block_size),
 	}
+	// As the engine's main thread: descriptor `load` code runs with flush-to-zero.
+	old_fp := fpenv.enable_ftz()
 	err, msg := core.load_library(string(path), &lib.env, &lib.defs)
+	fpenv.restore(old_fp)
 	defer delete(msg)
 	if err != .None {
 		set_error(AH_ERR_ARG, "%s", msg)
@@ -215,10 +238,14 @@ ah_new :: proc "c" (lib: rawptr, def: i32) -> rawptr {
 	inst.lib = l
 	inst.def = ld
 	inst.services = core.default_services()
+	inst.ftz = true
 	if size := ld.desc.state_size(l.sample_rate); size > 0 {
 		inst.state, _ = mem.alloc(size, max(ld.desc.state_align, core.BUFFER_ALIGN)) // zeroed
 	}
+	// As the engine: `prepare` runs with flush-to-zero (the instance's default).
+	old_fp := fpenv.enable_ftz()
 	ld.desc.prepare(inst.state, ld.shared)
+	fpenv.restore(old_fp)
 	return inst
 }
 
@@ -234,6 +261,65 @@ ah_free :: proc "c" (inst: rawptr) {
 }
 
 @(export)
+ah_reset :: proc "c" (inst: rawptr) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_reset: instance is null")}
+	// As `prepare` in ah_new: always with flush-to-zero.
+	old_fp := fpenv.enable_ftz()
+	n.def.desc.reset(n.state, n.def.shared)
+	fpenv.restore(old_fp)
+	n.started = false
+	n.running = false
+	n.start_time = 0
+	n.start_frac = 0
+	n.time = 0
+	clear(&n.held)
+	return 0
+}
+
+@(export)
+ah_state_equals_image :: proc "c" (inst: rawptr) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_state_equals_image: instance is null")}
+	d := n.def.desc
+	state_size := d.state_size(n.lib.sample_rate)
+	shared_size := d.shared_size(n.lib.sample_rate)
+	if shared_size < state_size {
+		return set_error(
+			AH_ERR_ARG,
+			"ah_state_equals_image: shared_size %d is smaller than state_size %d: no image at the start of shared",
+			shared_size, state_size,
+		)
+	}
+	if state_size == 0 {return 1}
+	return 1 if mem.compare_ptrs(n.state, n.def.shared, state_size) == 0 else 0
+}
+
+// Sets the mode of this instance's ah_start and ah_run: flush-to-zero on
+// (enabled nonzero, the default) or forced off, whatever the caller's mode;
+// the caller's mode is restored on return. (ah_new always runs prepare with
+// flush-to-zero, as the engine does; ah_reset runs reset the same way.)
+@(export)
+ah_set_ftz :: proc "c" (inst: rawptr, enabled: i32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_set_ftz: instance is null")}
+	n.ftz = enabled != 0
+	return 0
+}
+
+// 1 if the calling thread flushes subnormals to zero now, else 0.
+@(export)
+ah_ftz_enabled :: proc "c" () -> i32 {
+	return 1 if fpenv.ftz_enabled() else 0
+}
+
+@(export)
 ah_start :: proc "c" (inst: rawptr, start_offset: i32, start_frac: f64, nargs: i32, idx: [^]u16, vals: [^]f64) -> i32 {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
@@ -244,6 +330,8 @@ ah_start :: proc "c" (inst: rawptr, start_offset: i32, start_frac: f64, nargs: i
 	if nargs < 0 || (nargs > 0 && (idx == nil || vals == nil)) {
 		return set_error(AH_ERR_ARG, "ah_start: bad arguments (nargs %d)", nargs)
 	}
+	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	defer fpenv.restore(old_fp)
 	d := n.def.desc
 	for i in 0 ..< int(nargs) {
 		if int(idx[i]) >= d.num_params {
@@ -298,32 +386,83 @@ ah_run :: proc "c" (
 ) -> i32 {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	return run_blocks("ah_run", inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac, nil)
+}
+
+// ah_run, and also writes each block's wall time in nanoseconds to
+// block_ns[k] (k = 0, 1, ...: one entry per call of block_size frames, the
+// last possibly shorter, so ceil(frames / block_size) entries). The time is
+// that of the synthdef's `process` call alone, from the monotonic clock
+// time.tick_now: clock_gettime(CLOCK_MONOTONIC_RAW) on Linux
+// (core/time/time_linux.odin) and on Darwin (core/time/time_unix.odin,
+// posix.Clock(4), Darwin's CLOCK_MONOTONIC_RAW). On Apple silicon both read
+// the 24 MHz system counter, so readings step by 41.67 ns. A block before the start offset,
+// where `process` is not called, records 0. block_ns must not be null.
+@(export)
+ah_run_timed :: proc "c" (
+	inst: rawptr,
+	frames: i64,
+	block_size: i32,
+	inputs: [^][^]f64,
+	outputs: [^][^]f64,
+	nevents: i32,
+	ev_pos: [^]i64,
+	ev_param: [^]u16,
+	ev_val: [^]f64,
+	ev_frac: [^]f32,
+	block_ns: [^]u64,
+) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	if block_ns == nil {return set_error(AH_ERR_ARG, "ah_run_timed: block_ns is null")}
+	return run_blocks("ah_run_timed", inst, frames, block_size, inputs, outputs, nevents, ev_pos, ev_param, ev_val, ev_frac, block_ns)
+}
+
+// The body of ah_run and ah_run_timed (block_ns nil: untimed). `who` names
+// the export in error messages.
+@(private)
+run_blocks :: proc(
+	who: string,
+	inst: rawptr,
+	frames: i64,
+	block_size: i32,
+	inputs: [^][^]f64,
+	outputs: [^][^]f64,
+	nevents: i32,
+	ev_pos: [^]i64,
+	ev_param: [^]u16,
+	ev_val: [^]f64,
+	ev_frac: [^]f32,
+	block_ns: [^]u64,
+) -> i32 {
 	n := (^Instance)(inst)
-	if n == nil {return set_error(AH_ERR_ARG, "ah_run: instance is null")}
-	if !n.started {return set_error(AH_ERR_STATE, "ah_run: ah_start was not called")}
-	if frames < 0 || frames > i64(max(i32)) {return set_error(AH_ERR_ARG, "ah_run: frames %d out of range", frames)}
+	if n == nil {return set_error(AH_ERR_ARG, "%s: instance is null", who)}
+	if !n.started {return set_error(AH_ERR_STATE, "%s: ah_start was not called", who)}
+	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	defer fpenv.restore(old_fp)
+	if frames < 0 || frames > i64(max(i32)) {return set_error(AH_ERR_ARG, "%s: frames %d out of range", who, frames)}
 	bs := int(block_size)
-	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "ah_run: block size %d is not a power of two", block_size)}
+	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "%s: block size %d is not a power of two", who, block_size)}
 	d := n.def.desc
 	if d.num_out > 0 && frames > 0 {
-		if outputs == nil {return set_error(AH_ERR_ARG, "ah_run: outputs is null")}
+		if outputs == nil {return set_error(AH_ERR_ARG, "%s: outputs is null", who)}
 		for c in 0 ..< d.num_out {
-			if outputs[c] == nil {return set_error(AH_ERR_ARG, "ah_run: output %d is null", c)}
+			if outputs[c] == nil {return set_error(AH_ERR_ARG, "%s: output %d is null", who, c)}
 		}
 	}
 	if nevents < 0 || (nevents > 0 && (ev_pos == nil || ev_param == nil || ev_val == nil)) {
-		return set_error(AH_ERR_ARG, "ah_run: bad events (nevents %d)", nevents)
+		return set_error(AH_ERR_ARG, "%s: bad events (nevents %d)", who, nevents)
 	}
 	for i in 0 ..< int(nevents) {
-		if ev_pos[i] < 0 {return set_error(AH_ERR_ARG, "ah_run: event %d at negative position %d", i, ev_pos[i])}
+		if ev_pos[i] < 0 {return set_error(AH_ERR_ARG, "%s: event %d at negative position %d", who, i, ev_pos[i])}
 		if i > 0 && ev_pos[i] < ev_pos[i - 1] {
-			return set_error(AH_ERR_ARG, "ah_run: events not sorted (event %d at %d after %d)", i, ev_pos[i], ev_pos[i - 1])
+			return set_error(AH_ERR_ARG, "%s: events not sorted (event %d at %d after %d)", who, i, ev_pos[i], ev_pos[i - 1])
 		}
 		if int(ev_param[i]) >= d.num_params {
-			return set_error(AH_ERR_ARG, "ah_run: event %d: parameter index %d, the synthdef has %d", i, ev_param[i], d.num_params)
+			return set_error(AH_ERR_ARG, "%s: event %d: parameter index %d, the synthdef has %d", who, i, ev_param[i], d.num_params)
 		}
 		if ev_frac != nil && !(ev_frac[i] >= 0 && ev_frac[i] < 1) {
-			return set_error(AH_ERR_ARG, "ah_run: event %d: frac %v not in [0, 1)", i, ev_frac[i])
+			return set_error(AH_ERR_ARG, "%s: event %d: frac %v not in [0, 1)", who, i, ev_frac[i])
 		}
 	}
 
@@ -381,6 +520,7 @@ ah_run :: proc "c" (
 				// Still pending: hold the events, output nothing.
 				for i in first ..< last {append(&n.held, Held_Event{ev_param[i], ev_val[i]})}
 				for c in 0 ..< d.num_out {mem.zero(outputs[c][pos:], len_ * size_of(f64))}
+				if block_ns != nil {block_ns[pos / bs] = 0}
 				n.time += i64(len_)
 				continue
 			}
@@ -406,7 +546,13 @@ ah_run :: proc "c" (
 		ctx.start_frac = first_block ? n.start_frac : 0
 		ctx.sample_time = t0
 		ctx.num_events = num_events
-		d.process(n.state, n.def.shared, &ctx)
+		if block_ns != nil {
+			tick0 := time.tick_now()
+			d.process(n.state, n.def.shared, &ctx)
+			block_ns[pos / bs] = u64(time.tick_diff(tick0, time.tick_now()))
+		} else {
+			d.process(n.state, n.def.shared, &ctx)
+		}
 
 		// Mix as the engine does into a zeroed bus.
 		for c in 0 ..< d.num_out {
@@ -419,6 +565,108 @@ ah_run :: proc "c" (
 			}
 		}
 		n.time += i64(len_)
+	}
+	return i32(frames)
+}
+
+// Grouped timing, for cost measurements: runs the started, already running
+// instance (its start offset reached, e.g. by an ah_run before) for `frames`
+// more frames with no events, in groups of `group_blocks` consecutive blocks
+// of `block_size` frames, and writes each group's wall time in nanoseconds to
+// group_ns[g] (frames / (group_blocks * block_size) entries; frames must be
+// a whole number of groups). For each group the inputs are staged and the
+// output staging zeroed first; the clock (time.tick_now, as ah_run_timed) is
+// read once before the group's first `process` call and once after its
+// last, with only the per-block context stores (inputs, outputs, frames,
+// start, sample_time) and the `process` calls between; the outputs are mixed
+// after, as ah_run mixes them. So a group's time carries one clock read, not
+// one per block. Output is ah_run's for the same frames, bit for bit.
+@(export)
+ah_run_grouped :: proc "c" (
+	inst: rawptr,
+	frames: i64,
+	block_size: i32,
+	group_blocks: i32,
+	inputs: [^][^]f64,
+	outputs: [^][^]f64,
+	group_ns: [^]u64,
+) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	n := (^Instance)(inst)
+	if n == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: instance is null")}
+	if !n.started || !n.running {
+		return set_error(AH_ERR_STATE, "ah_run_grouped: the instance is not running (start it and run past its start offset with ah_run first)")
+	}
+	bs := int(block_size)
+	if !is_pow2(bs) {return set_error(AH_ERR_ARG, "ah_run_grouped: block size %d is not a power of two", block_size)}
+	if group_blocks < 1 {return set_error(AH_ERR_ARG, "ah_run_grouped: group_blocks %d is not positive", group_blocks)}
+	gf := int(group_blocks) * bs // frames per group
+	if frames < 0 || frames > i64(max(i32)) || int(frames) % gf != 0 {
+		return set_error(AH_ERR_ARG, "ah_run_grouped: frames %d is not a whole number of %d-frame groups", frames, gf)
+	}
+	if group_ns == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: group_ns is null")}
+	d := n.def.desc
+	if d.num_out > 0 && frames > 0 {
+		if outputs == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: outputs is null")}
+		for c in 0 ..< d.num_out {
+			if outputs[c] == nil {return set_error(AH_ERR_ARG, "ah_run_grouped: output %d is null", c)}
+		}
+	}
+	old_fp := n.ftz ? fpenv.enable_ftz() : fpenv.disable_ftz()
+	defer fpenv.restore(old_fp)
+
+	// Staging: one group of frames per channel, and each block's channel pointers.
+	nb := int(group_blocks)
+	num_ch := d.num_in + d.num_out
+	stage: [^]f64
+	if num_ch > 0 {
+		p, _ := mem.alloc(num_ch * gf * size_of(f64), core.BUFFER_ALIGN)
+		stage = ([^]f64)(p)
+	}
+	defer free(stage)
+	ptrs := make([][^]f64, max(nb * num_ch, 1))
+	defer delete(ptrs)
+	for k in 0 ..< nb {
+		for c in 0 ..< num_ch {ptrs[k * num_ch + c] = stage[c * gf + k * bs:]}
+	}
+	ev_mem, _ := mem.alloc(core.PARAM_EVENT_SIZE, core.BUFFER_ALIGN) // no events; a valid pointer
+	defer free(ev_mem)
+	ctx := abi.Process_Ctx {
+		struct_size = size_of(abi.Process_Ctx),
+		events      = ([^]u8)(ev_mem),
+		services    = &n.services,
+	}
+
+	for pos := 0; pos < int(frames); pos += gf {
+		if num_ch > 0 {mem.zero(stage, num_ch * gf * size_of(f64))}
+		if inputs != nil {
+			for c in 0 ..< d.num_in {
+				if src := inputs[c]; src != nil {mem.copy(stage[c * gf:], src[pos:], gf * size_of(f64))}
+			}
+		}
+		t0 := n.time
+		tick0 := time.tick_now()
+		for k in 0 ..< nb {
+			ctx.inputs = raw_data(ptrs[k * num_ch:])
+			ctx.outputs = raw_data(ptrs[k * num_ch + d.num_in:])
+			ctx.frames = bs
+			ctx.start = 0
+			ctx.sample_time = t0 + i64(k * bs)
+			d.process(n.state, n.def.shared, &ctx)
+		}
+		group_ns[pos / gf] = u64(time.tick_diff(tick0, time.tick_now()))
+		// Mix as ah_run does into a zeroed bus.
+		for c in 0 ..< d.num_out {
+			src := stage[(d.num_in + c) * gf:]
+			dst := outputs[c][pos:]
+			replace := out_channel_replaces(d, c)
+			for j in 0 ..< gf {
+				dst[j] = 0
+				if replace {dst[j] = src[j]} else {dst[j] += src[j]}
+			}
+		}
+		n.time += i64(gf)
 	}
 	return i32(frames)
 }

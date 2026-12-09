@@ -6,8 +6,8 @@
 ;;;; measurement needs, zero-padded; results record :FFT-SIZE and :PADDED.
 ;;;; Bad input signals MEASUREMENT-ERROR, whose message names the minimum.
 
-(defvar *sample-rate* 48000
-  "The sample rate measurements of ugens run at unless given :SAMPLE-RATE.")
+;;; *SAMPLE-RATE* and *BLOCK-SIZE* are defined in harness.lisp, which reads
+;;; them too (RUN-SYNTHDEF of a synthdef name).
 
 (define-condition measurement-error (error)
   ((message :initarg :message :reader measurement-error-message))
@@ -69,22 +69,22 @@ extension a + jb, by two forward transforms."
 ;;; Running ugens through their test wrappers
 
 (defvar *wrapper-paths* (make-hash-table :test 'equal)
-  "(ugen name, block size, cache directory) -> (ugen object . library path).")
+  "(ugen name, block size, width, simd, cache directory) -> (ugen object . library path).")
 
-(defvar *block-size* 64
-  "The block size test wrappers of ugens are built and run at by measurements.")
-
-(defun ugen-wrapper-path (ugen block-size)
-  "The library of UGEN's test wrapper for BLOCK-SIZE, built once per ugen
-definition, block size and synthdef cache directory. The sample rate is not
-part of the build; it is given when the library is opened."
+(defun ugen-wrapper-path (ugen block-size &key (width 1) (simd t))
+  "The library of UGEN's test wrapper of WIDTH lanes (see
+ACOUSMA:UGEN-TEST-SYNTHDEF) for BLOCK-SIZE, built with :SIMD SIMD, once per
+ugen definition, block size, width, SIMD and synthdef cache directory. The
+sample rate is not part of the build; it is given when the library is
+opened."
   (let* ((object (ac::find-ugen ugen))
-         (key (list (symbol-name ugen) block-size
+         (key (list (symbol-name ugen) block-size width (and simd t)
                     (namestring (ac::synthdef-cache-directory))))
          (entry (gethash key *wrapper-paths*)))
     (if (and entry (eq (car entry) object) (probe-file (cdr entry)))
         (cdr entry)
-        (let ((path (nth-value 1 (ac:ugen-test-synthdef ugen :block-size block-size))))
+        (let ((path (nth-value 1 (ac:ugen-test-synthdef ugen :block-size block-size
+                                                             :width width :simd simd))))
           (setf (gethash key *wrapper-paths*) (cons object path))
           path))))
 
@@ -97,36 +97,46 @@ decimal form, so 0.707 (read as a single float) means 0.707d0, not
 
 (defun ugen-spec (spec &optional (who 'ugen-spec))
   "Parses the ugen spec SPEC, (ugen-name :param value ...), e.g. (lpf :freq
-1000 :q 0.707): returns (values ugen-name plist), the values as doubles (a
-single float as the double of the same decimal). The ugen is matched by
-name. Signals MEASUREMENT-ERROR if SPEC is malformed or names no ugen. Inside
-DEFTEST-UGEN, (lpf :freq 1000 :q 0.707) written as a form evaluates to such
-a spec."
+1000 :q 0.707): returns (values ugen-name plist simd), the values as
+doubles (a single float as the double of the same decimal). The ugen is
+matched by name. :SIMD T or NIL (default T) is not a parameter: it chooses
+how the ugen's test wrapper is built (BUILD-SYNTHDEF's :SIMD), so the
+measurements of the spec run SIMD or scalar code. The key is reserved: an
+input named SIMD cannot be given through a spec. Signals MEASUREMENT-ERROR
+if SPEC is malformed or names no ugen. Inside DEFTEST-UGEN, (lpf :freq 1000
+:q 0.707) written as a form evaluates to such a spec."
   (unless (and (consp spec) (symbolp (first spec)) (first spec)
                (listp (rest spec)) (evenp (length (rest spec))))
     (measurement-error "~(~A~): ~S is not a ugen spec (ugen-name :param value ...)." who spec))
   (unless (ac:ugen-metadata (first spec))
     (measurement-error "~(~A~): no ugen named ~S." who (first spec)))
-  (values (first spec)
-          (loop for (key value) on (rest spec) by #'cddr
-                do (unless (and (symbolp key) key (realp value))
-                     (measurement-error "~(~A~): ~S: ~S ~S is not a parameter name and a number."
-                                        who spec key value))
-                append (list key (spec-double value)))))
+  (let ((simd t))
+    (values (first spec)
+            (loop for (key value) on (rest spec) by #'cddr
+                  if (eq key :simd)
+                    do (unless (member value '(t nil))
+                         (measurement-error "~(~A~): ~S: :simd ~S is not T or NIL." who spec value))
+                       (setf simd value)
+                  else
+                    do (unless (and (symbolp key) key (realp value))
+                         (measurement-error "~(~A~): ~S: ~S ~S is not a parameter name and a number."
+                                            who spec key value))
+                    and append (list key (spec-double value)))
+            simd)))
 
 (defun parse-ugen-spec (spec who)
-  "(ugen-name . param-plist) -> (values ugen-name plist), by UGEN-SPEC."
+  "(ugen-name . param-plist) -> (values ugen-name plist simd), by UGEN-SPEC."
   (ugen-spec spec who))
 
 (defun call-with-ugen-run (spec sample-rate frames input-fn who fn)
   "Runs SPEC's test wrapper at SAMPLE-RATE for FRAMES frames, input channel
 I reading (FUNCALL INPUT-FN I), and calls FN with (values output elapsed-ns)
 of RUN-SYNTHDEF's channel 0."
-  (multiple-value-bind (ugen args) (parse-ugen-spec spec who)
+  (multiple-value-bind (ugen args simd) (parse-ugen-spec spec who)
     (unless (typep frames '(integer 1))
       (measurement-error "~(~A~): ~S frames: at least 1 is needed." who frames))
     (let* ((sr (positive-rate sample-rate who))
-           (lib (open-synthdef-library (ugen-wrapper-path ugen *block-size*)
+           (lib (open-synthdef-library (ugen-wrapper-path ugen *block-size* :simd simd)
                                        :sample-rate sr :block-size *block-size*)))
       (unwind-protect
            (let ((num-in (synthdef-info-num-in (aref (library-defs lib) 0))))
@@ -704,6 +714,288 @@ ah_now_ns around ah_run alone. Returns (values ns info), info a plist
                                                     elapsed)))))
     (values (/ (float (reduce #'min times) 1d0) frames)
             (list :frames frames :repeat repeat :times-ns times))))
+
+;;; Cost (spec, "Measurements": nanoseconds per sample and per block, scalar
+;;; against SIMD, and cost spikes from denormals on decaying input), by the
+;;; monotonic clock (not a cycle counter: on Apple silicon, macOS and Linux,
+;;; it ticks every 41.67 ns, a few ticks per 64-frame block). MEASURE-COST
+;;; makes two runs of the same input (COST-DATA). The per-block run
+;;; (ah_run_timed) times each block's `process` call: it gives
+;;; :MAX-NS-PER-BLOCK and sizes the groups, but each reading also carries one
+;;; clock read (about 15-20 ns on macOS, about 120 ns in a Linux VM), too much to
+;;; take per-sample costs from. The grouped run (ah_run_grouped, after the
+;;; warm-up blocks by ah_run) reads the clock once before and once after each
+;;; group of consecutive blocks of at least +COST-GROUP-NS+, with only the
+;;; blocks' context stores and `process` calls between (inputs staged and
+;;; outputs mixed outside the timed region): :NS-PER-SAMPLE is the median over
+;;; its groups. The first +COST-WARM-UP-BLOCKS+ blocks of each run are a
+;;; warm-up and are not counted.
+
+(defparameter +cost-warm-up-blocks+ 16
+  "Blocks at the start of a MEASURE-COST run that are not counted.")
+
+(defparameter +cost-group-ns+ 10000
+  "The time a group of blocks is sized to take at least, in nanoseconds (10 us).")
+
+(defparameter +cost-min-groups+ 32
+  "The fewest groups MEASURE-COST takes a median over.")
+
+(defun median (vector)
+  "The median of the non-empty VECTOR of reals (the mean of the middle two
+for an even length), as a double."
+  (let* ((v (sort (copy-seq vector) #'<))
+         (n (length v)))
+    (if (oddp n)
+        (float (aref v (floor n 2)) 1d0)
+        (/ (+ (aref v (1- (floor n 2))) (aref v (floor n 2))) 2d0))))
+
+(defun spec-simd-given (spec)
+  "The :SIMD value written in the ugen spec SPEC, or :ABSENT."
+  (if (consp spec)
+      (loop for (k v) on (rest spec) by #'cddr
+            when (eq k :simd) return v
+            finally (return :absent))
+      :absent))
+
+(defun wide-args (ugen args width)
+  "The ugen spec plist ARGS as arguments of UGEN's test wrapper of WIDTH
+lanes: an expanding input's value goes to every lane's parameter."
+  (loop for (key value) on args by #'cddr
+        for input = (find (string key) (ac::ugen-inputs (ac::find-ugen ugen))
+                          :key (lambda (i) (symbol-name (ac::input-name i))) :test #'string-equal)
+        append (if (and input (ac::input-range input))
+                   (loop for lane below (if (ac::input-expands-p input) width 1)
+                         append (list (intern (symbol-name (ac::ugen-test-param-name input lane width))
+                                              :keyword)
+                                      value))
+                   (list key value))))
+
+(defun call-with-cost-library (spec simd simd-p block-size sample-rate width who fn)
+  "Opens the library SPEC names (a ugen spec's test wrapper of WIDTH lanes, or
+a synthdef by name) built for BLOCK-SIZE with :SIMD, and calls FN with the
+library and the start arguments; closes it after."
+  (multiple-value-bind (lib-path args)
+      (cond ((consp spec)
+             (multiple-value-bind (ugen params spec-simd) (parse-ugen-spec spec who)
+               (let ((given (spec-simd-given spec)))
+                 (when (and simd-p (not (eq given :absent)) (not (eq given simd)))
+                   (measurement-error "~(~A~): ~S has :simd ~S, and :simd ~S was given." who spec given simd))
+                 (values (ugen-wrapper-path ugen block-size :width width
+                                                            :simd (if simd-p simd spec-simd))
+                         (wide-args ugen params width)))))
+            ((and spec (symbolp spec))
+             (unless (= width 1)
+               (measurement-error "~(~A~): a synthdef by name (~S) has no width-~D wrapper; widths apply to ugen specs."
+                                  who spec width))
+             (values (ac:build-synthdef spec :block-size block-size :simd simd) '()))
+            (t (measurement-error "~(~A~): ~S is neither a ugen spec (ugen-name :param value ...) nor a synthdef name."
+                                  who spec)))
+    (let ((lib (open-synthdef-library lib-path :sample-rate (positive-rate sample-rate who)
+                                               :block-size block-size)))
+      (unwind-protect (funcall fn lib args)
+        (close-synthdef-library lib)))))
+
+(defun cost-group-blocks (counted who)
+  "The number of consecutive blocks per group, from the per-block times
+COUNTED: enough that a group takes at least +COST-GROUP-NS+, sized from the
+mean of the faster half of the blocks (so a few slow blocks do not shrink the
+groups), or of all of them when that is 0. Each per-block time includes one
+clock read, so this can come out small; COST-DATA enlarges the groups once
+if their median is below +COST-GROUP-NS+."
+  (let* ((sorted (sort (copy-seq counted) #'<))
+         (half (subseq sorted 0 (max 1 (floor (length sorted) 2))))
+         (estimate (let ((fast (/ (reduce #'+ half) (length half))))
+                     (if (plusp fast) fast (/ (reduce #'+ sorted) (length sorted))))))
+    (unless (plusp estimate)
+      (measurement-error "~(~A~): every block read 0 ns: the synthdef is faster than the clock can resolve." who))
+    (max 1 (ceiling +cost-group-ns+ estimate))))
+
+(defun cost-data (spec &key frames block-size sample-rate (simd t) simd-p (ftz t) (width 1)
+                         (input-fn (lambda (i n) (white-noise n :seed (1+ i))))
+                         (who 'measure-cost))
+  "The two runs of MEASURE-COST, on fresh instances of SPEC's library with the
+same inputs. A plist:
+:BLOCK-NS, :BLOCK-OUTPUTS: the per-block run of FRAMES frames by
+ah_run_timed (every block's `process` time, warm-up included, and the outputs);
+:GROUP-BLOCKS, :GROUP-NS, :GROUP-OUTPUTS, :GROUP-WALL-NS: the grouped run,
+the warm-up blocks by ah_run, then as many whole groups as fit by
+ah_run_grouped (one time per group, the outputs from the end of the warm-up,
+and the wall time of the ah_run_grouped call)."
+  (call-with-cost-library
+   spec simd simd-p block-size sample-rate width who
+   (lambda (lib args)
+     (let* ((info (aref (library-defs lib) 0))
+            (inputs (loop for i below (synthdef-info-num-in info) collect (funcall input-fn i frames)))
+            (warm-up (* +cost-warm-up-blocks+ block-size))
+            (block-ns (make-array (floor frames block-size) :element-type '(unsigned-byte 64)
+                                                            :initial-element 0)))
+       (multiple-value-bind (in-vectors event-list)
+           (parse-run lib info frames inputs '() block-size (string-downcase who))
+         (multiple-value-bind (arg-list offset frac)
+             (parse-start-args info args 0 (string-downcase who))
+           (let* ((block-outputs (with-synthdef-instance (inst lib :ftz ftz)
+                                   (%start-instance inst arg-list offset frac)
+                                   (%render-instance inst frames block-size in-vectors event-list block-ns)))
+                  (counted (subseq block-ns +cost-warm-up-blocks+))
+                  (group-blocks (cost-group-blocks counted who)))
+             (flet ((grouped (group-blocks)
+                      (let ((groups (floor (length counted) group-blocks)))
+                        (when (< groups +cost-min-groups+)
+                          (measurement-error "~(~A~): ~D frames give ~D groups of ~D blocks (each at least ~D ns); at least ~D groups are needed: ~D frames."
+                                             who frames groups group-blocks +cost-group-ns+ +cost-min-groups+
+                                             (* (+ +cost-warm-up-blocks+ (* +cost-min-groups+ group-blocks))
+                                                block-size)))
+                        (with-synthdef-instance (inst lib :ftz ftz)
+                          (%start-instance inst arg-list offset frac)
+                          (%render-instance inst warm-up block-size in-vectors '())
+                          (multiple-value-list
+                           (%render-instance-grouped inst (* groups group-blocks block-size) block-size
+                                                     group-blocks in-vectors warm-up))))))
+               (destructuring-bind (outputs group-ns wall) (grouped group-blocks)
+                 (let ((m (median group-ns)))
+                   (unless (plusp m)
+                     (measurement-error "~(~A~): the median group read 0 ns: the synthdef is faster than the clock can resolve." who))
+                   (when (< m +cost-group-ns+)
+                     (setf group-blocks (ceiling (* group-blocks +cost-group-ns+) m))
+                     (destructuring-bind (o g w) (grouped group-blocks)
+                       (setf outputs o group-ns g wall w))))
+                 (list :block-ns block-ns :block-outputs block-outputs
+                       :group-blocks group-blocks :group-ns group-ns
+                       :group-outputs outputs :group-wall-ns wall))))))))))
+
+(defun %measure-cost (spec &rest keys &key frames block-size (who 'measure-cost) &allow-other-keys)
+  (unless (and (typep block-size '(integer 1)) (zerop (logand block-size (1- block-size))))
+    (measurement-error "~(~A~): block size ~S is not a power of two." who block-size))
+  (let ((minimum (* (+ +cost-warm-up-blocks+ +cost-min-groups+) block-size)))
+    (unless (and (typep frames '(integer 1)) (zerop (mod frames block-size)) (>= frames minimum))
+      (measurement-error "~(~A~): ~S frames: a whole number of ~D-frame blocks is needed, at least ~D (~D warm-up blocks and ~D groups of at least 1 block)."
+                         who frames block-size minimum +cost-warm-up-blocks+ +cost-min-groups+)))
+  (let* ((data (apply #'cost-data spec keys))
+         (counted (subseq (getf data :block-ns) +cost-warm-up-blocks+))
+         (group-blocks (getf data :group-blocks))
+         (group-ns (getf data :group-ns))
+         (per-sample (/ (median group-ns) (* group-blocks block-size))))
+    (list :ns-per-sample per-sample
+          :ns-per-block (* per-sample block-size)
+          :max-ns-per-block (reduce #'max counted)
+          :blocks (length counted)
+          :groups (length group-ns)
+          :group-blocks group-blocks)))
+
+(defun measure-cost (spec &key (frames 480000) (block-size *block-size*) (sample-rate *sample-rate*)
+                            (simd t simd-p) (ftz t))
+  "The cost of running SPEC, block by block: SPEC is a ugen spec (its test
+wrapper; see UGEN-SPEC) or the name of a synthdef (a symbol), built for
+BLOCK-SIZE with :SIMD SIMD (a ugen spec's own :simd applies when SIMD is not
+given; giving both, different, signals MEASUREMENT-ERROR), opened at
+SAMPLE-RATE and run for FRAMES frames, white noise (seed 1 + channel) on
+every audio input, the spec's parameters as start arguments, with
+flush-to-zero when FTZ (RUN-SYNTHDEF's :FTZ), twice on fresh instances. The
+first 16 blocks of each run are a warm-up and are not counted. The first run
+times each block's `process` call (ah_run_timed, monotonic clock); from it
+come :MAX-NS-PER-BLOCK and the group size: enough consecutive blocks to take
+at least about 10 us on this machine (from the faster half of the blocks,
+enlarged once if the groups' median falls short). The second run times whole
+groups (ah_run_grouped: one clock read before and one after each group's
+`process` calls). Returns a plist:
+:NS-PER-SAMPLE, the median over groups of group time / group frames (per
+frame: for a wrapper of several channels, all of them);
+:NS-PER-BLOCK, that times BLOCK-SIZE;
+:MAX-NS-PER-BLOCK, the slowest counted block (per block, not per group);
+:BLOCKS, the number of blocks counted (FRAMES / BLOCK-SIZE - 16);
+:GROUPS, the number of groups timed (blocks after the last whole group are
+not run in the grouped run); :GROUP-BLOCKS, blocks per group.
+FRAMES must be a whole number of blocks giving at least 32 groups after the
+warm-up (at least 48 blocks; for a synthdef taking T ns per block,
+16 + 32 * ceiling(10000 / T) blocks), else MEASUREMENT-ERROR names the
+frames needed. The default, 480000, gives 32 groups down to about 43 ns per
+64-frame block.
+A single call has no repeat: on macOS a slow spell of the machine can make
+it read up to twice as slow, so compare costs by repeated runs (as
+SIMD-GAIN and DENORMAL-COST do, best of 3 alternating) or by ratios."
+  (%measure-cost spec :frames frames :block-size block-size :sample-rate sample-rate
+                      :simd simd :simd-p simd-p :ftz ftz))
+
+(defun cost-ratio (a b who)
+  "(:NS-PER-SAMPLE A) / (:NS-PER-SAMPLE B); MEASUREMENT-ERROR if B's is 0."
+  (let ((x (getf a :ns-per-sample)) (y (getf b :ns-per-sample)))
+    (unless (plusp y)
+      (measurement-error "~(~A~): a cost of 0 ns per sample: the synthdef is faster than the clock can resolve." who))
+    (/ x y)))
+
+(defun best-cost (costs)
+  "The MEASURE-COST plist of COSTS with the lowest :NS-PER-SAMPLE."
+  (reduce (lambda (a b) (if (<= (getf a :ns-per-sample) (getf b :ns-per-sample)) a b)) costs))
+
+(defun alternate-costs (repeat fn-a fn-b)
+  "Calls FN-A then FN-B, REPEAT times, alternating, so slow spells of the
+machine (frequency changes, a move to another core) fall on both; returns
+(values best-a best-b) by BEST-COST."
+  (unless (typep repeat '(integer 1))
+    (measurement-error "repeat = ~S: at least 1 is needed." repeat))
+  (let ((as '()) (bs '()))
+    (loop repeat repeat
+          do (push (funcall fn-a) as)
+             (push (funcall fn-b) bs))
+    (values (best-cost as) (best-cost bs))))
+
+(defun simd-gain (spec &key (width 1) (frames 480000) (repeat 3))
+  "SPEC's cost (MEASURE-COST, FRAMES frames) for its test wrapper of WIDTH
+lanes, built scalar (:simd nil: no SIMD at all) and with SIMD. SPEC is a ugen
+spec without :simd, or a synthdef name (WIDTH 1 only). Each is measured
+REPEAT times, alternating, and the fastest run kept. Returns a plist:
+:SCALAR and :SIMD, each a MEASURE-COST plist, and :RATIO, scalar
+:NS-PER-SAMPLE divided by SIMD :NS-PER-SAMPLE (above 1: SIMD is faster). The
+cost is per frame of all WIDTH channels together, not per channel: a width-4
+wrapper at 5.3 ns per frame takes 1.3 ns per channel-sample. Reported, not
+judged: a ratio below 1 is a result too."
+  (unless (typep width '(integer 1))
+    (measurement-error "simd-gain: width ~S is not a positive integer." width))
+  (unless (eq (spec-simd-given spec) :absent)
+    (measurement-error "simd-gain: ~S chooses :simd; simd-gain measures both." spec))
+  (flet ((cost (simd)
+           (lambda ()
+             (%measure-cost spec :frames frames :block-size *block-size* :sample-rate *sample-rate*
+                                 :simd simd :simd-p t :width width :who 'simd-gain))))
+    (multiple-value-bind (scalar simd) (alternate-costs repeat (cost nil) (cost t))
+      (list :scalar scalar :simd simd :ratio (cost-ratio scalar simd 'simd-gain)))))
+
+(defun decaying-input (frames block-size)
+  "DENORMAL-COST's decaying input: silence over the 16 warm-up blocks, then
+(DENORMAL-TAIL n), n = 16 * BLOCK-SIZE, from 1 down through the subnormal
+range to about 1e-315, then silence to FRAMES. The decay, and a filter's
+own decay after it into the subnormal range (where a recursive filter's
+state often stays: for onepole, b*z rounds back to z), fall in the counted
+blocks, so a spike while crossing reaches :MAX-NS-PER-BLOCK."
+  (let* ((x (silence frames))
+         (start (min frames (* +cost-warm-up-blocks+ block-size)))
+         (n (min (- frames start) (* +cost-warm-up-blocks+ block-size))))
+    (replace x (denormal-tail n) :start1 start)
+    x))
+
+(defun denormal-cost (spec &key (ftz t) (frames 480000) (repeat 3))
+  "The cost of SPEC (MEASURE-COST, FRAMES frames, flush-to-zero when FTZ) on
+normal input, white noise, and on decaying input (DECAYING-INPUT: silence,
+a DENORMAL-TAIL starting at the first counted block, then silence) on every
+audio input, each measured REPEAT times, alternating, and the fastest run
+kept. Returns a plist: :NORMAL and :DECAYING, each a MEASURE-COST plist, and
+:RATIO, decaying ns per sample divided by normal ns per sample: subnormal
+arithmetic slows some CPUs (x86 without FTZ and DAZ) many times over; with
+FTZ (the engine's mode) the ratio should be about 1. Compare
+:MAX-NS-PER-BLOCK for spikes."
+  (let ((decaying-x nil))
+    (flet ((cost (input-fn)
+             (lambda ()
+               (%measure-cost spec :frames frames :block-size *block-size* :sample-rate *sample-rate*
+                                   :ftz ftz :input-fn input-fn :who 'denormal-cost))))
+      (multiple-value-bind (normal decaying)
+          (alternate-costs repeat
+                           (cost (lambda (i n) (white-noise n :seed (1+ i))))
+                           (cost (lambda (i n)
+                                   (declare (ignore i))
+                                   (or decaying-x (setf decaying-x (decaying-input n *block-size*))))))
+        (list :normal normal :decaying decaying
+              :ratio (cost-ratio decaying normal 'denormal-cost))))))
 
 ;;; Characteristic frequencies
 

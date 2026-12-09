@@ -44,12 +44,9 @@ that name within BODY. Wrappers are built on demand."
 ;;; Contract runs
 
 (defun ugen-param-inputs (ugen)
-  "The inputs of UGEN that are parameters of its test wrapper (each :coef
-input and each ranged :signal input; see ACOUSMA::UGEN-TEST-SYNTHDEF), in
-declaration order."
-  (remove-if-not (lambda (input)
-                   (or (eq (ac::input-role input) :coef) (ac::input-range input)))
-                 (ac::ugen-inputs (ac::find-ugen ugen))))
+  "The inputs of UGEN that are parameters of its test wrapper (each input
+with a range; see ACOUSMA::UGEN-TEST-SYNTHDEF), in declaration order."
+  (remove-if-not #'ac::input-range (ac::ugen-inputs (ac::find-ugen ugen))))
 
 (defun ugen-audio-input-count (ugen)
   (- (length (ac::ugen-inputs (ac::find-ugen ugen))) (length (ugen-param-inputs ugen))))
@@ -66,8 +63,7 @@ declaration order."
 (defun draw-params (ugen count seed)
   "COUNT parameter plists for UGEN's wrapper, each value drawn from its
 input's range by the xoshiro256** of WHITE-NOISE seeded with SEED:
-log-uniform for frequency-like inputs (LOG-UNIFORM-P), else uniform; an
-unranged :coef input keeps its default."
+log-uniform for frequency-like inputs (LOG-UNIFORM-P), else uniform."
   (let* ((inputs (ugen-param-inputs ugen))
          (u (white-noise (* count (max 1 (length inputs))) :seed seed))
          (k 0))
@@ -77,8 +73,7 @@ unranged :coef input keeps its default."
                         for range = (ac::input-range input)
                         do (incf k)
                         append (list (input-keyword input)
-                                     (cond ((null range) (ac::ugen-input-default input))
-                                           ((log-uniform-p input)
+                                     (cond ((log-uniform-p input)
                                             (* (first range)
                                                (expt (/ (second range) (first range)) x)))
                                            (t (+ (first range) (* x (- (second range) (first range)))))))))))
@@ -97,17 +92,21 @@ if that is its default)."
                               (+ lo (* 0.75d0 (- hi lo)))
                               v)))))
 
-(defmacro with-wrapper ((lib ugen &key (block-size '*block-size*) (sample-rate '*sample-rate*))
+(defmacro with-wrapper ((lib ugen &key (block-size '*block-size*) (sample-rate '*sample-rate*)
+                                      (width 1) (simd t))
                         &body body)
   (let ((bs (gensym "BLOCK-SIZE")))
     `(let* ((,bs ,block-size)
-            (,lib (open-synthdef-library (ugen-wrapper-path ,ugen ,bs)
+            (,lib (open-synthdef-library (ugen-wrapper-path ,ugen ,bs :width ,width :simd ,simd)
                                          :sample-rate ,sample-rate :block-size ,bs)))
        (unwind-protect (progn ,@body)
          (close-synthdef-library ,lib)))))
 
 (defun run-output (lib frames &key args events inputs)
   (first (run-synthdef lib :frames frames :args args :events events :inputs inputs)))
+
+(defun run-outputs (lib frames &key args events inputs)
+  (run-synthdef lib :frames frames :args args :events events :inputs inputs))
 
 (defun first-difference (a b)
   "The first index where A and B differ bit for bit, or NIL."
@@ -215,6 +214,65 @@ and the formatted message."
                      (record t 2 ugen "input ~(~S~) (64 samples, then zeros), seed ~D: finite output in all ~D runs"
                              name seed +bounded-draws+))))))
 
+(defparameter +special-param-frames+ 8192)
+(defparameter +special-param-event-at+ 1000)
+
+(defun special-param-values ()
+  "An alist of name -> value fed through each parameter by check 2."
+  (list (cons "nan" (sb-kernel:make-double-float #x7ff80000 0))
+        (cons "+inf" sb-ext:double-float-positive-infinity)
+        (cons "-inf" sb-ext:double-float-negative-infinity)
+        (cons "1d300" 1d300)
+        (cons "-1d300" -1d300)
+        ;; The largest finite value (parameters are f64 end to end): 1d300
+        ;; leaves headroom, this overflows in x*2.
+        (cons "max" most-positive-double-float)
+        (cons "-max" most-negative-double-float)))
+
+(defun first-non-finite (signal)
+  "The index of the first NaN or infinity in SIGNAL, or NIL."
+  (position-if (lambda (v) (or (sb-ext:float-nan-p v) (sb-ext:float-infinity-p v)))
+               (signal-vector signal 'first-non-finite)))
+
+(defun non-finite-name (v)
+  (cond ((sb-ext:float-nan-p v) "NaN")
+        ((plusp v) "+inf")
+        (t "-inf")))
+
+(defun check-special-params (ugen seed)
+  "Check 2, special values through parameters: each parameter of UGEN's
+wrapper is set to NaN, +inf, -inf, 1d300, -1d300 and +-most-positive-double-float, once as a start argument
+and once as an event at +SPECIAL-PARAM-EVENT-AT+, the others at their
+defaults, with white noise (SEED) on the audio inputs. Non-finite output is
+a note naming the first non-finite sample (as for special audio inputs, a
+plan 2 ruling); a run that errors or does not finish fails."
+  (let* ((n (ugen-audio-input-count ugen))
+         (frames +special-param-frames+)
+         (noise (white-noise frames :seed seed)))
+    (with-wrapper (lib ugen)
+      (dolist (input (ugen-param-inputs ugen))
+        (let ((key (input-keyword input)))
+          (loop for (name . value) in (special-param-values)
+                do (dolist (mode '("start" "event"))
+                     (let ((out (handler-case
+                                    (run-output lib frames
+                                                :args (when (string= mode "start") (list key value))
+                                                :events (when (string= mode "event")
+                                                          (list (list +special-param-event-at+ key value)))
+                                                :inputs (loop repeat n collect noise))
+                                  (harness-error (e)
+                                    (record nil 2 ugen
+                                            "parameter ~(~S~) = ~A at ~A: the run did not finish: ~A"
+                                            key name mode e)
+                                    nil))))
+                       (when out
+                         (let ((i (first-non-finite out)))
+                           (if i
+                               (note 2 ugen "parameter ~(~S~) = ~A at ~A: non-finite output at sample ~D (~A) (reported, not a failure)"
+                                     key name mode i (non-finite-name (aref (signal-vector out 'check-special-params) i)))
+                               (record t 2 ugen "parameter ~(~S~) = ~A at ~A: finite output"
+                                       key name mode))))))))))))
+
 (defun reference-run (ugen seed block-size &key (frames 8192) (event-at 1000))
   "UGEN's output at BLOCK-SIZE: white noise (SEED) on every audio input,
 default params, and every ranged parameter moved at sample EVENT-AT."
@@ -253,6 +311,91 @@ default params, and every ranged parameter moved at sample EVENT-AT."
                             "at ~D Hz, ~(~A~) = ~F Hz: ~(~A~) frequency ~,3F Hz (error ~,3F%, at most ~,1F%)"
                             sr input want kind f (* 100 err) (* 100 +sample-rate-tolerance+)))))))))))
 
+(defparameter +simd-widths+ '(2 3 4))
+(defparameter +simd-frames+ 8192)
+(defparameter +simd-event-at+ 1000)
+
+(defun simd-lane-run (ugen width lane draws seed frames)
+  "The run of lane LANE of UGEN's wrapper of WIDTH lanes, as a plist:
+:PARAMS, the lane's parameters (DRAWS's LANE-th, but an :expand nil input
+takes lane 0's, as it is shared); :ARGS, :EVENTS and :INPUTS, the lane's
+part of the wide run (wrapper parameter names for WIDTH; an :expand nil
+input's only in lane 0); and :NARROW-ARGS, :NARROW-EVENTS and
+:NARROW-INPUTS, the run of the width-1 wrapper with the lane's parameters
+and inputs. At +SIMD-EVENT-AT+ the lane's expanding parameters move to the
+next lane's drawn values; the lane's audio inputs are white noise seeded
+SEED + LANE (an :expand nil input's, SEED)."
+  (let ((params (nth lane draws))
+        (next (nth (mod (1+ lane) width) draws))
+        (args '()) (events '()) (inputs '())
+        (narrow-args '()) (narrow-events '()) (narrow-inputs '())
+        (lane-params '()))
+    (dolist (input (ac::ugen-inputs (ac::find-ugen ugen)))
+      (let ((expands (ac::input-expands-p input)))
+        (if (ac::input-range input)
+            (let* ((key (input-keyword input))
+                   (wide-key (intern (symbol-name (ac::ugen-test-param-name input lane width)) :keyword))
+                   (value (getf (if expands params (first draws)) key)))
+              (setf lane-params (append lane-params (list key value))
+                    narrow-args (append narrow-args (list key value)))
+              (when (or expands (zerop lane))
+                (setf args (append args (list wide-key value))))
+              (when expands
+                (setf events (append events (list (list +simd-event-at+ wide-key (getf next key))))
+                      narrow-events (append narrow-events (list (list +simd-event-at+ key (getf next key)))))))
+            (let ((noise (white-noise frames :seed (if expands (+ seed lane) seed))))
+              (setf narrow-inputs (append narrow-inputs (list noise)))
+              (when (or expands (zerop lane))
+                (setf inputs (append inputs (list noise))))))))
+    (list :params lane-params :args args :events events :inputs inputs
+          :narrow-args narrow-args :narrow-events narrow-events :narrow-inputs narrow-inputs)))
+
+(defun wide-inputs (ugen lanes)
+  "The audio inputs of UGEN's wrapper of (LENGTH LANES) lanes, from LANES (SIMD-LANE-RUN
+plists): input by input, lane by lane."
+  (let ((k 0))
+    (loop for input in (ac::ugen-inputs (ac::find-ugen ugen))
+          unless (ac::input-range input)
+            append (prog1 (if (ac::input-expands-p input)
+                              (loop for lane in lanes collect (nth k (getf lane :inputs)))
+                              (list (nth k (getf (first lanes) :inputs))))
+                     (incf k)))))
+
+(defun check-simd (ugen seed)
+  (if (notany #'ac::input-expands-p (ac::ugen-inputs (ac::find-ugen ugen)))
+      (record-skip 5 ugen "no input expands, so the wrapper is one channel at any width")
+      (let ((frames +simd-frames+))
+        (dolist (width +simd-widths+)
+          (let* ((draws (draw-params ugen width seed))
+                 (lanes (loop for lane below width collect (simd-lane-run ugen width lane draws seed frames)))
+                 (args (loop for lane in lanes append (getf lane :args)))
+                 (events (loop for lane in lanes append (getf lane :events)))
+                 (inputs (wide-inputs ugen lanes))
+                 (simd (with-wrapper (lib ugen :width width :simd t)
+                         (run-outputs lib frames :args args :events events :inputs inputs)))
+                 (scalar (with-wrapper (lib ugen :width width :simd nil)
+                           (run-outputs lib frames :args args :events events :inputs inputs))))
+            (if (not (and (= (length simd) width) (= (length scalar) width)))
+                (record nil 5 ugen "width ~D, seed ~D: the wrapper has ~D outputs (SIMD) and ~D (scalar), not ~D"
+                        width seed (length simd) (length scalar) width)
+                (with-wrapper (narrow ugen)
+                  (loop for lane in lanes
+                        for l from 0
+                        for a in simd
+                        for b in scalar
+                        for c = (run-output narrow frames :args (getf lane :narrow-args)
+                                                          :events (getf lane :narrow-events)
+                                                          :inputs (getf lane :narrow-inputs))
+                        for i = (first-difference a b)
+                        for j = (first-difference a c)
+                        do (record (and (null i) (null j)) 5 ugen
+                                   "width ~D, lane ~D, white-noise (seed ~D), params ~A, moved at sample ~D to the next lane's, seed ~D: ~
+~:[SIMD and scalar are bit-identical~2*~;~:*SIMD and scalar first differ at sample ~D (~S vs ~S)~]; ~
+~:[the lane is bit-identical to a width-1 run~2*~;~:*the lane first differs from a width-1 run at sample ~D (~S vs ~S)~]"
+                                   width l (+ seed l) (format-params (getf lane :params)) +simd-event-at+ seed
+                                   i (and i (aref a i)) (and i (aref b i))
+                                   j (and j (aref a j)) (and j (aref c j)))))))))))
+
 (defun check-determinism (ugen seed)
   (let* ((a (reference-run ugen seed 64))
          (b (reference-run ugen seed 64))
@@ -270,9 +413,10 @@ recording results in the current Parachute test."
         (*block-size* 64))
     (check-latency ugen)
     (check-bounded ugen seed)
+    (check-special-params ugen seed)
     (check-block-size ugen seed)
     (check-sample-rate ugen)
-    (record-skip 5 ugen "no SIMD before plan 3")
+    (check-simd ugen seed)
     (check-determinism ugen seed)))
 
 (defun registered-ugen-names ()
@@ -284,8 +428,10 @@ recording results in the current Parachute test."
 of UGENS (a list of names, or :ALL for every ugen registered when the form is
 expanded), running its contract checks in order: (1) latency, (2) bounded
 and finite output, (3) block-size independence, (4) sample-rate
-independence of the characteristic frequency, (5) SIMD vs scalar (skipped
-until plan 3), (6) determinism. Parameters are drawn with SEED. Each
+independence of the characteristic frequency, (5) SIMD vs scalar (the
+wrapper at widths 2, 3 (one pad lane) and 4, each lane with its own parameters and noise,
+built with :simd t and :simd nil: bit-equal, and each lane bit-equal to a
+width-1 run with its parameters), (6) determinism. Parameters are drawn with SEED. Each
 failure's message names the check, the ugen, the input signal, the
 parameters and the seed."
   (check-type seed integer)

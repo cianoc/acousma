@@ -23,11 +23,11 @@ ifeq ($(OS),darwin)
 TEST_PKGS    += engine/tests/loopback
 endif
 
-.PHONY: all engine miniaudio-lib ma-info client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
+.PHONY: all check-sbcl test-sbcl-guard test-suite-runner engine miniaudio-lib ma-info fpenv client harness fixtures rt-probe loopback-probe bench-build test-odin test-lisp test-realtime test-loopback test clean
 
 all: engine client harness
 
-engine: miniaudio-lib ma-info
+engine: miniaudio-lib ma-info fpenv
 	@mkdir -p build
 	$(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine
 
@@ -64,12 +64,23 @@ build/libacousma_ma_info.a: build/ma_info.o
 	rm -f $@
 	$(AR) rcs $@ build/ma_info.o
 
+# engine/fpenv/fpenv.c: flush-to-zero for the calling thread (arm64 FPCR.FZ,
+# x86-64 MXCSR FTZ and DAZ). Linked by the engine and the harness through
+# engine/fpenv/fpenv.odin (build/libacousma_fpenv.a).
+fpenv: build/libacousma_fpenv.a
+build/fpenv.o: engine/fpenv/fpenv.c
+	@mkdir -p build
+	$(CC) -c -O2 -fPIC engine/fpenv/fpenv.c -o $@
+build/libacousma_fpenv.a: build/fpenv.o
+	rm -f $@
+	$(AR) rcs $@ build/fpenv.o
+
 client:
 	@mkdir -p build
 	$(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT)
 
 # Offline synthdef harness (harness/harness.odin), loaded by the Lisp system acousma/measure.
-harness:
+harness: fpenv
 	@mkdir -p build
 	$(ODIN) build harness -build-mode:dll $(COLLECTION) -out:build/libacousma_harness.$(EXT)
 
@@ -82,7 +93,7 @@ rt-probe:
 
 # Capture side of the loopback latency test (macOS only for now):
 # build/loopback-probe --device <substring>.
-loopback-probe: ma-info
+loopback-probe: ma-info fpenv
 	@mkdir -p build
 	$(ODIN) build engine/tests/loopback $(COLLECTION) -out:build/loopback-probe
 
@@ -96,7 +107,7 @@ endef
 $(foreach d,$(FIXTURE_DIRS),$(eval $(call FIXTURE_RULE,$(d))))
 
 # engine/tests launches build/acousma-engine and loads build/libacousma_client.<ext>.
-test-odin: engine client harness fixtures
+test-odin: engine client harness fixtures fpenv
 	@for p in $(TEST_PKGS); do \
 	  echo "== odin test $$p"; \
 	  $(ODIN) test $$p $(COLLECTION) || exit 1; \
@@ -107,7 +118,27 @@ test-odin: engine client harness fixtures
 # (lisp/tests/contract-tests.lisp); any failure or error exits nonzero. The
 # tests launch build/acousma-engine and load the client and harness libraries.
 SBCL ?= sbcl
-test-lisp: engine client harness fixtures
+# SBCL is pinned like Odin (tools/sbcl-version): the bit-exact references
+# depend on how SBCL compiles floating point (SBCL 2.2.9 fuses (- x (* k v))
+# into FMSUB on arm64). Any other version, older or newer, is refused. Every
+# target that runs $(SBCL) lists check-sbcl first.
+SBCL_PINNED := $(shell cat tools/sbcl-version)
+check-sbcl:
+	@have=`$(SBCL) --version 2>&1 | sed -n 's/^SBCL //p'`; \
+	if [ "$$have" != '$(SBCL_PINNED)' ]; then \
+	  echo "SBCL version mismatch: $(SBCL) is '$$have', but this repository requires exactly $(SBCL_PINNED) (tools/sbcl-version). Install it (tools/ci-setup.sh) or pass SBCL=/path/to/sbcl-$(SBCL_PINNED)." >&2; \
+	  exit 1; \
+	fi
+
+# A fake sbcl reporting another version must be refused before any build.
+test-sbcl-guard:
+	tools/test-sbcl-guard.sh
+
+# The logic of `make test`'s runner (tools/suite-runner.sh), with stub suites.
+test-suite-runner:
+	tools/test-suite-runner.sh
+
+test-lisp: check-sbcl engine client harness fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
@@ -116,7 +147,7 @@ test-lisp: engine client harness fixtures
 
 # Opens the audio device and plays a tone; not part of `make test`. On Linux,
 # tools/linux-check.sh runs it against a PulseAudio null sink.
-test-realtime: engine client fixtures
+test-realtime: check-sbcl engine client fixtures
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma/realtime-tests) (error (e) (format *error-output* "~&test-realtime: ~A~%" e) (uiop:quit 1)))' \
@@ -125,17 +156,33 @@ test-realtime: engine client fixtures
 # Plays clicks through a loopback device (BlackHole 2ch: `brew install
 # blackhole-2ch`) and compares their arrival with the timing record's
 # prediction (macOS only for now); not part of `make test`.
-test-loopback: engine client fixtures loopback-probe
+test-loopback: check-sbcl engine client fixtures loopback-probe
 	$(SBCL) --noinform --non-interactive \
 	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
 	  --eval '(handler-case (asdf:test-system :acousma/loopback-tests) (error (e) (format *error-output* "~&test-loopback: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
-# Best-of-5 clean build times of an empty library and test-tone.
-bench-build: engine client
+# Best-of-5 clean build times of an empty library and test-tone, and best-of-3
+# for 20 synthdefs at 1 job and at the :auto job count (tools/bench-build.sh).
+bench-build: check-sbcl engine client
 	tools/bench-build.sh build/bench-synthdefs
 
-test: test-odin test-lisp
+# Every suite of test-sbcl-guard, test-suite-runner, test-odin (one per
+# package) and test-lisp (acousma/tests, measure, contract), each run even if
+# an earlier one failed, then a summary listing each as passed, failed or
+# skipped (its build step failed). Each build step runs once; exits nonzero
+# if any suite failed or was skipped (tools/run-tests.sh). The recipe names
+# make through SUBMAKE, not $(MAKE): a recipe that mentions $(MAKE) runs even
+# under `make -n`, which would run every suite; this way `make -n test` only
+# prints it. So `make -j test` passes no job slots to the sub-makes: each
+# build step runs one job at a time, and GNU make 4.3 (Ubuntu, CI) prints
+# "make[1]: warning: jobserver unavailable: using -j1.  Add '+' to parent
+# make rule." That is expected. Adding '+' would make `make -n test` run the
+# suites. (macOS make 3.81 and GNU make 4.4 print nothing.)
+SUBMAKE := $(MAKE)
+test:
+	MAKE='$(SUBMAKE)' ODIN='$(ODIN)' SBCL='$(SBCL)' COLLECTION='$(COLLECTION)' \
+	  TEST_PKGS='$(TEST_PKGS)' tools/run-tests.sh
 
 clean:
 	rm -rf build

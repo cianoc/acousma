@@ -387,7 +387,7 @@ rec_desc := abi.Synth_Desc {
 	prepare       = proc "c" (state: rawptr, shared: rawptr) {},
 	start         = proc "c" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {},
 	process       = rec_process,
-	reset         = proc "c" (state: rawptr) {},
+	reset         = proc "c" (state: rawptr, shared: rawptr) {},
 }
 
 rec_process :: proc "c" (state: rawptr, shared: rawptr, ctx: ^abi.Process_Ctx) {
@@ -731,4 +731,25 @@ test_late_start_drops_frac :: proc(t: ^testing.T) {
 	if testing.expect_value(t, e.late_count, 1) {
 		testing.expect_value(t, e.late_out[0], Late{node_id = 1, late_by = 44})
 	}
+}
+
+// late_events counts every late event, including those dropped because
+// late_out was full (counted in late_dropped). Without rt_tick nothing drains
+// late_out, so its capacity (max_pending, 2 here) fills.
+@(test)
+test_late_events_counted_when_dropped :: proc(t: ^testing.T) {
+	e: Engine
+	engine_init(&e, {sample_rate = 48000, block_size = BS, num_outputs = 2, max_pending = 2})
+	defer engine_destroy(&e)
+	rt_process_block(&e)
+	rt_process_block(&e) // render time 128
+	for _ in 0 ..< 2 {
+		// Two late Sets per block for an unknown node (ignored, but still late).
+		testing.expect(t, rt_post(&e, Rt_Set{node_id = 99, time = 0}))
+		testing.expect(t, rt_post(&e, Rt_Set{node_id = 99, time = 1}))
+		rt_process_block(&e)
+	}
+	testing.expect_value(t, e.late_count, 2)
+	testing.expect_value(t, e.late_dropped, 2)
+	testing.expect_value(t, e.late_events, 4)
 }

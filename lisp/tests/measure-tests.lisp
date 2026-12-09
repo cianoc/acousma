@@ -184,20 +184,20 @@
 
 ;;; Each ugen's emitted code against its reference, bit for bit: the test
 ;;; wrapper at default parameters, with an event at sample 3000 setting every
-;;; :coef input to another in-range value; unranged :signal inputs read
-;;; TEST-INPUT-SIGNAL.
+;;; parameter (each ranged input) to another in-range value; unranged inputs
+;;; read TEST-INPUT-SIGNAL.
 
-(defparameter *event-values* '(("FREQ" . 2500d0) ("Q" . 3d0))
-  "The value each :coef input (by name) takes at the event.")
+(defparameter *event-values* '(("FREQ" . 2500d0) ("Q" . 3d0) ("WIDTH" . 0.25d0))
+  "The value each parameter (by name) takes at the event.")
 
-(defun check-ugen-matches-reference (ugen &key (frames 8192) (event-at 3000))
+(defun check-ugen-matches-reference (ugen &key (frames 8192) (event-at 3000) (ftz t))
   (at::with-scratch-synthdef-cache (cache)
     (let* ((meta (ac:ugen-metadata ugen))
            (inputs (getf meta :inputs))
            (x (test-input-signal frames))
            (events
              (loop for (name . spec) in inputs
-                   when (eq (getf spec :role) :coef)
+                   when (getf spec :range)
                      collect (let ((v (cdr (assoc (symbol-name name) *event-values*
                                                   :test #'string=)))
                                    (range (getf spec :range)))
@@ -211,7 +211,8 @@
            (let* ((num-in (am:synthdef-info-num-in (aref (am:library-defs lib) 0)))
                   (got (first (am:run-synthdef lib :frames frames
                                                    :inputs (loop repeat num-in collect x)
-                                                   :events events)))
+                                                   :events events
+                                                   :ftz ftz)))
                   (ref (funcall (getf meta :reference) 48000d0)))
              (is = frames (length got))
              (flet ((input-values (i)
@@ -220,7 +221,7 @@
                             for event = (find (intern (symbol-name name) :keyword) events
                                               :key #'second)
                             collect (cond ((and event (>= i event-at)) (third event))
-                                          ((or (eq (getf spec :role) :coef) (getf spec :range))
+                                          ((getf spec :range)
                                            (ac::ugen-input-default (cons name spec)))
                                           (t (aref x i))))))
                (let ((mismatches
@@ -240,6 +241,54 @@
 (define-test hpf-matches-reference (check-ugen-matches-reference 'hpf))
 (define-test bpf-matches-reference (check-ugen-matches-reference 'bpf))
 (define-test onepole-matches-reference (check-ugen-matches-reference 'onepole))
+
+;;; Flush-to-zero (engine/fpenv): the harness flushes subnormals for the length
+;;; of ah_start and ah_run, as the engine's threads do, and leaves the caller's
+;;; mode as it found it.
+
+(defun fp-modes ()
+  "SBCL's floating-point modes without the sticky exception flags, which any
+float operation may set."
+  (let ((m (copy-list (sb-int:get-floating-point-modes))))
+    (remf m :accrued-exceptions)
+    (remf m :current-exceptions)
+    m))
+
+(defun subnormal-count (v)
+  (count-if (lambda (x) (and (/= x 0d0) (< (abs x) least-positive-normalized-double-float))) v))
+
+(define-test harness-flushes-denormals
+  ;; Onepole at 20 Hz decays at 0.9974 per sample, so its output is subnormal
+  ;; only after ~270,000 samples (not within 1 s: the output is about 1e-56
+  ;; then). The tail is 8 s long, so the output crosses the subnormal range
+  ;; (2.2e-308 down to 5e-324) around samples 270,000 to 285,000.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'onepole :block-size 64))
+                                          :block-size 64))
+           (frames (* 8 48000))
+           (x (am:denormal-tail frames))
+           (modes-before (fp-modes))
+           (flush-before (am:ftz-enabled-p)))
+      (unwind-protect
+           (flet ((run (ftz)
+                    (first (am:run-synthdef lib :frames frames :inputs (list x)
+                                                :args '(:freq 20d0) :ftz ftz))))
+             (is = 0 (subnormal-count (run t)) "FTZ on: subnormal output samples")
+             (true (plusp (subnormal-count (run nil))) "FTZ off: no subnormal output at all")
+             ;; SBCL's own mode is the same before and after.
+             (false flush-before)
+             (false (am:ftz-enabled-p))
+             (is equal modes-before (fp-modes)))
+        (am:close-synthdef-library lib)))))
+
+(define-test ftz-keeps-reference-tests-exact
+  ;; The reference signals reach no subnormal, so flushing changes nothing:
+  ;; each ugen's output with FTZ on and with FTZ forced off is bit-equal to its
+  ;; Lisp reference, hence to each other. The engine-side MATCHES-REFERENCE and
+  ;; MATCHES-GOLDEN run with the engine's FTZ threads.
+  (dolist (ugen '(sin-osc saw pulse lpf hpf bpf onepole))
+    (check-ugen-matches-reference ugen :ftz t)
+    (check-ugen-matches-reference ugen :ftz nil)))
 
 (define-test subtraction-and-division-match
   ;; Audio-rate (saw) and control-rate operands, n-ary -, and / by a parameter.
@@ -692,6 +741,10 @@ FREQ/sr)."
     (is = 65536 (getf info :fft-size))))
 
 (define-test cost-is-measured
+  :description "The one absolute timing bound among the tests, kept as an explicit
+exception to \"tests assert ratios only\" (spec, Measurements, Cost): a
+loose sanity bound (cost below 10,000 ns per sample) that catches gross
+breakage such as a debug build or the wrong library."
   (with-measurement-cache
     (let ((ns (am:cost-ns-per-sample '(lpf :freq 1000) :frames 65536 :repeat 2)))
       (true (and (realp ns) (< 0 ns 10000)) "~A ns per sample" ns))))
@@ -790,3 +843,1537 @@ FREQ/sr)."
       (setf (aref x i) (sin (* 2 pi (/ (mod (* 300 i) 48000) 48000d0)))))
     (let ((got (am:alias-energy x 48000 300)))
       (true (< got -120) "pure 300 Hz sine alias energy ~A dB" got))))
+
+;;; Several synthdefs in one library (%BUILD-BATCH, BUILD-SYNTHDEFS's batch
+;;; builder).
+
+(defun define-batch-synthdefs ()
+  "Three synthdefs: the test tone, a sine with parameters, and a filter on an
+audio input. Returns their names."
+  (at::define-test-tone)
+  (ac:defsynth batch-sine ((freq 440d0) (amp 0.2d0))
+    (out 0 (* amp (sin-osc freq))))
+  (ac::define-synthdef 'batch-filter '((cutoff 1000d0) (q 0.707d0))
+                       '((out 0 (lpf (%input 0) cutoff q)))
+                       :internal t)
+  (list 'at::test-tone 'batch-sine 'batch-filter))
+
+(defparameter *batch-events*
+  '((at::test-tone (0 :cutoff 800d0) (17 :freq 330d0) (63 :q 2d0))
+    (batch-sine (0 :freq 550d0) (17 :amp 0.1d0) (63 :freq 660d0))
+    (batch-filter (0 :cutoff 2500d0) (17 :q 3d0) (63 :cutoff 400d0)))
+  "Parameter events for each synthdef of the batch test, at offsets 0, 17 and 63.")
+
+(define-test batch-matches-single-builds
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (define-batch-synthdefs))
+           (frames 96000)                 ; 2 s
+           (x (test-input-signal frames))
+           (batch (am:open-synthdef-library (ac::%build-batch names :block-size 64)
+                                            :block-size 64)))
+      (unwind-protect
+           (progn
+             (is = 3 (length (am:library-defs batch)))
+             (loop for name in names
+                   for def from 0
+                   for events = (rest (assoc name *batch-events*))
+                   for hash = (ac::synthdef-hash name 64)
+                   for info = (aref (am:library-defs batch) def)
+                   do (is string= hash (am:synthdef-info-name info))
+                      ;; In a cache of its own: in this one the hash is the batch's.
+                      (let ((single (am:open-synthdef-library
+                                     (let ((ac:*synthdef-cache-directory*
+                                             (merge-pathnames "singles/" cache)))
+                                       (ac:build-synthdef name :block-size 64))
+                                     :block-size 64)))
+                        (unwind-protect
+                             (flet ((render (lib def)
+                                      (am:run-synthdef lib :def def :frames frames :events events
+                                                           :inputs (loop repeat (am:synthdef-info-num-in info)
+                                                                         collect x))))
+                               (let ((want (render single 0))
+                                     (got (render batch def)))
+                                 (is = (length want) (length got))
+                                 (loop for w in want
+                                       for g in got
+                                       for mismatches = (loop for i below frames
+                                                              count (/= (ac::double-bits (aref w i))
+                                                                        (ac::double-bits (aref g i))))
+                                       do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
+                                          (true (> (reduce #'max g :key #'abs) 0.01d0)
+                                                "~A output is silent" name))))
+                          (am:close-synthdef-library single)))))
+        (am:close-synthdef-library batch)))))
+
+;;; Batched builds (BUILD-SYNTHDEFS): the uncached hashes of one call go
+;;; into one library; if it fails, each is built on its own.
+
+(defun define-batch-five ()
+  "Five synthdefs of distinct hashes: DEFINE-BATCH-SYNTHDEFS's three and two
+more. Returns their names."
+  (append (define-batch-synthdefs)
+          (progn
+            (ac:defsynth batch-pulse ((freq 300d0) (amp 0.2d0))
+              (out 0 (* amp (pulse freq 0.3d0))))
+            (ac:defsynth batch-hpf ((freq 110d0) (cutoff 600d0) (q 1d0))
+              (out 0 (list (* 0.3d0 (hpf (saw freq) cutoff q)) (* 0.2d0 (sin-osc cutoff)))))
+            (list 'batch-pulse 'batch-hpf))))
+
+(defparameter *batch-five-events*
+  (append *batch-events*
+          '((batch-pulse (0 :freq 450d0) (17 :amp 0.1d0) (63 :freq 330d0))
+            (batch-hpf (0 :cutoff 900d0) (17 :q 2d0) (63 :freq 220d0))))
+  "Parameter events for each synthdef of DEFINE-BATCH-FIVE, at offsets 0, 17 and 63.")
+
+(defun render-batch-def (lib hash name frames)
+  "The outputs of the descriptor HASH of LIB over FRAMES frames, with NAME's
+events of *BATCH-FIVE-EVENTS* and TEST-INPUT-SIGNAL on every input; NIL if
+LIB holds no descriptor HASH."
+  (let ((def (position hash (am:library-defs lib) :key #'am:synthdef-info-name
+                                                  :test #'string=)))
+    (and def
+         (let ((x (test-input-signal frames)))
+           (am:run-synthdef lib :def def :frames frames
+                                :events (rest (assoc name *batch-five-events*))
+                                :inputs (loop repeat (am:synthdef-info-num-in
+                                                      (aref (am:library-defs lib) def))
+                                              collect x))))))
+
+(defmacro with-harness-library ((var path) &body body)
+  `(let ((,var (am:open-synthdef-library ,path :block-size 64)))
+     (unwind-protect (progn ,@body)
+       (am:close-synthdef-library ,var))))
+
+(defun check-renders-like-singles (names results cache frames)
+  "Checks that each (library hash) of RESULTS, BUILD-SYNTHDEFS's for NAMES,
+holds NAMES's hash and renders FRAMES frames bit for bit like a single build
+of it in a cache of its own (under CACHE), and not silently."
+  (let ((singles (let ((ac:*synthdef-cache-directory* (merge-pathnames "singles/" cache)))
+                   (mapcar (lambda (name) (ac:build-synthdef name :block-size 64)) names))))
+    (loop for name in names
+          for (library hash) in results
+          for single in singles
+          do (is string= (ac::synthdef-hash name 64) hash)
+             (with-harness-library (batch library)
+               (with-harness-library (one single)
+                 (let ((want (render-batch-def one hash name frames))
+                       (got (render-batch-def batch hash name frames)))
+                   (true got "~A: the batch library holds no descriptor ~A" name hash)
+                   (true want "~A: the single library holds no descriptor ~A" name hash)
+                   (when (and got want)
+                     (is = (length want) (length got))
+                     (loop for w in want
+                           for g in got
+                           for mismatches = (loop for i below frames
+                                                  count (/= (ac::double-bits (aref w i))
+                                                            (ac::double-bits (aref g i))))
+                           do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
+                              (true (> (reduce #'max g :key #'abs) 0.01d0)
+                                    "~A output is silent" name)))))))))
+
+(define-test batch-build-five
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (define-batch-five))
+           (frames 96000)               ; 2 s
+           (before (getf (ac:build-statistics) :builds))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 4)))
+      (is = 1 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (ac:build-statistics) :builds) before))
+      (is = 5 (length results))
+      (is = 1 (length (remove-duplicates (mapcar #'first results) :test #'equal))
+          "the five do not share one library")
+      (check-renders-like-singles names results cache frames))))
+
+(define-test batch-build-split
+  ;; :SPLIT T at 2 jobs: four uncached synthdefs in two batches of two.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (subseq (define-batch-five) 1))
+           (before (getf (ac:build-statistics) :builds))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 2 :split t))
+           (libraries (remove-duplicates (mapcar #'first results) :test #'equal)))
+      (is = 2 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (ac:build-statistics) :builds) before))
+      (is = 4 (length results))
+      (is = 2 (length libraries) "~D libraries" (length libraries))
+      (dolist (library libraries)
+        (is = 2 (count library results :key #'first :test #'equal)))
+      ;; Contiguous runs, in the order of NAMES.
+      (is equal (first (first results)) (first (second results)))
+      (is equal (first (third results)) (first (fourth results)))
+      (check-renders-like-singles names results cache 48000))))
+
+(define-test batch-build-default-is-one-batch
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (subseq (define-batch-five) 1))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 2)))
+      (is = 4 (length results))
+      (is = 1 (length (remove-duplicates (mapcar #'first results) :test #'equal))))))
+
+(define-test batch-cache-hit
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((names (define-batch-five))
+           (results (ac:build-synthdefs names :block-size 64 :jobs 4))
+           (library (first (first results)))
+           (before (getf (ac:build-statistics) :builds)))
+      (loop for name in names
+            for (nil hash) in results
+            do (multiple-value-bind (path got-hash) (ac:build-synthdef name :block-size 64)
+                 (is equal library path "~A: not the batch library" name)
+                 (is string= hash got-hash)))
+      (is equal results (ac:build-synthdefs names :block-size 64 :jobs 4))
+      (is = 0 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (ac:build-statistics) :builds) before)))))
+
+(defun broken-source-hook (name)
+  "Test only (ACOUSMA::*SYNTHDEF-SOURCE-HOOK*): BATCH-BROKEN's Odin does not
+compile (an undeclared identifier)."
+  (and (eq name 'batch-broken)
+       (format nil "batch_broken_probe := batch_no_such_identifier~%")))
+
+(define-test batch-fallback-one-broken
+  (at::with-scratch-synthdef-cache (cache)
+    (unwind-protect
+         (let* ((ac::*synthdef-source-hook* #'broken-source-hook)
+                (good (subseq (define-batch-five) 1)) ; four: test-tone left out
+                (names (progn
+                         (ac::define-synthdef 'batch-broken '((freq 200d0))
+                                              '((out 0 (* 0.125d0 (saw freq))))
+                                              :internal t)
+                         (append (subseq good 0 2) '(batch-broken) (subseq good 2))))
+                (before (getf (ac:build-statistics) :builds))
+                (c (progn
+                     (ac:reset-build-statistics)
+                     (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 4) nil)
+                       (ac:synth-build-errors (e) e)))))
+           ;; The batch, then each of the five on its own, at most 4 at once.
+           (is = 6 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
+               (- (getf (ac:build-statistics) :builds) before))
+           (true (<= (getf (ac:build-statistics) :max-concurrent) 4)
+                 "max concurrent ~D" (getf (ac:build-statistics) :max-concurrent))
+           (true c "no synth-build-errors")
+           (when c
+             (let ((failures (ac:synth-build-errors-failures c)))
+               (is equal '(batch-broken) (mapcar #'ac:synth-build-error-name failures))
+               (true (search "batch_no_such_identifier"
+                             (ac:synth-build-error-output (first failures))))))
+           ;; The four are cached, each in its own library, and render.
+           (let ((before (getf (ac:build-statistics) :builds)))
+             (dolist (name good)
+               (multiple-value-bind (path hash) (ac:build-synthdef name :block-size 64)
+                 (true (search hash (namestring path)) "~A: ~A is not its own library" name path)
+                 (with-harness-library (lib path)
+                   (let ((outs (render-batch-def lib hash name 4800)))
+                     (true outs "~A: no descriptor ~A" name hash)
+                     (true (some (lambda (o) (> (reduce #'max o :key #'abs) 0.01d0)) outs)
+                           "~A output is silent" name)))))
+             (is = 0 (- (getf (ac:build-statistics) :builds) before))))
+      (remhash 'batch-broken ac::*synthdefs*))))
+
+;;; Unary minus and reciprocal: sign flip and 1 / x, bit for bit.
+
+(defun run-unary-synthdef (name params body &key inputs args events (frames 64) (start-offset 0))
+  "Defines the internal synthdef NAME, builds it and runs it in the harness."
+  (ac::define-synthdef name params body :internal t)
+  (let ((lib (am:open-synthdef-library (ac:build-synthdef name :block-size 64) :block-size 64)))
+    (unwind-protect (am:run-synthdef lib :frames frames :inputs inputs :args args :events events
+                                         :start-offset start-offset)
+      (am:close-synthdef-library lib))))
+
+(define-test unary-minus-and-reciprocal
+  (at::with-scratch-synthdef-cache (cache)
+    ;; On an audio signal: (- x) and (/ x) are (- x) and (/ 1d0 x) in Lisp.
+    ;; (A zero sample is left out: the harness, like the engine, sums outputs
+    ;; into a zeroed bus, and 0 + -0 is +0. Signed zeros are checked below.)
+    (let* ((frames 4096)
+           (x (test-input-signal frames))
+           (outs (run-unary-synthdef 'unary-audio '()
+                                     '((out 0 (list (- (%input 0)) (/ (%input 0)))))
+                                     :inputs (list x) :frames frames))
+           (checked 0))
+      (is = 2 (length outs))
+      (dotimes (i frames)
+        (let ((v (aref x i)))
+          (unless (zerop v)
+            (incf checked)
+            (is = (ac::double-bits (- v)) (ac::double-bits (aref (first outs) i))
+                "-x differs at sample ~D" i)
+            (is = (ac::double-bits (/ 1d0 v)) (ac::double-bits (aref (second outs) i))
+                "1/x differs at sample ~D" i))))
+      (true (> checked (* 0.9 frames)) "only ~D samples checked" checked))
+    ;; On a control-rate parameter: the same.
+    (let ((outs (run-unary-synthdef 'unary-control '((a 0.3d0))
+                                    '((out 0 (list (- a) (/ a)))) :args '(:a 0.3d0))))
+      (is = (ac::double-bits (- 0.3d0)) (ac::double-bits (aref (first outs) 10)))
+      (is = (ac::double-bits (/ 1d0 0.3d0)) (ac::double-bits (aref (second outs) 10))))
+    ;; On constants: a sign flip, not 0 - x.
+    (let ((outs (run-unary-synthdef 'unary-consts '()
+                                    '((out 0 (list (- 1.5d0) (/ 4d0) (- -2d0)))))))
+      (is = -1.5d0 (aref (first outs) 0))
+      (is = 0.25d0 (aref (second outs) 0))
+      (is = 2d0 (aref (third outs) 0)))
+    ;; Signed zeros, seen through division: (- 0d0) is -0d0 (so x / it is -inf
+    ;; for x = 1) and (- -0d0) is +0d0 (+inf); and a zero sample negates to -0d0.
+    (let* ((ninf (ac::double-bits sb-ext:double-float-negative-infinity))
+           (pinf (ac::double-bits sb-ext:double-float-positive-infinity))
+           (ones (make-array 64 :element-type 'double-float :initial-element 1d0))
+           (zeros (make-array 64 :element-type 'double-float :initial-element 0d0))
+           (outs (run-unary-synthdef 'unary-zeros '()
+                                     '((out 0 (list (/ (%input 0) (- 0d0)) (/ (%input 1) (- -0d0))
+                                                    (/ 1d0 (- (%input 0))))))
+                                     :inputs (list ones ones))))
+      (is = ninf (ac::double-bits (aref (first outs) 0)))
+      (is = pinf (ac::double-bits (aref (second outs) 0)))
+      (is = (ac::double-bits (/ 1d0 -1d0)) (ac::double-bits (aref (third outs) 0)))
+      (let ((outs (run-unary-synthdef 'unary-zero-sample '()
+                                      '((out 0 (/ 1d0 (- (%input 0)))))
+                                      :inputs (list zeros))))
+        (is = ninf (ac::double-bits (aref (first outs) 0)))))))
+
+;;; The expression language through the harness: every operator's Odin is
+;;; bit-equal to the same expression evaluated in Lisp (SBCL's FFLOOR, SIN,
+;;; ... on doubles call the libm the emitted code links).
+
+(defun sweep-signal (frames)
+  "A sine sweep through -3 to 3 (amplitude 3), about 50 Hz rising to 1 kHz."
+  (let ((x (make-array frames :element-type 'double-float)))
+    (dotimes (i frames x)
+      (let ((time (/ i 48000d0)))
+        (setf (aref x i) (* 3d0 (sin (* 2 pi (+ (* 50d0 time) (* 0.5d0 (/ 950d0 0.085d0) time time))))))))))
+
+(defun ramp-signal (frames)
+  "From 0 to 10 in FRAMES samples, starting at exactly 0."
+  (let ((x (make-array frames :element-type 'double-float)))
+    (dotimes (i frames x)
+      (setf (aref x i) (/ (* 10d0 i) (1- frames))))))
+
+(defun bool-double (x) (if x 1d0 0d0))
+
+;;; IEEE 754-2019 minimum and maximum: NaN if either input is NaN, -0 below
+;;; +0, independent of argument order. (Not SBCL's MIN and MAX.)
+
+(defun ieee-extremum (a b minimum)
+  (cond ((or (sb-ext:float-nan-p a) (sb-ext:float-nan-p b)) (+ a b))
+        ((and (zerop a) (zerop b))
+         ;; -0 is below +0: min is -0 if either is, max is +0 if either is.
+         (let ((a- (minusp (float-sign a))) (b- (minusp (float-sign b))))
+           (if (if minimum (or a- b-) (and a- b-)) -0d0 0d0)))
+        (minimum (if (< a b) a b))
+        (t (if (> a b) a b))))
+
+(defun ieee-min (a b) (ieee-extremum a b t))
+(defun ieee-max (a b) (ieee-extremum a b nil))
+
+(defparameter *operator-reference-table*
+  ;; (name arity lisp-function signals), signals :sweep or :ramp
+  `((min 2 ,#'ieee-min)
+    (max 2 ,#'ieee-max)
+    (abs 1 ,#'abs)
+    (floor 1 ,#'ffloor)
+    (sqrt 1 ,#'sqrt :ramp)
+    (sin 1 ,#'sin)
+    (cos 1 ,#'cos)
+    (tan 1 ,#'tan)
+    (exp 1 ,#'exp)
+    (log 1 ,(lambda (x) (sb-int:with-float-traps-masked (:divide-by-zero :invalid) (log x))) :ramp)
+    (< 2 ,(lambda (a b) (bool-double (< a b))))
+    (<= 2 ,(lambda (a b) (bool-double (<= a b))))
+    (> 2 ,(lambda (a b) (bool-double (> a b))))
+    (>= 2 ,(lambda (a b) (bool-double (>= a b))))
+    (= 2 ,(lambda (a b) (bool-double (= a b))))
+    (/= 2 ,(lambda (a b) (bool-double (/= a b))))))
+
+(defun check-expression-operator (name arity fn signals)
+  (let* ((frames 4096)
+         (sweep (sweep-signal frames))
+         (noise (coerce (am:white-noise frames :seed 11) '(simple-array double-float (*))))
+         (inputs (cond ((eq signals :ramp) (list (ramp-signal frames)))
+                       ((= arity 1) (list sweep))
+                       (t (list sweep noise))))
+         (body `((out 0 (,name ,@(loop for i below arity collect `(%input ,i))))))
+         (synth (intern (format nil "EXPR-~A" name) :acousma/tests))
+         (outs (run-unary-synthdef synth '() body :inputs inputs :frames frames))
+         (mismatches '()))
+    (dotimes (i frames)
+      (let ((want (+ 0d0 (sb-int:with-float-traps-masked (:divide-by-zero :invalid :overflow :inexact)
+                           (apply fn (mapcar (lambda (x) (aref x i)) inputs)))))
+            (got (aref (first outs) i)))
+        (unless (= (ac::double-bits want) (ac::double-bits got))
+          (push (list i want got) mismatches))))
+    (true (null mismatches) "~A: ~D samples differ, first ~S" name (length mismatches)
+          (car (last mismatches)))
+    ;; Binary operators also on a signal against itself (equal operands).
+    (when (and (= arity 2) (not (eq signals :ramp)))
+      (let* ((outs (run-unary-synthdef synth '() `((out 0 (,name (%input 0) (%input 1))))
+                                       :inputs (list sweep sweep) :frames frames)))
+        (dotimes (i frames)
+          (is = (ac::double-bits (+ 0d0 (funcall fn (aref sweep i) (aref sweep i))))
+              (ac::double-bits (aref (first outs) i))
+              "~A of equal operands differs at sample ~D" name i))))))
+
+(define-test expression-operators-match-lisp
+  (at::with-scratch-synthdef-cache (cache)
+    (loop for (name arity fn signals) in *operator-reference-table*
+          do (check-expression-operator name arity fn signals))))
+
+(define-test expression-operators-on-control-and-const
+  ;; The same operators on a parameter (computed in UPDATE) and on
+  ;; constants (computed by the emitted code in LOAD, not folded in Lisp).
+  (at::with-scratch-synthdef-cache (cache)
+    (let ((outs (run-unary-synthdef 'expr-control '((a 0.3d0) (b -1.25d0))
+                                    '((out 0 (list (sin a) (min a b) (< b a) (floor b)
+                                                   (log a) (if (> a b) a b) (sample-rate))))
+                                    :args '(:a 0.3d0 :b -1.25d0))))
+      (flet ((is-bits (want out)
+               (is = (ac::double-bits want) (ac::double-bits (aref out 10)))))
+        (is-bits (sin 0.3d0) (first outs))
+        (is-bits (min 0.3d0 -1.25d0) (second outs))
+        (is-bits 1d0 (third outs))
+        (is-bits -2d0 (fourth outs))
+        (is-bits (log 0.3d0) (fifth outs))
+        (is-bits 0.3d0 (sixth outs))
+        (is-bits 48000d0 (seventh outs))))
+    (let ((outs (run-unary-synthdef 'expr-consts '()
+                                    '((out 0 (list (exp 1d0) (sqrt 2d0) (max -1d0 pi) (>= 2d0 2d0)
+                                                   (if 0d0 1d0 7d0) (if -0d0 1d0 7d0)
+                                                   (+ pi 1d0)))))))
+      (flet ((is-bits (want out)
+               (is = (ac::double-bits want) (ac::double-bits (aref out 3)))))
+        (is-bits (exp 1d0) (first outs))
+        (is-bits (sqrt 2d0) (second outs))
+        (is-bits pi (third outs))
+        (is-bits 1d0 (fourth outs))
+        (is-bits 7d0 (fifth outs))
+        (is-bits 7d0 (sixth outs))
+        (is-bits (+ pi 1d0) (seventh outs))))))
+
+(define-test let-through-the-harness
+  (at::with-scratch-synthdef-cache (cache)
+    ;; A let variable shadows the parameter x; let* sees earlier bindings; let
+    ;; does not (it sees the parameter).
+    (let ((outs (run-unary-synthdef 'let-shadow '((x 2d0))
+                                    '((out 0 (list (let ((x 5d0)) (* x 3d0))
+                                                   (* x 3d0)
+                                                   (let* ((x 5d0) (y (+ x 1d0))) y)
+                                                   (let ((x 5d0) (y (+ x 1d0))) y))))
+                                    :args '(:x 2d0))))
+      (is = 15d0 (aref (first outs) 0))
+      (is = 6d0 (aref (second outs) 0))
+      (is = 6d0 (aref (third outs) 0))
+      (is = 3d0 (aref (fourth outs) 0)))))
+
+(define-test if-selects-per-sample
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((nan (sb-kernel:make-double-float -524288 0))
+           (cond-in (make-array 64 :element-type 'double-float :initial-element 0d0))
+           (a (make-array 64 :element-type 'double-float :initial-element 1d0))
+           (b (make-array 64 :element-type 'double-float :initial-element 2d0)))
+      (setf (aref cond-in 1) 1d0 (aref cond-in 2) -3d0 (aref cond-in 3) nan
+            (aref cond-in 4) -0d0)
+      (let ((out (first (run-unary-synthdef 'if-per-sample '()
+                                            '((out 0 (if (%input 0) (%input 1) (%input 2))))
+                                            :inputs (list cond-in a b)))))
+        ;; 0 -> b; 1, -3 -> a; NaN != 0 -> a; -0 -> b.
+        (is = 2d0 (aref out 0))
+        (is = 1d0 (aref out 1))
+        (is = 1d0 (aref out 2))
+        (is = 1d0 (aref out 3))
+        (is = 2d0 (aref out 4))))
+    ;; Ordered comparisons on NaN are false; /= is true.
+    (let* ((nan (sb-kernel:make-double-float -524288 0))
+           (n (make-array 64 :element-type 'double-float :initial-element nan))
+           (one (make-array 64 :element-type 'double-float :initial-element 1d0))
+           (outs (run-unary-synthdef 'nan-compare '()
+                                     '((out 0 (list (< (%input 0) (%input 1)) (<= (%input 0) (%input 1))
+                                                    (> (%input 0) (%input 1)) (>= (%input 0) (%input 1))
+                                                    (= (%input 0) (%input 1)) (/= (%input 0) (%input 1)))))
+                                     :inputs (list n one))))
+      (is equal '(0d0 0d0 0d0 0d0 0d0 1d0) (mapcar (lambda (o) (aref o 0)) outs)))))
+
+(defun check-untaken-branch (name gate-at &optional (saw 'saw))
+  "Renders (if gate (SAW 100) 0) with gate 0 until sample GATE-AT, then 1.
+Checks it against a saw run from sample 0 (SAW's reference) and returns the
+output."
+  (let* ((frames 9600)
+         (out (first (run-unary-synthdef name '((gate 0d0))
+                                         `((out 0 (if gate (,saw 100d0) 0d0)))
+                                         :frames frames
+                                         :events (list (list gate-at :gate 1d0)))))
+         (ref (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
+         (mismatches '()))
+    (true (ac:ugen-metadata saw))
+    (dotimes (i frames)
+      (let* ((saw (funcall ref (list 100d0)))
+             (want (if (< i gate-at) 0d0 saw)))
+        (unless (= (ac::double-bits want) (ac::double-bits (aref out i)))
+          (push i mismatches))))
+    (true (null mismatches) "~D samples differ, first ~D" (length mismatches)
+          (car (last mismatches)))
+    out))
+
+(define-test if-untaken-branch-advances
+  ;; Both branches run every sample (SuperCollider semantics): with the gate
+  ;; at 0 the saw's phase still advances, so from the gate sample on the
+  ;; output is a saw that has run since sample 0, not one starting at phase 0.
+  (at::with-scratch-synthdef-cache (cache)
+    (check-untaken-branch 'if-saw-4800 4800)
+    ;; At sample 4850 the saw has run 4850 * 100 / 48000 periods: its phase is
+    ;; about 0.104, so its output is about -0.79, not the -1 of a fresh saw.
+    (let ((out (check-untaken-branch 'if-saw-4850 4850)))
+      (true (> (aref out 4850) -0.9d0) "the saw restarted at phase 0: ~S" (aref out 4850)))))
+
+(define-test min-max-are-ieee-minimum-maximum
+  ;; Every ordered pair of {NaN, +inf, -inf, +0, -0, 1, -1}, fed through
+  ;; harness inputs (nothing is folded). Channel 0 is the result, channel 1 is
+  ;; 1 / result, which tells -0 from +0 (the output bus sums into +0). The
+  ;; emitted code returns a + b for NaN inputs, so the NaN payload is not
+  ;; canonical: NaN-ness is asserted, every other value bit for bit.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((nan (sb-kernel:make-double-float -524288 0))
+           (values (list nan sb-ext:double-float-positive-infinity
+                         sb-ext:double-float-negative-infinity 0d0 -0d0 1d0 -1d0))
+           (pairs (loop for a in values append (loop for b in values collect (cons a b))))
+           (n (length pairs))
+           (xa (make-array 64 :element-type 'double-float :initial-element 0d0))
+           (xb (make-array 64 :element-type 'double-float :initial-element 0d0)))
+      (loop for (a . b) in pairs for i from 0 do (setf (aref xa i) a (aref xb i) b))
+      (dolist (name '(min max))
+        (let ((outs (run-unary-synthdef (intern (format nil "IEEE-~A" name) :acousma/tests) '()
+                                        `((out 0 (list (,name (%input 0) (%input 1))
+                                                       (/ 1d0 (,name (%input 0) (%input 1))))))
+                                        :inputs (list xa xb)))
+              (fn (if (eq name 'min) #'ieee-min #'ieee-max)))
+          (loop for (a . b) in pairs for i below n
+                for want = (sb-int:with-float-traps-masked (:invalid :divide-by-zero :overflow :inexact)
+                             (funcall fn a b))
+                do (flet ((same (w g what)
+                            (if (sb-ext:float-nan-p w)
+                                (true (sb-ext:float-nan-p g) "~A ~S ~S: ~A should be NaN, is ~S" name a b what g)
+                                (is = (ac::double-bits (+ 0d0 w)) (ac::double-bits g)
+                                    "~A ~S ~S: ~A" name a b what))))
+                     (same want (aref (first outs) i) "result")
+                     (same (sb-int:with-float-traps-masked (:invalid :divide-by-zero :overflow :inexact)
+                             (/ 1d0 want))
+                           (aref (second outs) i) "reciprocal"))))))
+    ;; The signs of zero, spelled out.
+    (is = (ac::double-bits -0d0) (ac::double-bits (ieee-min 0d0 -0d0)))
+    (is = (ac::double-bits -0d0) (ac::double-bits (ieee-min -0d0 0d0)))
+    (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max 0d0 -0d0)))
+    (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max -0d0 0d0)))))
+
+;;; Three-phase init (Task 8): LOAD builds the initial state image in Shared,
+;;; PREPARE and RESET copy it, START runs UPDATE only for the parameters its
+;;; arguments change.
+
+(defun bit-mismatches (got want &key (from 0))
+  "(index got want) for every sample of GOT and WANT from FROM that differ in bits."
+  (loop for i from from below (length want)
+        unless (= (ac::double-bits (aref got i)) (ac::double-bits (aref want i)))
+          collect (list i (aref got i) (aref want i))))
+
+(defun check-bit-equal (got want what)
+  (is = (length want) (length got) "~A: lengths" what)
+  (let ((m (bit-mismatches got want)))
+    (true (null m) "~A: ~D samples differ, first ~S" what (length m) (first m))))
+
+(define-test start-without-args-is-image
+  (with-test-tone-library (lib 64)
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst)
+      (true (am:state-equals-image-p inst) "start with no arguments changed the state"))
+    ;; Arguments equal to the defaults leave the image as it is.
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst :args '(:freq 220d0 :cutoff 1000d0 :q 0.707d0 :amp 0.25d0))
+      (true (am:state-equals-image-p inst) "start with the defaults changed the state"))
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst :args '(:cutoff 2000d0))
+      (false (am:state-equals-image-p inst) "a changed cutoff left the image as it was"))))
+
+(define-test start-args-equal-defaults
+  (with-test-tone-library (lib 64)
+    (let* ((info (aref (am:library-defs lib) 0))
+           (defaults (loop for (name default) in (am:synthdef-info-params info)
+                           append (list (intern (string-upcase name) :keyword) default)))
+           (events '((1000 :cutoff 3000d0) (2000 :freq 330d0)))
+           (none (am:run-synthdef lib :frames 4096 :events events))
+           (given (am:run-synthdef lib :frames 4096 :args defaults :events events)))
+      (is = 4 (/ (length defaults) 2))
+      (loop for a in none for b in given for c from 0
+            do (check-bit-equal b a (format nil "channel ~D" c))))))
+
+(define-test reset-restores-image
+  (with-test-tone-library (lib 64)
+    (am:with-synthdef-instance (inst lib)
+      (am:start-synthdef-instance inst :args '(:freq 330d0))
+      (am:render-synthdef-instance inst :frames 1000 :events '((300 :cutoff 3000d0) (700 :q 2d0)))
+      (false (am:state-equals-image-p inst) "rendering left the state at the image")
+      (am:reset-synthdef-instance inst)
+      (true (am:state-equals-image-p inst) "reset did not restore the image"))))
+
+(define-test reused-instance-matches-fresh
+  ;; Reset, start and render a used instance: bit-equal to a fresh one
+  ;; (prepare, start, render) with the same arguments and events.
+  (with-test-tone-library (lib 64)
+    (let ((args '(:freq 275d0 :q 1.5d0))
+          (events '((500 :cutoff 2500d0) (1700 :amp 0.5d0))))
+      (am:with-synthdef-instance (inst lib)
+        (am:start-synthdef-instance inst :args '(:freq 440d0 :cutoff 500d0) :start-offset 37)
+        (am:render-synthdef-instance inst :frames 3000 :events '((100 :q 3d0) (900 :freq 90d0)))
+        (am:reset-synthdef-instance inst)
+        (am:start-synthdef-instance inst :args args :start-offset 10)
+        (let ((reused (am:render-synthdef-instance inst :frames 4096 :events events))
+              (fresh (am:run-synthdef lib :frames 4096 :args args :events events :start-offset 10)))
+          (true (> (reduce #'max (first fresh) :key #'abs) 0.01d0) "the fresh render is silent")
+          (loop for a in fresh for b in reused for c from 0
+                do (check-bit-equal b a (format nil "channel ~D" c))))))))
+
+(defun two-group-reference (frames &key args events (start-offset 0))
+  "TWO-GROUP-PROBE by the ugens' Lisp references: 0 before START-OFFSET,
+then a and b from ARGS (else their defaults), set by EVENTS (position a
+sample from the start of the run, after START-OFFSET)."
+  (let ((want (make-array frames :element-type 'double-float :initial-element 0d0))
+        (saw (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
+        (lpf (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
+        (a (getf args :a 100d0))
+        (b (getf args :b 200d0)))
+    (loop for i from start-offset below frames
+          do (loop for (pos param value) in events
+                   when (= pos i) do (ecase param (:a (setf a value)) (:b (setf b value))))
+             (setf (aref want i)
+                   (funcall lpf (list (funcall saw (list (* a 2d0))) (+ (* a 3d0) b) 0.5d0))))
+    want))
+
+(defmacro with-two-group-probe ((lib) &body body)
+  `(at::with-scratch-synthdef-cache (cache)
+     (at::define-two-group-probe)
+     (let ((,lib (am:open-synthdef-library (ac:build-synthdef 'at::two-group-probe :block-size 64)
+                                           :block-size 64)))
+       (unwind-protect (progn ,@body)
+         (am:close-synthdef-library ,lib)))))
+
+(define-test update-groups-through-events
+  ;; (lpf (saw (* a 2)) (+ (* a 3) b) 0.5): the {a} group feeds the {a, b}
+  ;; group. Events on each parameter, against the ugens' Lisp references.
+  (with-two-group-probe (lib)
+    (let* ((frames 6000)
+           (events '((1000 :a 150d0) (2500 :b 700d0) (4000 :a 80d0) (4000 :b 300d0) (4001 :a 60d0)))
+           (got (first (am:run-synthdef lib :frames frames :events events))))
+      (true (> (reduce #'max got :key #'abs) 0.05d0) "the output is silent")
+      (check-bit-equal got (two-group-reference frames :events events) "two-group-probe"))))
+
+(define-test start-arguments-against-reference
+  ;; START runs UPDATE only for arguments that differ from their defaults:
+  ;; b alone (the {a, b} group), a alone (both groups, {a} first) and both.
+  ;; Fresh and reused instances, with a start offset, against the references.
+  (with-two-group-probe (lib)
+    (let ((frames 4000)
+          (offset 37)
+          (events '((2000 :b 300d0))))
+      (dolist (args '((:b 700d0) (:a 150d0) (:a 150d0 :b 700d0)))
+        (let ((want (two-group-reference frames :args args :events events :start-offset offset))
+              (fresh (first (am:run-synthdef lib :frames frames :args args :events events
+                                                 :start-offset offset)))
+              (reused (am:with-synthdef-instance (inst lib)
+                        (am:start-synthdef-instance inst :args '(:a 90d0 :b 1000d0) :start-offset 5)
+                        (am:render-synthdef-instance inst :frames 1500 :events '((700 :a 120d0)))
+                        (am:reset-synthdef-instance inst)
+                        (am:start-synthdef-instance inst :args args :start-offset offset)
+                        (first (am:render-synthdef-instance inst :frames frames :events events)))))
+          (true (> (reduce #'max fresh :key #'abs) 0.05d0) "~S: the output is silent" args)
+          (check-bit-equal fresh want (format nil "fresh ~S" args))
+          (check-bit-equal reused want (format nil "reused ~S" args)))))))
+
+(define-test start-argument-signed-zero
+  ;; Arguments are compared with the default in bits: -0 against a +0
+  ;; default (and the reverse) runs UPDATE, so 1 / z is -inf (+inf).
+  (at::with-scratch-synthdef-cache (cache)
+    (loop for (name default arg want) in
+          `((recip-plus-zero 0d0 -0d0 ,sb-ext:double-float-negative-infinity)
+            (recip-minus-zero -0d0 0d0 ,sb-ext:double-float-positive-infinity))
+          do (let ((given (first (run-unary-synthdef name `((z ,default)) '((out 0 (/ 1d0 z)))
+                                                     :args (list :z arg))))
+                   (none (first (run-unary-synthdef name `((z ,default)) '((out 0 (/ 1d0 z)))))))
+               (true (every (lambda (x) (eql x want)) given) "~A: ~S" name (aref given 0))
+               (true (every (lambda (x) (eql x (- want))) none) "~A without arguments: ~S"
+                     name (aref none 0))))))
+
+;;; Multichannel expansion (Task 9): every expanded output is bit-equal to
+;;; the same arithmetic in Lisp. (The engine and the harness sum outputs
+;;; into a zeroed bus, so an expected -0 is compared as +0.)
+
+(defun noise-input (frames seed)
+  (coerce (am:white-noise frames :seed seed) '(simple-array double-float (*))))
+
+(defun as-bus (vector)
+  "VECTOR as a bus holds it: 0 + x."
+  (map '(simple-array double-float (*)) (lambda (x) (+ 0d0 x)) vector))
+
+(defun check-outputs (got wants what)
+  (is = (length wants) (length got) "~A: number of outputs" what)
+  (loop for g in got for w in wants for c from 0
+        do (check-bit-equal g (as-bus w) (format nil "~A, channel ~D" what c))))
+
+(defun reference-run (ugen frames input-fn)
+  "UGEN's Lisp reference over FRAMES samples, the inputs at sample i being
+(FUNCALL INPUT-FN i)."
+  (let ((ref (funcall (getf (ac:ugen-metadata ugen) :reference) 48000d0))
+        (y (make-array frames :element-type 'double-float)))
+    (dotimes (i frames y)
+      (setf (aref y i) (funcall ref (funcall input-fn i))))))
+
+(defun scaled (k vector)
+  (map '(simple-array double-float (*)) (lambda (x) (* k x)) vector))
+
+(define-test expand-list
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 4096)
+           (outs (run-unary-synthdef 'expand-list '() '((out 0 (* (list 1 2) (sin-osc 440))))
+                                     :frames frames))
+           (sine (reference-run 'sin-osc frames (constantly '(440d0)))))
+      (true (> (reduce #'max sine :key #'abs) 0.9d0))
+      (check-outputs outs (list (scaled 1d0 sine) (scaled 2d0 sine)) "expand-list"))))
+
+(define-test expand-wraps
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 2048)
+           (inputs (loop for seed from 1 to 5 collect (noise-input frames seed)))
+           (outs (run-unary-synthdef 'expand-wraps '()
+                                     '((out 0 (+ (list (%input 0) (%input 1) (%input 2))
+                                                 (list (%input 3) (%input 4)))))
+                                     :inputs inputs :frames frames)))
+      (destructuring-bind (a b c x y) inputs
+        (flet ((plus (u v) (map '(simple-array double-float (*)) #'+ u v)))
+          (check-outputs outs (list (plus a x) (plus b y) (plus c x)) "expand-wraps"))))))
+
+(define-test expand-nested
+  (at::with-scratch-synthdef-cache (cache)
+    (let ((outs (run-unary-synthdef 'expand-nested '()
+                                    '((out 0 (chan (* (list 1 (list 2 3)) 10) 0))
+                                      (out 1 (chan (* (list 1 (list 2 3)) 10) 1))))))
+      (check-outputs outs
+                     (loop for k in '(1d0 2d0 3d0)
+                           collect (make-array 64 :element-type 'double-float
+                                                  :initial-element (* k 10d0)))
+                     "expand-nested"))
+    ;; A flat argument wider than 1 expands element by element beside a
+    ;; nested one: (+ (list 1 2 3) (list 10 (list 20 30))) is (11 (22 32) 13).
+    (let ((outs (run-unary-synthdef 'expand-flat-and-nested '()
+                                    '((out 0 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 0))
+                                      (out 1 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 1))
+                                      (out 3 (chan (+ (list 1 2 3) (list 10 (list 20 30))) 2))))))
+      (check-outputs outs
+                     (loop for (a b) in '((1d0 10d0) (2d0 20d0) (2d0 30d0) (3d0 10d0))
+                           collect (make-array 64 :element-type 'double-float
+                                                  :initial-element (+ a b)))
+                     "expand-flat-and-nested"))))
+
+(define-test expand-ugen
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 4096)
+           (noise (noise-input frames 7))
+           (cutoffs '(500d0 1000d0 2000d0))
+           (outs (run-unary-synthdef 'expand-lpf '()
+                                     '((out 0 (lpf (%input 0) (list 500 1000 2000) 0.7d0)))
+                                     :inputs (list noise) :frames frames)))
+      ;; Each channel is a single lpf at its cutoff: by the reference, and
+      ;; by a synthdef with that one lpf.
+      (check-outputs outs
+                     (loop for f in cutoffs
+                           collect (reference-run 'lpf frames
+                                                  (lambda (i) (list (aref noise i) f 0.7d0))))
+                     "expand-ugen against the reference")
+      (loop for f in cutoffs
+            for got in outs
+            do (let ((single (first (run-unary-synthdef 'single-lpf '()
+                                                        `((out 0 (lpf (%input 0) ,f 0.7d0)))
+                                                        :inputs (list noise) :frames frames))))
+                 (check-bit-equal got single (format nil "expand-ugen against one lpf at ~F" f))))
+      (true (> (reduce #'max (first outs) :key #'abs) 0.05d0)))
+    ;; Block-rate coefficients per channel, recomputed after events.
+    (let* ((frames 4096)
+           (noise (noise-input frames 8))
+           (events '((1500 :a 700d0) (3000 :q 2d0)))
+           (outs (run-unary-synthdef 'expand-lpf-params '((a 300d0) (b 3000d0) (q 0.9d0))
+                                     '((out 0 (lpf (%input 0) (list a 1000d0 b) q)))
+                                     :inputs (list noise) :frames frames :events events)))
+      (check-outputs outs
+                     (loop for k below 3
+                           collect (reference-run
+                                    'lpf frames
+                                    (lambda (i)
+                                      (list (aref noise i)
+                                            (case k (0 (if (>= i 1500) 700d0 300d0)) (1 1000d0) (2 3000d0))
+                                            (if (>= i 3000) 2d0 0.9d0)))))
+                     "expand-ugen with parameters"))
+    ;; A flat cutoff beside a nested q: (lpf in (list 500 1000) (list 0.5 (list
+    ;; 0.7 0.9))) is (lpf(500, 0.5) (lpf(1000, 0.7) lpf(1000, 0.9))).
+    (let* ((frames 2048)
+           (noise (noise-input frames 9))
+           (outs (run-unary-synthdef 'expand-lpf-nested '()
+                                     '((out 0 (chan (lpf (%input 0) (list 500 1000)
+                                                         (list 0.5d0 (list 0.7d0 0.9d0)))
+                                                    0))
+                                       (out 1 (chan (lpf (%input 0) (list 500 1000)
+                                                         (list 0.5d0 (list 0.7d0 0.9d0)))
+                                                    1)))
+                                     :inputs (list noise) :frames frames)))
+      (check-outputs outs
+                     (loop for (f q) in '((500d0 0.5d0) (1000d0 0.7d0) (1000d0 0.9d0))
+                           collect (let ((f f) (q q))
+                                     (reference-run 'lpf frames
+                                                    (lambda (i) (list (aref noise i) f q)))))
+                     "expand-ugen, flat beside nested"))
+    ;; Oscillators: independent phases.
+    (let* ((frames 2048)
+           (outs (run-unary-synthdef 'expand-saw '() '((out 0 (saw (list 100d0 157d0))))
+                                     :frames frames)))
+      (check-outputs outs (list (reference-run 'saw frames (constantly '(100d0)))
+                                (reference-run 'saw frames (constantly '(157d0))))
+                     "expand-saw"))))
+
+(define-test mix-and-splay
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 2048)
+           (inputs (loop for seed from 11 to 16 collect (noise-input frames seed)))
+           (in-forms (loop for k below 6 collect `(%input ,k))))
+      ;; MIX: left to right.
+      (check-outputs (run-unary-synthdef 'mix-3 '() `((out 0 (mix (list ,@(subseq in-forms 0 3)))))
+                                         :inputs (subseq inputs 0 3) :frames frames)
+                     (list (at::reference-mix (subseq inputs 0 3)))
+                     "mix of 3")
+      (check-outputs (run-unary-synthdef 'mix-osc '() '((out 0 (mix (saw (list 100d0 157d0 210d0)))))
+                                         :frames frames)
+                     (list (at::reference-mix
+                            (loop for f in '(100d0 157d0 210d0)
+                                  collect (reference-run 'saw frames (constantly (list f))))))
+                     "mix of a width-3 saw")
+      ;; SPLAY of 1, 2, 5 and 6 channels, at the defaults. (With 6, position 3
+      ;; is 3 * (2 / 5) - 1, SuperCollider's order, which differs from
+      ;; (3 * 2) / 5 - 1 in the last bit: the test pins the order.)
+      (dolist (n '(1 2 5 6))
+        (let ((signal (if (= n 1) (first in-forms) `(list ,@(subseq in-forms 0 n)))))
+          (check-outputs (run-unary-synthdef 'splay-n '() `((out 0 (splay ,signal)))
+                                             :inputs (subseq inputs 0 n) :frames frames)
+                         (multiple-value-list (at::reference-splay (subseq inputs 0 n)))
+                         (format nil "splay of ~D" n))))
+;; Positions beyond the edge are clipped to [-1, 1] before panning:
+      ;; center 0.5 puts the last channels at up to 1.5.
+      (check-outputs (run-unary-synthdef 'splay-clipped '()
+                                         `((out 0 (splay (list ,@in-forms) :center 0.5d0)))
+                                         :inputs inputs :frames frames)
+                     (multiple-value-list (at::reference-splay inputs :center 0.5d0))
+                     "splay with positions beyond 1")
+      (check-outputs (run-unary-synthdef 'splay-clipped-1 '()
+                                         `((out 0 (splay ,(first in-forms) :center 1.5d0)))
+                                         :inputs (subseq inputs 0 1) :frames frames)
+                     (multiple-value-list (at::reference-splay (subseq inputs 0 1) :center 1.5d0))
+                     "splay of 1 with center beyond 1")
+      ;; Every option, constant.
+      (check-outputs (run-unary-synthdef 'splay-options '()
+                                         `((out 0 (splay (list ,@in-forms) :spread 0.5d0 :level 0.8d0
+                                                                           :center 0.1d0 :level-comp nil)))
+                                         :inputs inputs :frames frames)
+                     (multiple-value-list (at::reference-splay inputs :spread 0.5d0 :level 0.8d0
+                                                                      :center 0.1d0 :level-comp nil))
+                     "splay with options")
+      ;; Options from parameters (block-rate gains), started with non-defaults.
+      (dolist (n '(1 3))
+        (check-outputs (run-unary-synthdef 'splay-params '((s 1d0) (l 1d0) (c 0d0))
+                                           `((out 0 (splay (list ,@(subseq in-forms 0 n))
+                                                           :spread s :level l :center c)))
+                                           :inputs (subseq inputs 0 n) :frames frames
+                                           :args '(:s 0.7d0 :l 0.6d0 :c -0.2d0))
+                       (multiple-value-list (at::reference-splay (subseq inputs 0 n) :spread 0.7d0
+                                                                 :level 0.6d0 :center -0.2d0))
+                       (format nil "splay of ~D with parameters" n))))))
+
+(define-test expand-nil-input
+  ;; SUM-ALL, (defugen sum-all ((xs :expand nil)) (mix xs)), gets the three
+  ;; channels at once: one output channel, their sum left to right.
+  (unwind-protect
+       (at::with-scratch-synthdef-cache (cache)
+         (at::register-sum-all)
+         (let* ((frames 1024)
+                (inputs (loop for seed from 21 to 23 collect (noise-input frames seed)))
+                (outs (run-unary-synthdef 'sum-all-run '()
+                                          '((out 0 (sum-all (list (%input 0) (%input 1) (%input 2)))))
+                                          :inputs inputs :frames frames)))
+           (is = 1 (ac:synthdef-num-outputs 'sum-all-run))
+           (check-outputs outs (list (at::reference-mix inputs)) "sum-all")))
+    (remhash "SUM-ALL" ac::*ugens*)))
+
+;;; A non-expanding input wider than one channel: the template is compiled
+;;; for the width of the call.
+
+(defun define-pick3-and-taps ()
+  "PICK3, channel 2 of its non-expanding input, and TAPS3, an FIR whose
+three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
+  (eval '(ac:defugen pick3 ((xs :expand nil)) (chan xs 2)))
+  (eval '(ac:defugen taps3 ((x) (gains :expand nil))
+          (+ (+ (* (chan gains 0) x) (* (chan gains 1) (z1 x)))
+             (* (chan gains 2) (z1 (z1 x)))))))
+
+(defun reference-taps3 (x gains)
+  (destructuring-bind (g0 g1 g2) gains
+    (let ((y (make-array (length x) :element-type 'double-float)))
+      (dotimes (i (length x) y)
+        (let ((x1 (if (>= i 1) (aref x (- i 1)) 0d0))
+              (x2 (if (>= i 2) (aref x (- i 2)) 0d0)))
+          (setf (aref y i) (+ (+ (* g0 (aref x i)) (* g1 x1)) (* g2 x2))))))))
+
+(define-test expand-nil-input-wide
+  (at::with-scratch-ugens (pick3 taps3)
+    (at::with-scratch-synthdef-cache (cache)
+      (define-pick3-and-taps)
+      (let* ((frames 200)
+             (inputs (loop for seed from 31 to 33 collect (noise-input frames seed))))
+        ;; PICK3 of three channels is the third.
+        (let ((outs (run-unary-synthdef 'pick3-run '()
+                                        '((out 0 (pick3 (list (%input 0) (%input 1) (%input 2)))))
+                                        :inputs inputs :frames frames)))
+          (is = 1 (ac:synthdef-num-outputs 'pick3-run))
+          (check-outputs outs (list (third inputs)) "pick3"))
+        ;; TAPS3 with gains (0.5 0.25 0.125), and expanded over two inputs
+        ;; with the same gains.
+        (let* ((gains '(0.5d0 0.25d0 0.125d0))
+               (outs (run-unary-synthdef 'taps3-run '()
+                                         `((out 0 (taps3 (list (%input 0) (%input 1))
+                                                         (list ,@gains))))
+                                         :inputs (subseq inputs 0 2) :frames frames)))
+          (is = 2 (ac:synthdef-num-outputs 'taps3-run))
+          (check-outputs outs (list (reference-taps3 (first inputs) gains)
+                                    (reference-taps3 (second inputs) gains))
+                         "taps3"))))))
+
+;;; Per-sample regions (z1, fb) and stateless regions vectorised across time,
+;;; against the Lisp references (tests/reference.lisp), bit for bit.
+
+(defun counting-ramp (frames)
+  "1, 2, 3, ...: no sample is 0, so a delayed 0 is visible."
+  (let ((x (make-array frames :element-type 'double-float)))
+    (dotimes (i frames x) (setf (aref x i) (float (1+ i) 1d0)))))
+
+(define-test z1-delays
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 200)                 ; three blocks of 64 and a part
+           (x (counting-ramp frames))
+           (minus-x (map '(simple-array double-float (*)) #'- x)))
+      ;; Across block boundaries, per channel: (z1 (list x (- x))).
+      (dolist (start '(0 13))
+        (let ((outs (run-unary-synthdef 'z1-delays '()
+                                        '((out 0 (z1 (list (%input 0) (- (%input 0))))))
+                                        :inputs (list x) :frames frames :start-offset start)))
+          (check-outputs outs (list (at::reference-z1 x :start start)
+                                    (at::reference-z1 minus-x :start start))
+                         (format nil "z1, start ~D" start))
+          ;; The first output frame is 0, the next is the input one frame late.
+          (is = 0d0 (aref (first outs) start))
+          (is = (aref x start) (aref (first outs) (1+ start)))
+          (is = (aref x 63) (aref (first outs) 64) "across the block boundary"))))))
+
+(define-test fb-onepole
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 512)
+           (x0 (noise-input frames 21))
+           (x1 (noise-input frames 22))
+           (events '((100 :g 0.5d0) (130 :g 2d0) (131 :g -1d0) (300 :g 0.25d0)))
+           (gain (lambda (i)
+                   (let ((g 1d0))
+                     (loop for (pos nil value) in events when (<= pos i) do (setf g value))
+                     g))))
+      (dolist (start '(0 13))
+        (let ((outs (run-unary-synthdef 'fb-onepole '((g 1d0))
+                                        '((out 0 (fb (y) (+ (* 0.1d0 (* g (list (%input 0) (%input 1))))
+                                                            (* 0.9d0 y)))))
+                                        :inputs (list x0 x1) :frames frames
+                                        :events events :start-offset start)))
+          (true (> (reduce #'max (first outs) :key #'abs) 0.01d0) "the output is silent")
+          (check-outputs outs (list (at::reference-fb-onepole x0 gain :start start)
+                                    (at::reference-fb-onepole x1 gain :start start))
+                         (format nil "fb, start ~D" start))))
+      ;; Cross-coupled: each channel feeds back the other's last value.
+      (let ((outs (run-unary-synthdef 'fb-cross '()
+                                      '((out 0 (fb (y) (list (+ (%input 0) (* 0.5d0 (chan y 1)))
+                                                             (+ (%input 1) (* 0.5d0 (chan y 0)))))))
+                                      :inputs (list x0 x1) :frames frames))
+            (want0 (make-array frames :element-type 'double-float))
+            (want1 (make-array frames :element-type 'double-float))
+            (y0 0d0) (y1 0d0))
+        (dotimes (i frames)
+          (let ((v0 (+ (aref x0 i) (* 0.5d0 y1)))
+                (v1 (+ (aref x1 i) (* 0.5d0 y0))))
+            (setf y0 v0 y1 v1 (aref want0 i) v0 (aref want1 i) v1)))
+        (check-outputs outs (list want0 want1) "cross-coupled fb")))))
+
+(define-test vector-region-exact
+  ;; A :vector synthdef, built vectorised and not, started at every offset
+  ;; 0 to 7, with parameter events 1, 2, 3 and 5 samples after the start
+  ;; (each splits the segment off the vector alignment): both builds and
+  ;; the Lisp evaluation agree bit for bit. Output 1 reads a parameter, so a
+  ;; block value changes inside the vector loop's block.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 200)
+           ;; Output 2 is a*b + c: a contracted multiply-add (FMA) in
+           ;; either build would differ from Lisp.
+           (body '((out 0 (list (* (+ (%input 0) 0.5d0) (sin (%input 1)))
+                                (* (%input 0) g)
+                                (+ (* (%input 0) g) (%input 1))))))
+           (x0 (noise-input frames 31))
+           (x1 (sweep-signal frames)))
+      (ac::define-synthdef 'vector-exact '((g 1d0)) body :internal t)
+      (is equal '(:vector) (at::region-kinds 'vector-exact))
+      (flet ((library (vectorize)
+               (let ((ac:*vectorize-across-time* vectorize))
+                 (am:open-synthdef-library (ac:build-synthdef 'vector-exact :block-size 64)
+                                           :block-size 64))))
+        (let ((vectorised (library t))
+              (scalar (library nil)))
+          (unwind-protect
+               (dotimes (start 8)
+                 (let* ((events (loop for offset in '(1 2 3 5)
+                                      for value in '(0.5d0 -2d0 3d0 0.125d0)
+                                      collect (list (+ start offset) :g value)))
+                        (gain (lambda (i)
+                                (let ((g 1d0))
+                                  (loop for (pos nil value) in events when (<= pos i) do (setf g value))
+                                  g)))
+                        (want0 (make-array frames :element-type 'double-float :initial-element 0d0))
+                        (want1 (make-array frames :element-type 'double-float :initial-element 0d0))
+                        (want2 (make-array frames :element-type 'double-float :initial-element 0d0)))
+                   (loop for i from start below frames
+                         do (setf (aref want0 i) (* (+ (aref x0 i) 0.5d0) (sin (aref x1 i)))
+                                  (aref want1 i) (* (aref x0 i) (funcall gain i))
+                                  (aref want2 i) (+ (* (aref x0 i) (funcall gain i)) (aref x1 i))))
+                   (let ((v (am:run-synthdef vectorised :frames frames :inputs (list x0 x1)
+                                                        :events events :start-offset start))
+                         (s (am:run-synthdef scalar :frames frames :inputs (list x0 x1)
+                                                    :events events :start-offset start)))
+                     (loop for a in v for b in s for c from 0
+                           do (check-bit-equal a b (format nil "vectorised vs scalar, start ~D, channel ~D"
+                                                           start c)))
+                     (check-outputs v (list want0 want1 want2) (format nil "vectorised vs Lisp, start ~D" start)))))
+            (am:close-synthdef-library vectorised)
+            (am:close-synthdef-library scalar)))))))
+
+(define-test feedback-state-reset-and-reuse
+  ;; z1 and fb state is part of the initial state image: reset restores it,
+  ;; and a reset, restarted instance renders bit-equal to a fresh one.
+  (at::with-scratch-synthdef-cache (cache)
+    (ac::define-synthdef 'feedback-reuse '((g 1d0))
+                         '((out 0 (list (z1 (%input 0))
+                                        (fb (y) (+ (* 0.1d0 (* g (%input 0))) (* 0.9d0 y))))))
+                         :internal t)
+    (let ((lib (am:open-synthdef-library (ac:build-synthdef 'feedback-reuse :block-size 64)
+                                         :block-size 64))
+          (x (noise-input 1000 41))
+          (events '((70 :g 0.5d0) (300 :g 2d0))))
+      (unwind-protect
+           (am:with-synthdef-instance (inst lib)
+             (am:start-synthdef-instance inst :args '(:g 3d0) :start-offset 5)
+             (am:render-synthdef-instance inst :frames 1000 :inputs (list x)
+                                               :events '((100 :g -1d0)))
+             (false (am:state-equals-image-p inst) "rendering left the state at the image")
+             (am:reset-synthdef-instance inst)
+             (true (am:state-equals-image-p inst) "reset did not restore the image")
+             (am:start-synthdef-instance inst :start-offset 13)
+             (let ((reused (am:render-synthdef-instance inst :frames 1000 :inputs (list x)
+                                                             :events events))
+                   (fresh (am:run-synthdef lib :frames 1000 :inputs (list x) :events events
+                                               :start-offset 13)))
+               (true (> (reduce #'max (second fresh) :key #'abs) 0.01d0) "the fresh render is silent")
+               (is = 0d0 (aref (first reused) 13) "z1 did not restart at 0")
+               (loop for a in fresh for b in reused for c from 0
+                     do (check-bit-equal b a (format nil "channel ~D" c)))))
+        (am:close-synthdef-library lib)))))
+
+;;; DEFUGEN (Task 11): user ugens through the harness, against their Lisp
+;;; recursions, bit for bit.
+
+(defun reference-dc-block (x)
+  "DC-BLOCK (compiler-tests.lisp) over X: y = (x - x[n-1]) + 0.995 y[n-1]."
+  (let ((y (make-array (length x) :element-type 'double-float))
+        (prev 0d0) (last 0d0))
+    (dotimes (i (length x) y)
+      (let ((v (+ (- (aref x i) prev) (* 0.995d0 last))))
+        (setf prev (aref x i) last v (aref y i) v)))))
+
+(defun reference-leaky (x g)
+  "LEAKY over X: y = x + g y[n-1]."
+  (let ((y (make-array (length x) :element-type 'double-float))
+        (last 0d0))
+    (dotimes (i (length x) y)
+      (let ((v (+ (aref x i) (* g last))))
+        (setf last v (aref y i) v)))))
+
+(define-test defugen-basic
+  (at::with-scratch-ugens (dc-block)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (let* ((frames 300)
+             (x (noise-input frames 51)))
+        ;; Across block boundaries, from two start offsets.
+        (dolist (start '(0 13))
+          (let ((outs (run-unary-synthdef 'dc-basic '() '((out 0 (dc-block (%input 0))))
+                                          :inputs (list x) :frames frames :start-offset start))
+                (want (reference-dc-block (subseq x start))))
+            (true (> (reduce #'max (first outs) :key #'abs) 0.01d0) "the output is silent")
+            (check-outputs (list (subseq (first outs) start)) (list want)
+                           (format nil "dc-block, start ~D" start))))))))
+
+(define-test defugen-two-calls-own-state
+  ;; Two calls on different inputs: each output is a single call's.
+  (at::with-scratch-ugens (dc-block)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (let* ((frames 300)
+             (x0 (noise-input frames 52))
+             (x1 (counting-ramp frames))
+             (outs (run-unary-synthdef 'dc-two-run '()
+                                       '((out 0 (list (dc-block (%input 0)) (dc-block (%input 1)))))
+                                       :inputs (list x0 x1) :frames frames)))
+        (check-outputs outs (list (reference-dc-block x0) (reference-dc-block x1)) "two dc-blocks")
+        ;; Each equals the synth of a single call.
+        (check-outputs (list (second outs))
+                       (run-unary-synthdef 'dc-one-run '() '((out 0 (dc-block (%input 0))))
+                                           :inputs (list x1) :frames frames)
+                       "the second call alone")))))
+
+(define-test defugen-nested
+  ;; DC-LEAKY calls LEAKY on DC-BLOCK: the composed recursions.
+  (at::with-scratch-ugens (dc-block leaky dc-leaky)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (at::define-leaky)
+      (let* ((frames 300)
+             (x (noise-input frames 53))
+             (outs (run-unary-synthdef 'dc-leaky-run '()
+                                       '((out 0 (list (dc-leaky (%input 0)) (leaky (%input 0)))))
+                                       :inputs (list x) :frames frames)))
+        (check-outputs outs (list (reference-leaky (reference-dc-block x) 0.25d0)
+                                  (reference-leaky x 0.5d0))
+                       "dc-leaky, and leaky at its default g")))))
+
+(define-test defugen-expands
+  ;; A two-channel argument: two channels, each with its own state, from one
+  ;; inlined copy two channels wide.
+  (at::with-scratch-ugens (dc-block)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-dc-block)
+      (let* ((frames 300)
+             (x0 (noise-input frames 54))
+             (x1 (noise-input frames 55))
+             (outs (run-unary-synthdef 'dc-wide-run '()
+                                       '((out 0 (dc-block (list (%input 0) (%input 1)))))
+                                       :inputs (list x0 x1) :frames frames)))
+        (is = 1 (length (at::ir-ops (ac:synthdef-ir 'dc-wide-run) :fb)))
+        (check-outputs outs (list (reference-dc-block x0) (reference-dc-block x1))
+                       "dc-block of two channels")))))
+
+(define-test state-init-in-image
+  ;; STATE-PROBE's state variables start at 0.25 (a constant), 1/48000 and
+  ;; sin(0.5) (init-rate): values of the initial state image, so the state
+  ;; is the image right after start and after reset.
+  (at::with-scratch-ugens (state-probe)
+    (at::with-scratch-synthdef-cache (cache)
+      (at::define-state-probe)
+      (ac::define-synthdef 'state-probe-run '((step 1d0)) '((out 0 (state-probe step))) :internal t)
+      (let ((lib (am:open-synthdef-library (ac:build-synthdef 'state-probe-run :block-size 64)
+                                           :block-size 64)))
+        (unwind-protect
+             (progn
+               (am:with-synthdef-instance (inst lib)
+                 (am:start-synthdef-instance inst)
+                 (true (am:state-equals-image-p inst) "start changed the state"))
+               (am:with-synthdef-instance (inst lib)
+                 (am:start-synthdef-instance inst :args '(:step 1d0))
+                 (true (am:state-equals-image-p inst) "start with the default changed the state"))
+               ;; Each output is its variable before the update: the init,
+               ;; then + step (1 until sample 100, then 2).
+               (let* ((frames 200)
+                      (outs (am:run-synthdef lib :frames frames :events '((100 :step 2d0))))
+                      (wants (loop for init in (list 0.25d0 (/ 1d0 48000d0) (sin 0.5d0))
+                                   collect (let ((v init)
+                                                 (want (make-array frames :element-type 'double-float)))
+                                             (dotimes (i frames want)
+                                               (setf (aref want i) v)
+                                               (setf v (+ v (if (< i 100) 1d0 2d0))))))))
+                 (is = 0.25d0 (aref (first outs) 0))
+                 (check-outputs outs wants "state-probe"))
+               ;; Reset restores the inits.
+               (am:with-synthdef-instance (inst lib)
+                 (am:start-synthdef-instance inst :args '(:step 3d0))
+                 (am:render-synthdef-instance inst :frames 100)
+                 (false (am:state-equals-image-p inst) "rendering left the state at the image")
+                 (am:reset-synthdef-instance inst)
+                 (true (am:state-equals-image-p inst) "reset did not restore the image")
+                 (am:start-synthdef-instance inst)
+                 (let ((out (am:render-synthdef-instance inst :frames 4)))
+                   (is equal '(0.25d0 1.25d0 2.25d0 3.25d0) (coerce (first out) 'list)))))
+          (am:close-synthdef-library lib))))))
+
+(define-test if-untaken-branch-advances-defugen
+  ;; The same with a user DEFUGEN oscillator in the branch: from the gate
+  ;; sample on, a saw that has run since sample 0.
+  (at::with-scratch-ugens (my-saw)
+    (at::with-scratch-synthdef-cache (cache)
+      (eval '(ac:defugen my-saw ((freq :default 440d0))
+              (state (phase 0d0))
+              (let ((y (- (* 2d0 phase) 1d0)))
+                (setf phase (+ phase (/ freq (sample-rate))))
+                (setf phase (- phase (floor phase)))
+                y)))
+      (check-untaken-branch 'if-my-saw-4800 4800 'my-saw)
+      (let ((out (check-untaken-branch 'if-my-saw-4850 4850 'my-saw)))
+        (true (> (aref out 4850) -0.9d0) "the saw restarted at phase 0: ~S" (aref out 4850))))))
+
+;;; SIMD across channels (Task 12): a :per-sample region of width N >= 2 is
+;;; computed in #simd[W]f64 lanes (W = 2 for N = 2, 4 for N = 3 or 4, and
+;;; groups of 4, 2 and 1 above). Every output is bit-equal to the :simd nil
+;;; build (every channel scalar code) and to the Lisp references.
+
+(defun simd-library (name simd &key (block-size 64))
+  (am:open-synthdef-library (ac:build-synthdef name :block-size block-size :simd simd)
+                            :block-size block-size))
+
+(defun run-simd-and-scalar (name &rest run-args)
+  "Runs synthdef NAME built with :simd t and :simd nil (RUN-ARGS are
+RUN-SYNTHDEF's); returns (values simd-outputs scalar-outputs)."
+  (let ((simd (simd-library name t))
+        (scalar (simd-library name nil)))
+    (unwind-protect
+         (values (apply #'am:run-synthdef simd run-args)
+                 (apply #'am:run-synthdef scalar run-args))
+      (am:close-synthdef-library simd)
+      (am:close-synthdef-library scalar))))
+
+(defun check-simd-matches-scalar (name what &rest run-args)
+  "Checks that NAME's :simd t and :simd nil builds give bit-equal outputs,
+channel by channel; returns the SIMD outputs."
+  (multiple-value-bind (v s) (apply #'run-simd-and-scalar name run-args)
+    (is = (length s) (length v) "~A: number of outputs" what)
+    (loop for a in v for b in s for c from 0
+          do (check-bit-equal a b (format nil "~A: SIMD vs scalar, channel ~D" what c)))
+    v))
+
+(defun segment-text (name simd)
+  (let ((ac:*simd* simd))
+    (at::proc-text (at::emitted-source name) "segment")))
+
+(defun lpf-reference (x freq q)
+  "LPF's Lisp reference over X at 48 kHz, FREQ and Q constant."
+  (let ((ref (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
+        (y (make-array (length x) :element-type 'double-float)))
+    (dotimes (i (length x) y)
+      (setf (aref y i) (funcall ref (list (aref x i) freq q))))))
+
+(define-test simd-width-3-no-pad-leak
+  ;; A width-3 lpf chain: one per-sample region three channels wide, in
+  ;; four lanes (#simd[4]f64). It writes exactly three output channels, each
+  ;; its channel's two filters in Lisp; mix of it is the sum of the three,
+  ;; left to right, so the pad lane is never added.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 2048)
+           (xs (loop for seed from 61 to 63 collect (noise-input frames seed)))
+           (f1 '(300d0 1000d0 5000d0)) (q1 '(0.707d0 2d0 0.5d0))
+           (f2 '(2000d0 800d0 7000d0)) (q2 '(0.5d0 1.5d0 1d0))
+           (chain `(lpf (lpf (list (%input 0) (%input 1) (%input 2)) (list ,@f1) (list ,@q1))
+                        (list ,@f2) (list ,@q2))))
+      (ac::define-synthdef 'simd-chain3 '() `((out 0 ,chain)) :internal t)
+      (ac::define-synthdef 'simd-mix3 '() `((out 0 (mix ,chain))) :internal t)
+      (let ((regions (ac:synthdef-regions 'simd-chain3)))
+        (is equal '(:per-sample) (mapcar (lambda (r) (getf r :kind)) regions))
+        (is = 3 (getf (first regions) :width)))
+      (is = 3 (ac:synthdef-num-outputs 'simd-chain3))
+      ;; The region's values are four-lane vectors; the scalar build has none.
+      (true (search "f64x4{" (segment-text 'simd-chain3 t)) "the SIMD segment has no f64x4 vector")
+      (false (search "f64x" (segment-text 'simd-chain3 nil)) "the :simd nil segment has vectors")
+      (true (search "#simd[4]f64" (at::emitted-source 'simd-chain3)))
+      ;; No fourth output channel is written.
+      (false (search "o3" (segment-text 'simd-chain3 t)) "a fourth output is written")
+      (let* ((outs (check-simd-matches-scalar 'simd-chain3 "chain3" :frames frames :inputs xs))
+             (wants (loop for x in xs for a in f1 for b in q1 for c in f2 for d in q2
+                          collect (lpf-reference (lpf-reference x a b) c d))))
+        (is = 3 (length outs))
+        (true (every (lambda (o) (> (reduce #'max o :key #'abs) 0.01d0)) outs) "a channel is silent")
+        (check-outputs outs wants "chain3 vs Lisp")
+        (let ((mixed (check-simd-matches-scalar 'simd-mix3 "mix3" :frames frames :inputs xs))
+              (sum (make-array frames :element-type 'double-float)))
+          (dotimes (i frames)
+            (setf (aref sum i) (+ (+ (aref (first wants) i) (aref (second wants) i))
+                                  (aref (third wants) i))))
+          (is = 1 (length mixed))
+          (check-outputs mixed (list sum) "mix of chain3 vs the sum of its channels"))))))
+
+(define-test simd-mid-block
+  ;; A width-2 synth (two lpfs on two inputs, cutoffs from a parameter, and
+  ;; a saw pair) started at sample 5, with parameter events 3 samples after
+  ;; the start and in the next block: bit-equal to its :simd nil build. Its
+  ;; state starts as the initial state image and reset restores it.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 300)
+           (xs (list (noise-input frames 71) (noise-input frames 72)))
+           (events '((8 :f 2500d0) (70 :f 400d0) (131 :g 3d0))))
+      (ac::define-synthdef 'simd-mid '((f 1000d0) (g 1d0))
+                           '((out 0 (+ (lpf (* (list (%input 0) (%input 1)) g) (list f (* f 1.5d0)) 0.9d0)
+                                       (* 0.25d0 (saw (list 110d0 (* g 165d0)))))))
+                           :internal t)
+      (is equal '((:per-sample 2)) (mapcar (lambda (r) (list (getf r :kind) (getf r :width)))
+                                            (ac:synthdef-regions 'simd-mid)))
+      (true (search "f64x2" (segment-text 'simd-mid t)) "the SIMD segment has no f64x2 vector")
+      (let ((outs (check-simd-matches-scalar 'simd-mid "mid-block" :frames frames :inputs xs
+                                                                    :events events :start-offset 5)))
+        (is = 2 (length outs))
+        (dolist (o outs)
+          (true (every #'zerop (subseq o 0 5)) "output before the start")
+          (true (> (reduce #'max o :key #'abs) 0.01d0) "a channel is silent")))
+      (let ((lib (simd-library 'simd-mid t)))
+        (unwind-protect
+             (am:with-synthdef-instance (inst lib)
+               (am:start-synthdef-instance inst :start-offset 5)
+               (true (am:state-equals-image-p inst) "start changed the state")
+               (am:render-synthdef-instance inst :frames frames :inputs xs :events events)
+               (false (am:state-equals-image-p inst) "rendering left the state at the image")
+               (am:reset-synthdef-instance inst)
+               (true (am:state-equals-image-p inst) "reset did not restore the image"))
+          (am:close-synthdef-library lib))))))
+
+(define-test simd-wide-groups
+  ;; Widths above 4 are groups of 4, then 2, then 1 lanes: 5 is 4 + 1, 6 is
+  ;; 4 + 2, 7 is 4 + 2 + 1, 8 is 4 + 4. Each is bit-equal to its :simd nil
+  ;; build and every channel to an onepole in Lisp. A cross-coupled fb
+  ;; (each channel reads the next one's previous value) mixes lanes of
+  ;; different groups.
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((frames 300)
+           (xs (loop for seed from 81 to 88 collect (noise-input frames seed))))
+      (loop for n from 5 to 8
+            for name = (intern (format nil "SIMD-WIDE-~D" n) :acousma/measure-tests)
+            for freqs = (loop for k below n collect (* 300d0 (1+ k)))
+            do (ac::define-synthdef name '()
+                                    `((out 0 (onepole (list ,@(loop for k below n collect `(%input ,k)))
+                                                      (list ,@freqs))))
+                                    :internal t)
+               (let ((segment (segment-text name t)))
+                 (true (search "f64x4" segment) "width ~D: no four-lane group" n)
+                 (is eq (and (member n '(6 7)) t) (and (search "f64x2" segment) t)
+                     "width ~D: a two-lane group" n))
+               (let ((outs (check-simd-matches-scalar name (format nil "width ~D" n)
+                                                      :frames frames :inputs (subseq xs 0 n))))
+                 (is = n (length outs))
+                 (check-outputs outs
+                                (loop for k below n
+                                      collect (reference-run 'onepole frames
+                                                             (let ((x (nth k xs)) (f (nth k freqs)))
+                                                               (lambda (i) (list (aref x i) f)))))
+                                (format nil "width ~D vs Lisp" n))))
+      (ac::define-synthdef 'simd-ring7 '()
+                           `((out 0 (fb (y) (+ (list ,@(loop for k below 7 collect `(%input ,k)))
+                                               (* 0.5d0 (list ,@(loop for k below 7
+                                                                      collect `(chan y ,(mod (1+ k) 7)))))))))
+                           :internal t)
+      (let* ((outs (check-simd-matches-scalar 'simd-ring7 "ring of 7" :frames frames
+                                                                      :inputs (subseq xs 0 7)))
+             (wants (loop repeat 7 collect (make-array frames :element-type 'double-float)))
+             (y (make-list 7 :initial-element 0d0)))
+        (dotimes (i frames)
+          (let ((v (loop for k below 7
+                         collect (+ (aref (nth k xs) i) (* 0.5d0 (nth (mod (1+ k) 7) y))))))
+            (loop for k below 7 do (setf (aref (nth k wants) i) (nth k v)))
+            (setf y v)))
+        (check-outputs outs wants "ring of 7 vs Lisp")))))
+
+(define-test simd-run-options
+  ;; RUN-SYNTHDEF of a synthdef name builds it with :simd and runs it; a
+  ;; ugen spec takes :simd too.
+  (at::with-scratch-synthdef-cache (cache)
+    (ac::define-synthdef 'simd-by-name '() '((out 0 (lpf (list (%input 0) (%input 1)) 1000d0 0.7d0)))
+                         :internal t)
+    (let* ((xs (list (noise-input 256 91) (noise-input 256 92)))
+           (a (am:run-synthdef 'simd-by-name :frames 256 :inputs xs :simd t))
+           (b (am:run-synthdef 'simd-by-name :frames 256 :inputs xs :simd nil)))
+      (is = 2 (length a))
+      (loop for x in a for y in b for c from 0
+            do (check-bit-equal x y (format nil "by name, channel ~D" c))))
+    (let ((lib (simd-library 'simd-by-name t)))
+      (unwind-protect
+           (progn
+             (fail (am:run-synthdef lib :frames 16 :simd nil) am:harness-error)
+             (fail (am:run-synthdef lib :frames 16 :sample-rate 96000) am:harness-error))
+        (am:close-synthdef-library lib)))
+    (fail (am:run-synthdef "simd-by-name" :frames 16) am:harness-error)
+    (fail (am:run-synthdef 42 :frames 16) am:harness-error)
+    (fail (am:run-synthdef nil :frames 16) am:harness-error)
+    ;; By name, the sample rate and block size are measure's *SAMPLE-RATE*
+    ;; and *BLOCK-SIZE* unless given.
+    (ac::define-synthdef 'simd-rate '() '((out 0 (sample-rate))) :internal t)
+    (let ((am:*sample-rate* 96000)
+          (am:*block-size* 32))
+      (is = 96000d0 (aref (first (am:run-synthdef 'simd-rate :frames 8)) 7))
+      (true (ac::cached-library (ac:synthdef-hash 'simd-rate 32)) "not built for block size 32")
+      (false (ac::cached-library (ac:synthdef-hash 'simd-rate 64)) "built for block size 64")
+      (is = 44100d0 (aref (first (am:run-synthdef 'simd-rate :frames 8 :sample-rate 44100
+                                                              :block-size 64))
+                          7)))
+    (multiple-value-bind (name params simd) (am:ugen-spec '(lpf :freq 1000 :simd nil))
+      (is eq 'lpf name)
+      (is equal '(:freq 1000d0) params)
+      (is eq nil simd))
+    (is eq t (nth-value 2 (am:ugen-spec '(lpf :freq 1000))))
+    (fail (am:ugen-spec '(lpf :simd 1)) am:measurement-error)
+    (let ((am:*block-size* 64))
+      (let ((x (noise-input 512 93)))
+        (check-bit-equal (am:ugen-output '(lpf :freq 700 :simd nil) 512 :inputs (list x))
+                         (am:ugen-output '(lpf :freq 700) 512 :inputs (list x))
+                         "ugen-output, :simd nil vs t")))))
+
+;;; Cost: ns per sample by block, SIMD gain and denormal cost (Task 15).
+;;; Timing values are printed so the test log records them.
+
+(defun cost-ns (cost) (getf cost :ns-per-sample))
+
+(defun finite-positive-p (x)
+  (and (realp x) (plusp x) (< x sb-ext:double-float-positive-infinity)))
+
+(define-test measure-cost-plausible
+  (with-measurement-cache
+    (let* ((cost (am:measure-cost '(lpf :freq 1000)))
+           (ns (cost-ns cost))
+           (blocks (- (/ 480000 64) 16)))
+      (format t "~&measure-cost (lpf :freq 1000): ~,3F ns/sample, ~,1F ns/block, ~D ns/block max, ~D blocks, ~D groups of ~D blocks~%"
+              ns (getf cost :ns-per-block) (getf cost :max-ns-per-block) (getf cost :blocks)
+              (getf cost :groups) (getf cost :group-blocks))
+      (true (finite-positive-p ns) "~A ns per sample" ns)
+      ;; Blocks counted after the warm-up; whole groups of them.
+      (is = blocks (getf cost :blocks))
+      (true (typep (getf cost :group-blocks) '(integer 1)))
+      (is = (floor blocks (getf cost :group-blocks)) (getf cost :groups))
+      (true (>= (getf cost :groups) 32))
+      (is = (getf cost :ns-per-block) (* 64 ns))
+      (true (<= (getf cost :ns-per-block) (getf cost :max-ns-per-block))))
+    ;; Other block sizes; the first 16 blocks are never counted.
+    (let ((am:*block-size* 32))
+      (is = (- 15000 16) (getf (am:measure-cost '(lpf)) :blocks)))
+    (is = (- 3750 16) (getf (am:measure-cost '(lpf) :block-size 128) :blocks))
+    ;; A synthdef by name.
+    (ac::define-synthdef 'cost-by-name '() '((out 0 (lpf (saw 220) 1000))) :internal t)
+    (let ((cost (am:measure-cost 'cost-by-name :simd nil)))
+      (true (finite-positive-p (cost-ns cost)))
+      (is = (- 7500 16) (getf cost :blocks)))
+    ;; Fewer than 16 + 32 blocks, too few for 32 groups of about 10 us, or
+    ;; not whole blocks.
+    (fail (am:measure-cost '(lpf) :frames (* 47 64)) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames (* 48 64)) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames (* 200 64)) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames 480001) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames 0) am:measurement-error)
+    (fail (am:measure-cost '(lpf :simd nil) :simd t) am:measurement-error)
+    (fail (am:measure-cost 42) am:measurement-error)))
+
+(define-test cost-groups-are-timed
+  ;; test_run_grouped's guarantees through MEASURE-COST's runs: at least 32
+  ;; groups, every group's time positive, their sum at most the wall time
+  ;; around the ah_run_grouped call, and the grouped run's output bit-equal
+  ;; to the per-block run's over the same frames.
+  (with-measurement-cache
+    (let* ((data (am::cost-data '(lpf) :frames 480000 :block-size 64 :sample-rate 48000))
+           (group-ns (getf data :group-ns))
+           (group-blocks (getf data :group-blocks))
+           (counted (- 7500 16))
+           (out (first (getf data :group-outputs))))
+      (format t "~&cost-groups-are-timed (lpf): ~D groups of ~D blocks, median group ~,0F ns~%"
+              (length group-ns) group-blocks (am::median group-ns))
+      (is = 7500 (length (getf data :block-ns)))
+      (is = (floor counted group-blocks) (length group-ns))
+      (true (>= (length group-ns) 32))
+      (true (every #'plusp group-ns))
+      (true (<= (reduce #'+ group-ns) (getf data :group-wall-ns)))
+      (is = (* (length group-ns) group-blocks 64) (length out))
+      (check-bit-equal out (subseq (first (getf data :block-outputs)) 1024 (+ 1024 (length out)))
+                       "grouped run vs per-block run"))))
+
+(define-test cost-grouped-matches-large-blocks
+  ;; The per-sample cost at 64-frame blocks is within 25% of the cost at
+  ;; 4096-frame blocks (onepole, best of 3 alternating runs each). A clock
+  ;; read inside the timed region of every 64-frame block would inflate it:
+  ;; by about 86% in a Linux VM, where clock_gettime is slow. The real
+  ;; per-call overhead of 64-frame blocks is a few percent (measured 1.7-6.6%
+  ;; on macOS and in the Linux VM). Timing-dependent: reported but not
+  ;; asserted when CI is set.
+  (with-measurement-cache
+    (multiple-value-bind (small large)
+        (am::alternate-costs 3
+                             (lambda () (am:measure-cost '(onepole)))
+                             (lambda () (am:measure-cost '(onepole) :block-size 4096 :frames (* 4096 200))))
+      (let ((ratio (/ (cost-ns small) (cost-ns large))))
+        (format t "~&cost-grouped-matches-large-blocks (onepole): ~,3F ns/sample at 64-frame blocks, ~,3F at 4096 (~D groups), ratio ~,3F~%"
+                (cost-ns small) (cost-ns large) (getf large :groups) ratio)
+        (true (finite-positive-p ratio))
+        (true (>= (getf large :groups) 32) "~D groups at 4096-frame blocks" (getf large :groups))
+        (if (at::ci-p)
+            (format t "~&cost-grouped-matches-large-blocks: ratio ~,3F (not asserted on CI)~%" ratio)
+            (true (< (/ 1 1.25d0) ratio 1.25d0)
+                  "64-frame / 4096-frame cost ratio ~,3F, not within 25%" ratio))))))
+
+(define-test simd-gain-reports
+  ;; The gain is reported, not asserted.
+  (with-measurement-cache
+    (let* ((gain (am:simd-gain '(lpf) :width 4))
+           (scalar (getf gain :scalar))
+           (simd (getf gain :simd)))
+      (format t "~&simd-gain (lpf) width 4: scalar ~,3F ns/sample, SIMD ~,3F ns/sample, ratio ~,3F~%"
+              (cost-ns scalar) (cost-ns simd) (getf gain :ratio))
+      (true (finite-positive-p (cost-ns scalar)))
+      (true (finite-positive-p (cost-ns simd)))
+      (true (finite-positive-p (getf gain :ratio)))
+      (is = (getf gain :ratio) (/ (cost-ns scalar) (cost-ns simd)))
+      (is = (- (/ 480000 64) 16) (getf scalar :blocks))
+      (is = (- (/ 480000 64) 16) (getf simd :blocks)))
+    (fail (am:simd-gain '(lpf :simd nil) :width 2) am:measurement-error)))
+
+(define-test denormal-tail-input-keeps-onepole-subnormal
+  ;; DENORMAL-COST's decaying input: silence over the 16 warm-up blocks, then
+  ;; a DENORMAL-TAIL. The decay into the subnormal range happens in counted
+  ;; frames: without flush-to-zero, onepole (1000 Hz) is silent in the
+  ;; warm-up, normal at the first counted frame, and from its first subnormal
+  ;; sample on, it stays subnormal to the end (b*z rounds back to z), so
+  ;; nearly every counted block computes with subnormals. With FTZ those
+  ;; samples are all zero.
+  (with-measurement-cache
+    (let* ((frames 480000)
+           (warm-up (* 16 64))
+           (x (am::decaying-input frames 64))
+           (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'onepole :block-size 64))
+                                          :block-size 64)))
+      (is = 0 (count-if-not #'zerop x :end warm-up))
+      (is = 1d0 (aref x warm-up))
+      (unwind-protect
+           (flet ((run (ftz)
+                    (first (am:run-synthdef lib :frames frames :inputs (list x) :ftz ftz))))
+             (let* ((off (run nil))
+                    (first-subnormal (position-if (lambda (v) (plusp (subnormal-count (vector v)))) off)))
+               (is = 0 (count-if-not #'zerop off :end warm-up))
+               (true (>= (abs (aref off warm-up)) least-positive-normalized-double-float))
+               (true (and first-subnormal (< warm-up first-subnormal (/ frames 8)))
+                     "first subnormal output sample ~A" first-subnormal)
+               (is = (- frames first-subnormal) (subnormal-count (subseq off first-subnormal)))
+               (true (every #'zerop (subseq (run t) first-subnormal)))))
+        (am:close-synthdef-library lib)))))
+
+(define-test denormal-cost-with-ftz
+  ;; Timing-dependent: reported but not asserted when CI is set. With FTZ
+  ;; off the ratio is reported only (Apple silicon computes subnormals at
+  ;; full speed, so no spike is asserted).
+  (with-measurement-cache
+    (let* ((on (am:denormal-cost '(onepole) :ftz t))
+           (off (am:denormal-cost '(onepole) :ftz nil)))
+      (dolist (c (list on off))
+        (true (finite-positive-p (cost-ns (getf c :normal))))
+        (true (finite-positive-p (cost-ns (getf c :decaying))))
+        (is = (getf c :ratio) (/ (cost-ns (getf c :decaying)) (cost-ns (getf c :normal)))))
+      (format t "~&denormal-cost (onepole): FTZ on: normal ~,3F, decaying ~,3F ns/sample, ratio ~,3F; ~
+FTZ off: normal ~,3F, decaying ~,3F ns/sample, ratio ~,3F (max ns/block decaying: ~D on, ~D off)~%"
+              (cost-ns (getf on :normal)) (cost-ns (getf on :decaying)) (getf on :ratio)
+              (cost-ns (getf off :normal)) (cost-ns (getf off :decaying)) (getf off :ratio)
+              (getf (getf on :decaying) :max-ns-per-block) (getf (getf off :decaying) :max-ns-per-block))
+      (if (at::ci-p)
+          (format t "~&denormal-cost-with-ftz: ratio ~,3F (not asserted on CI)~%" (getf on :ratio))
+          (true (< (getf on :ratio) 1.5) "FTZ on: decaying/normal ratio ~,3F" (getf on :ratio))))))

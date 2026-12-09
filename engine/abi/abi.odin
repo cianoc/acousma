@@ -1,9 +1,9 @@
-// Synthdef ABI v1, shared by the engine and every synthdef library.
+// Synthdef ABI v2, shared by the engine and every synthdef library.
 // Natural alignment, no #packed. Every struct that crosses the boundary starts
 // with its size and is only ever appended to.
 package abi
 
-SYNTH_ABI_VERSION :: 1
+SYNTH_ABI_VERSION :: 2 // 2: reset takes shared
 
 // CPU feature bits for Synth_Desc.cpu_features.
 CPU_NEON  :: u64(1) << 0
@@ -60,7 +60,7 @@ Synth_Desc :: struct {
 	prepare:       proc "c" (state: rawptr, shared: rawptr), // per instance, ignores arguments
 	start:         proc "c" (state: rawptr, shared: rawptr, args: ^Start_Args), // per instance, uses arguments; bounded
 	process:       proc "c" (state: rawptr, shared: rawptr, ctx: ^Process_Ctx),
-	reset:         proc "c" (state: rawptr), // for pooled reuse
+	reset:         proc "c" (state: rawptr, shared: rawptr), // for pooled reuse: restores the initial state
 }
 
 Port_Desc :: struct { // a run of consecutive channels read from or written to one bus

@@ -66,8 +66,17 @@ import "engine:abi"
 // nodes run, even after its name has moved on. A node records the display
 // name it was started with, and every error about it names it with def_label.
 //
-// HELLO: replies HELLO_OK (client_id 1, the engine config) or ERROR
-// protocol_version when the client's version differs.
+// HELLO: replies HELLO_OK (client_id 1, the engine config, the device latency
+// D and the callback period from Control_Config) or ERROR protocol_version when
+// the client's version differs.
+//
+// STATUS: replies STATUS_OK from the Device_Counters the Control was given (a
+// zeroed set of its own when none was: the null driver) and the late-event
+// counters: late_events (Engine, every late event the RT side detected) and
+// late_notifications_dropped = Engine.late_dropped (late_out was full) +
+// late_reports_dropped (the RT -> control ring was full). All are read with
+// relaxed atomic loads, so each field is current but the set is not one
+// snapshot.
 //
 // Offline render (RENDER, offline drivers only): runs synchronously inside
 // control_handle_command on the control thread, which is also the RT side's
@@ -110,6 +119,13 @@ Control_Config :: struct {
 	to_rt_ring_bytes:   u64,
 	from_rt_ring_bytes: u64,
 	offline:            bool, // the active driver renders offline (RENDER allowed; Task 8)
+	// Reported at HELLO, in frames: the device latency D and the callback period
+	// (0 without a device; the null driver's --report-latency/--report-period).
+	device_latency:     int,
+	callback_period:    int,
+	// The device's health counters, written by its callback, read by STATUS.
+	// nil = the Control's own, which stay zero. Must outlive the Control.
+	device_counters:    ^Device_Counters,
 }
 
 // Called synchronously for every reply. Reply_Error.message is only valid during the call.
@@ -120,6 +136,10 @@ Control :: struct {
 	load_env:             abi.Load_Env,
 	offline:              bool,
 	quit:                 bool,
+	device_latency:       int, // reported at HELLO
+	callback_period:      int, // reported at HELLO
+	device_counters:      ^Device_Counters, // read by STATUS; &own_device_counters unless given
+	own_device_counters:  Device_Counters, // never written: zero
 
 	// Control side
 	by_hash:              map[string]^Loaded_Def, // hash -> loaded def (keys are def_hash, in library memory)
@@ -196,6 +216,9 @@ control_init :: proc(c: ^Control, cfg: Control_Config, reply: Reply_Sink, user: 
 		block_size  = ec.block_size,
 	}
 	c.offline = cfg.offline
+	c.device_latency = cfg.device_latency
+	c.callback_period = cfg.callback_period
+	c.device_counters = cfg.device_counters if cfg.device_counters != nil else &c.own_device_counters
 	c.reply = reply
 	c.user = user
 	to_bytes := cfg.to_rt_ring_bytes if cfg.to_rt_ring_bytes != 0 else DEFAULT_TO_RT_RING_BYTES
@@ -310,41 +333,133 @@ post_to_rt :: proc(c: ^Control, m: Rt_Msg) {
 	}
 }
 
+// LOAD_SYNTHDEF: validates every entry, then binds every display name in this
+// one control step, so a NEW_NODE sent after the LOAD sees all of them.
+// Validation opens each library once (a path named by several entries, or a
+// hash loaded already, is not loaded twice); the defs it newly loads are
+// registered at once, and unloaded again if any entry fails, so a failed LOAD
+// leaves nothing bound and nothing loaded. The reply is one invalid_argument
+// error naming every failing entry. Library defs no entry names stay unbound
+// and are unloaded again.
+@(private = "file")
+control_load_entries :: proc(c: ^Control, rid: u64, cmd: Cmd_Load_Synthdef) {
+	Opened :: struct {
+		defs: [dynamic]^Loaded_Def,
+		err:  string, // "" when the library opened
+	}
+	opened: map[string]Opened // keyed by entry path (borrowed from the message)
+	defer {
+		for _, o in opened {
+			delete(o.defs)
+			delete(o.err)
+		}
+		delete(opened)
+	}
+	new_defs: [dynamic]^Loaded_Def // loaded by this command, refcount 0 until bound
+	defer delete(new_defs)
+	bound: [dynamic]^Loaded_Def // one per entry, in order; nil for a failed entry
+	defer delete(bound)
+	names: [dynamic]string // each entry's display name (borrowed from the message)
+	defer delete(names)
+	problems: strings.Builder
+	strings.builder_init(&problems)
+	defer strings.builder_destroy(&problems)
+	failed := 0
+
+	pos := 0
+	for i in 0 ..< int(cmd.count) {
+		e, eok := next_load_entry(cmd, &pos)
+		if !eok {
+			// Not from decode_command (which checks): a caller built the command by hand.
+			for d in new_defs {unload_if_unused(c, d)}
+			reply_error(c, rid, .bad_message, 0, fmt.aprintf("LOAD_SYNTHDEF: entry %d is malformed", i))
+			return
+		}
+		if e.path not_in opened {
+			o: Opened
+			defs: [dynamic]^Loaded_Def
+			err, msg := load_library(e.path, &c.load_env, &defs, c.by_hash)
+			if err != .None {
+				o.err = msg
+				delete(defs)
+			} else {
+				delete(msg)
+				o.defs = defs
+				new_lib: rawptr
+				for d in defs {
+					if def_hash(d) in c.by_hash {continue}
+					c.by_hash[def_hash(d)] = d
+					append(&new_defs, d)
+					new_lib = d.lib
+				}
+				if new_lib != nil {
+					append(&c.libs, new_lib)
+					c.libs_opened += 1
+				}
+			}
+			opened[e.path] = o
+		}
+		o := opened[e.path]
+		reason := ""
+		found: ^Loaded_Def
+		if o.err != "" {
+			reason = o.err
+		} else if e.display_name == "" {
+			reason = "the display name is empty"
+		} else {
+			for d in o.defs {
+				if string(d.desc.name) == e.descriptor {
+					found = d
+					break
+				}
+			}
+			if found == nil {reason = "the library has no such descriptor"}
+		}
+		if reason != "" {
+			failed += 1
+			fmt.sbprintf(
+				&problems, "\n  entry %d (path %q, descriptor %q, name %q): %s",
+				i, e.path, e.descriptor, e.display_name, reason,
+			)
+		}
+		append(&bound, found)
+		append(&names, e.display_name)
+	}
+
+	if failed > 0 {
+		for d in new_defs {unload_if_unused(c, d)}
+		reply_error(c, rid, .invalid_argument, 0, fmt.aprintf(
+			"LOAD_SYNTHDEF: %d of %d entries failed, nothing was bound:%s", failed, cmd.count, strings.to_string(problems),
+		))
+		return
+	}
+	// Unload the new defs no entry names while they are still unreferenced and
+	// untouched by any bind: a bind can release (and free) a def, so no def may be
+	// looked at after the first bind_name unless it is one an entry names.
+	for d in new_defs {
+		named := false
+		for b in bound {
+			if b == d {
+				named = true
+				break
+			}
+		}
+		if !named {unload_if_unused(c, d)}
+	}
+	// A name bound twice in one LOAD ends up on its last entry, and bind_name frees
+	// the def it leaves if nothing else holds it, which a later entry may still
+	// name (x -> level, x -> ramp, y -> level). So hold every def until all binds are done.
+	for d in bound {d.refcount += 1}
+	for i in 0 ..< len(bound) {bind_name(c, names[i], bound[i])}
+	for d in bound {release_def(c, d)}
+	reply_ok(c, rid)
+}
+
 control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 	rid := request_id
 	switch v in cmd {
 	case Cmd_Load_Synthdef:
-		defs: [dynamic]^Loaded_Def
-		defer delete(defs)
-		err, msg := load_library(v.path, &c.load_env, &defs, c.by_hash)
-		if err != .None {
-			reply_error(c, rid, .load_failed, 0, msg)
-			return
-		}
-		delete(msg)
-		// Register the newly loaded defs (a known hash came back as its existing def).
-		new_lib: rawptr
-		for d in defs {
-			if def_hash(d) in c.by_hash {continue}
-			c.by_hash[def_hash(d)] = d
-			new_lib = d.lib
-		}
-		if new_lib != nil {
-			append(&c.libs, new_lib)
-			c.libs_opened += 1
-		}
-		if v.display_name == "" {
-			for d in defs {bind_name(c, def_hash(d), d)}
-		} else if len(defs) == 1 {
-			bind_name(c, v.display_name, defs[0])
-		} else {
-			for d in defs {unload_if_unused(c, d)} // the new ones, still unreferenced
-			reply_error(c, rid, .load_failed, 0, fmt.aprintf(
-				"%s: a display name needs a library with one synthdef; it has %d", v.path, len(defs),
-			))
-			return
-		}
-		reply_ok(c, rid)
+		control_load_entries(c, rid, v)
 
 	case Cmd_New_Node:
 		if old, exists := c.nodes[v.node_id]; exists {
@@ -458,6 +573,24 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 			block_size       = u32(ec.block_size),
 			num_outputs      = u32(ec.num_outputs),
 			output_latency   = ec.output_latency,
+			device_latency   = u32(c.device_latency),
+			callback_period  = u32(c.callback_period),
+		})
+
+	case Cmd_Status:
+		dc := c.device_counters
+		e := &c.engine
+		c.reply(c, rid, Reply_Status_Ok{
+			callbacks                  = u64(device_counter_read(&dc.callbacks)),
+			late_callbacks             = u64(device_counter_read(&dc.late_callbacks)),
+			likely_underruns           = u64(device_counter_read(&dc.likely_underruns)),
+			worst_gap_ns               = u64(device_counter_read(&dc.worst_gap_ns)),
+			oversized_callbacks        = u64(device_counter_read(&dc.oversized_callbacks)),
+			late_events                = u64(sync.atomic_load_explicit(&e.late_events, .Relaxed)),
+			late_notifications_dropped = u64(
+				sync.atomic_load_explicit(&e.late_dropped, .Relaxed) +
+				sync.atomic_load_explicit(&c.late_reports_dropped, .Relaxed),
+			),
 		})
 
 	case:
