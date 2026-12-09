@@ -959,6 +959,25 @@ max ~,1F us, ~,1F bytes consed~%"
             (ac:free (ac:play 'test-tone :server s) :server s)))
         (is = 0 reads "~D environment reads" reads)))))
 
+(define-test unreadable-environment-warns-once
+  ;; Two DEFSYNTHs while the environment cannot be read give one warning.
+  (let ((warnings 0)
+        (ac::*build-environment-warned* '())
+        (ac::*build-environment-read-hook* (lambda () (error "no odin here"))))
+    (handler-bind ((warning (lambda (w)
+                              (when (search "could not read the build environment"
+                                            (princ-to-string w))
+                                (incf warnings)
+                                (muffle-warning w)))))
+      (ac:defsynth warn-once-a ((freq 330d0)) (out 0 (* 0.2d0 (saw freq))))
+      (ac:defsynth warn-once-b ((freq 330d0)) (out 0 (* 0.2d0 (saw freq)))))
+    (is = 1 warnings "~D warnings" warnings)
+    ;; A different message warns again.
+    (let ((ac::*build-environment-read-hook* (lambda () (error "still no odin"))))
+      (handler-bind ((warning #'muffle-warning))
+        (ac:defsynth warn-once-c ((freq 330d0)) (out 0 (* 0.2d0 (saw freq)))))
+      (is = 2 (length ac::*build-environment-warned*)))))
+
 (define-test play-redefinition-reloads
   ;; A new version of a synthdef is loaded by the next PLAY: a redefinition
   ;; at once; a ugen change under :propagate :explicit once PROPAGATE-UGEN

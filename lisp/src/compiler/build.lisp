@@ -314,16 +314,34 @@ and by REFRESH-BUILD-ENVIRONMENT."
                                                     (1- +max-build-environments+)))))
               new))))))
 
+(defvar *build-environment-warned* '()
+  "The failure messages READ-BUILD-ENVIRONMENT-IF-POSSIBLE has already warned
+about since the last successful read, so a session without Odin gets one
+warning per distinct message, not one per DEFSYNTH. Guarded by
+*BUILD-ENVIRONMENTS-LOCK*.")
+
 (defun read-build-environment-if-possible (&key (warn t))
   "READ-BUILD-ENVIRONMENT, for DEFINE-SYNTHDEF, BOOT and loading, none of
 which needs Odin: if the read fails (Odin cannot be run, the flags file is
 missing...), the current snapshot is kept, and a warning says why (unless
-WARN is NIL); a build signals the error. Returns the current snapshot, or NIL."
-  (handler-case (read-build-environment)
+WARN is NIL; a message already warned about since the last successful read
+is not repeated); a build signals the error. Returns the current snapshot,
+or NIL.
+
+Example, with no Odin on the PATH, two definitions warn once:
+  (defsynth a () (out 0 0d0))   ; WARNING: Acousma could not read ...
+  (defsynth b () (out 0 0d0))   ; no further warning"
+  (handler-case (prog1 (read-build-environment)
+                  (bt2:with-lock-held (*build-environments-lock*)
+                    (setf *build-environment-warned* '())))
     (error (e)
       (when warn
-        (warn "Acousma could not read the build environment, so it keeps the one read before ~
-(builds will signal if it is still unreadable then): ~A" e))
+        (let ((message (princ-to-string e)))
+          (when (bt2:with-lock-held (*build-environments-lock*)
+                  (unless (member message *build-environment-warned* :test #'string=)
+                    (push message *build-environment-warned*)))
+            (warn "Acousma could not read the build environment, so it keeps the one read before ~
+(builds will signal if it is still unreadable then): ~A" message))))
       (find-build-environment))))
 
 (defun current-build-environment ()
