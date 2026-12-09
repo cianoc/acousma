@@ -86,7 +86,9 @@ no device, or several, the engine's message lists the device names.
 a constant-zero divisor is a compile error. Arithmetic on constants is never
 folded in Lisp: the emitted Odin computes it.
 
-The client protocol is version 3. `LOAD_SYNTHDEF` carries a list of entries
+The client protocol is version 4. HELLO_OK now reports the device latency D and
+the callback period, and STATUS / `(engine-status)` returns device health and
+late-event totals. `LOAD_SYNTHDEF` carries a list of entries
 `{path, descriptor, display name}` (`acousma:load-synthdef-entries`; for a
 compiled synthdef the descriptor is its hash). The engine checks every entry
 first and, if any fails, binds nothing and answers with one `invalid_argument`

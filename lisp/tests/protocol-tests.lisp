@@ -54,8 +54,40 @@
   (fail (ac:encode-command :load-synthdef 3 '()))
   (fail (ac:encode-command :load-synthdef 3 '(("/a.dylib" "x")))))
 
-(define-test protocol-version-3
-  (is = 3 ac:+protocol-version+))
+(define-test protocol-version-4
+  (is = 4 ac:+protocol-version+))
+
+(define-test encode-status
+  ;; STATUS (type 8), request 5, no payload.
+  (true (octet-equal (ac:encode-command :status 5)
+                     (octets #x10 #x00 #x00 #x00 #x08 #x00 #x00 #x00 #x05 #x00 #x00 #x00 #x00 #x00 #x00 #x00)))
+  (true (octet-equal (ac:encode-command 8 5) (ac:encode-command :status 5)))
+  (fail (ac:encode-command :status 5 0)))
+
+(define-test decode-status-ok
+  ;; STATUS_OK (type 104), request 5: seven u64 fields.
+  (is equal '(:type :status-ok :request-id 5
+              :callbacks 1 :late-callbacks 2 :likely-underruns 3 :worst-gap-ns #x0102030405060708
+              :oversized-callbacks 5 :late-events 6 :late-notifications-dropped 7)
+      (ac:decode-reply
+       (octets #x48 #x00 #x00 #x00 #x68 #x00 #x00 #x00 #x05 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+               #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+               #x02 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+               #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+               #x08 #x07 #x06 #x05 #x04 #x03 #x02 #x01
+               #x05 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+               #x06 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+               #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00)))
+  ;; One field short is malformed.
+  (fail (ac:decode-reply
+         (octets #x40 #x00 #x00 #x00 #x68 #x00 #x00 #x00 #x05 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                 #x02 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                 #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                 #x08 #x07 #x06 #x05 #x04 #x03 #x02 #x01
+                 #x05 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                 #x06 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
+        'ac:malformed-message))
 
 (define-test encode-new-node-no-params
   (true (octet-equal (ac:encode-command :new-node 2 1 "x" -1 0d0 '())
@@ -104,22 +136,37 @@
       (ac:decode-reply (octets #x10 #x00 #x00 #x00 #x64 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00))))
 
 (define-test decode-hello-ok
+  ;; The engine's VEC_HELLO_OK_V4 (engine/core/protocol_test.odin).
   (let ((r (ac:decode-reply
-            (octets #x2e #x00 #x00 #x00 #x65 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+            (octets #x36 #x00 #x00 #x00 #x65 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
                     #x01 #x00                                       ; client_id 1
-                    #x01 #x00 #x00 #x00                             ; protocol_version 1
+                    #x04 #x00 #x00 #x00                             ; protocol_version 4
                     #x00 #x00 #x00 #x00 #x00 #x70 #xe7 #x40         ; sample_rate 48000.0
                     #x40 #x00 #x00 #x00                             ; block_size 64
                     #x02 #x00 #x00 #x00                             ; num_outputs 2
-                    #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00))))     ; output_latency 256
+                    #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00         ; output_latency 256
+                    #x00 #x02 #x00 #x00                             ; device_latency 512
+                    #x00 #x01 #x00 #x00))))                         ; callback_period 256
     (is eq :hello-ok (getf r :type))
     (is = 1 (getf r :request-id))
     (is = 1 (getf r :client-id))
-    (is = 1 (getf r :protocol-version))
+    (is = 4 (getf r :protocol-version))
     (is eql 48000d0 (getf r :sample-rate))
     (is = 64 (getf r :block-size))
     (is = 2 (getf r :num-outputs))
-    (is = 256 (getf r :output-latency))))
+    (is = 256 (getf r :output-latency))
+    (is = 512 (getf r :device-latency))
+    (is = 256 (getf r :callback-period)))
+  ;; A v3 HELLO_OK (no device latency or callback period) is malformed.
+  (fail (ac:decode-reply
+         (octets #x2e #x00 #x00 #x00 #x65 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                 #x01 #x00
+                 #x03 #x00 #x00 #x00
+                 #x00 #x00 #x00 #x00 #x00 #x70 #xe7 #x40
+                 #x40 #x00 #x00 #x00
+                 #x02 #x00 #x00 #x00
+                 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00))
+        'ac:malformed-message))
 
 (define-test decode-error
   (let ((r (ac:decode-reply

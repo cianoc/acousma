@@ -171,7 +171,12 @@ differ; FIRST is (index got want)."
                  (when late
                    (is = node (getf (rest late) :node-id))
                    (true (>= (getf (rest late) :late-by) 1014)
-                         "late by ~S" (getf (rest late) :late-by))))))
+                         "late by ~S" (getf (rest late) :late-by))
+                   ;; Counted by the engine and by the client's receiver.
+                   (let ((status (ac:engine-status s)))
+                     (is = 1 (getf status :late-events))
+                     (is = 0 (getf status :late-notifications-dropped))
+                     (is = 1 (getf status :late-notifications-received)))))))
         (setf ac:*notification-hook* old-hook)
         (ac:quit s)
         (uiop:delete-file-if-exists wav-1)

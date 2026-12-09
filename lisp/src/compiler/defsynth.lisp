@@ -12,8 +12,9 @@
   (ugens '() :read-only t)              ; the symbols naming those ugens, by name
   (source '() :read-only t)             ; (params body :param-ranges r :internal i), as
                                         ; given: what propagate.lisp compiles again
-  (test-wrapper nil :read-only t))      ; true for UGEN-TEST-SYNTHDEF's wrappers, which
+  (test-wrapper nil :read-only t)       ; true for UGEN-TEST-SYNTHDEF's wrappers, which
                                         ; propagation drops instead of compiling again
+  (library-name nil))                   ; SYNTHDEF-LIBRARY-NAME, made at its first use
 
 (defvar *synthdefs* (make-hash-table :test 'eq :synchronized t)
   "Defined synthdefs by name (a symbol). Synchronized: read from any thread
@@ -37,12 +38,16 @@ registered. Signals SYNTH-COMPILE-ERROR (see BUILD-GRAPH)."
                       :source (list params body :param-ranges param-ranges :internal internal)
                       :test-wrapper test-wrapper))))
 
+(declaim (ftype function read-build-environment-if-possible)) ; build.lisp
+
 (defun define-synthdef (name params body &key param-ranges internal test-wrapper)
   "Compiles and registers synthdef NAME; the function behind DEFSYNTH.
 PARAM-RANGES and INTERNAL are for internal synthdefs (see BUILD-GRAPH).
 TEST-WRAPPER marks a generated test wrapper (wrap.lisp): a redefinition of a
-ugen it uses drops it from the registry rather than compiling it again."
+ugen it uses drops it from the registry rather than compiling it again.
+Reads the build environment (see REFRESH-BUILD-ENVIRONMENT)."
   (check-type name (and symbol (not null)))
+  (read-build-environment-if-possible)
   (bt2:with-recursive-lock-held (*definition-lock*)
     (setf (gethash name *synthdefs*)
           (compile-synthdef name params body :param-ranges param-ranges :internal internal
@@ -116,5 +121,9 @@ signals, summed."
 
 (defun synthdef-library-name (name)
   "The synthdef's display name in the engine: the symbol name, lowercased.
-The library itself is named by its content hash."
-  (string-downcase (symbol-name (%synthdef-name (find-synthdef name)))))
+The library itself is named by its content hash. Made once per synthdef
+object; the string returned must not be modified."
+  (let ((synthdef (find-synthdef name)))
+    (or (%synthdef-library-name synthdef)
+        (setf (%synthdef-library-name synthdef)
+              (string-downcase (symbol-name (%synthdef-name synthdef)))))))

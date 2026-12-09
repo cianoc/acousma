@@ -3,6 +3,7 @@ package core
 import "base:intrinsics"
 import "core:math"
 import "core:mem"
+import "core:sync"
 import "engine:abi"
 
 // Engine core: sample-accurate start, parameter set and free inside one
@@ -28,7 +29,10 @@ import "engine:abi"
 //   It becomes Running when its Start pops, at the start offset.
 // - A message whose time is before the current block applies at offset 0 and
 //   appends Late{node_id, late_by} to late_out (overflow: dropped, counted in
-//   late_dropped). A late Start gets start_frac 0 (its phase is meaningless).
+//   late_dropped). Every late message is counted in late_events, whether its
+//   report fits or not. late_events and late_dropped are written only here,
+//   with relaxed atomic stores, so the control thread may read them (STATUS).
+//   A late Start gets start_frac 0 (its phase is meaningless).
 // - Sub-sample fracs: rt_post moves floor(frac) into the time (so any finite
 //   frac, including >= 1 or negative, lands in [0, 1)), then rounds it to f32
 //   once; a frac that would round to 1.0 carries into the time (time + 1,
@@ -180,7 +184,8 @@ Engine :: struct {
 	garbage_count:  int,
 
 	posts_dropped:  int,
-	late_dropped:   int,
+	late_dropped:   int, // atomic (RT writes, control reads)
+	late_events:    int, // atomic (RT writes, control reads): every late message, reported or not
 	events_dropped: int,
 
 	services:       abi.Engine_Services,
@@ -528,6 +533,13 @@ mix_outputs :: proc "contextless" (e: ^Engine, n: ^Node) {
 	}
 }
 
+// Adds 1 to a counter only the RT side writes, with a relaxed atomic store, so
+// the control side can read it with a relaxed atomic load.
+@(private = "file")
+rt_counter_add :: #force_inline proc "contextless" (field: ^int) {
+	sync.atomic_store_explicit(field, sync.atomic_load_explicit(field, .Relaxed) + 1, .Relaxed)
+}
+
 // Renders the block [e.sample_time, e.sample_time + block_size) into e.outputs.
 rt_process_block :: proc "contextless" (e: ^Engine) {
 	bs := e.cfg.block_size
@@ -545,6 +557,7 @@ rt_process_block :: proc "contextless" (e: ^Engine) {
 			offset = int(q.time - t0)
 			exact = true
 		} else if q.time != RT_ASAP {
+			rt_counter_add(&e.late_events)
 			if e.late_count < len(e.late_out) {
 				id: u64
 				switch v in q.msg {
@@ -555,7 +568,7 @@ rt_process_block :: proc "contextless" (e: ^Engine) {
 				e.late_out[e.late_count] = {node_id = id, late_by = t0 - q.time}
 				e.late_count += 1
 			} else {
-				e.late_dropped += 1
+				rt_counter_add(&e.late_dropped)
 			}
 		}
 		apply_msg(e, &q, offset, exact)

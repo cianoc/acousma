@@ -66,8 +66,17 @@ import "engine:abi"
 // nodes run, even after its name has moved on. A node records the display
 // name it was started with, and every error about it names it with def_label.
 //
-// HELLO: replies HELLO_OK (client_id 1, the engine config) or ERROR
-// protocol_version when the client's version differs.
+// HELLO: replies HELLO_OK (client_id 1, the engine config, the device latency
+// D and the callback period from Control_Config) or ERROR protocol_version when
+// the client's version differs.
+//
+// STATUS: replies STATUS_OK from the Device_Counters the Control was given (a
+// zeroed set of its own when none was: the null driver) and the late-event
+// counters: late_events (Engine, every late event the RT side detected) and
+// late_notifications_dropped = Engine.late_dropped (late_out was full) +
+// late_reports_dropped (the RT -> control ring was full). All are read with
+// relaxed atomic loads, so each field is current but the set is not one
+// snapshot.
 //
 // Offline render (RENDER, offline drivers only): runs synchronously inside
 // control_handle_command on the control thread, which is also the RT side's
@@ -110,6 +119,13 @@ Control_Config :: struct {
 	to_rt_ring_bytes:   u64,
 	from_rt_ring_bytes: u64,
 	offline:            bool, // the active driver renders offline (RENDER allowed; Task 8)
+	// Reported at HELLO, in frames: the device latency D and the callback period
+	// (0 without a device; the null driver's --report-latency/--report-period).
+	device_latency:     int,
+	callback_period:    int,
+	// The device's health counters, written by its callback, read by STATUS.
+	// nil = the Control's own, which stay zero. Must outlive the Control.
+	device_counters:    ^Device_Counters,
 }
 
 // Called synchronously for every reply. Reply_Error.message is only valid during the call.
@@ -120,6 +136,10 @@ Control :: struct {
 	load_env:             abi.Load_Env,
 	offline:              bool,
 	quit:                 bool,
+	device_latency:       int, // reported at HELLO
+	callback_period:      int, // reported at HELLO
+	device_counters:      ^Device_Counters, // read by STATUS; &own_device_counters unless given
+	own_device_counters:  Device_Counters, // never written: zero
 
 	// Control side
 	by_hash:              map[string]^Loaded_Def, // hash -> loaded def (keys are def_hash, in library memory)
@@ -196,6 +216,9 @@ control_init :: proc(c: ^Control, cfg: Control_Config, reply: Reply_Sink, user: 
 		block_size  = ec.block_size,
 	}
 	c.offline = cfg.offline
+	c.device_latency = cfg.device_latency
+	c.callback_period = cfg.callback_period
+	c.device_counters = cfg.device_counters if cfg.device_counters != nil else &c.own_device_counters
 	c.reply = reply
 	c.user = user
 	to_bytes := cfg.to_rt_ring_bytes if cfg.to_rt_ring_bytes != 0 else DEFAULT_TO_RT_RING_BYTES
@@ -550,6 +573,24 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 			block_size       = u32(ec.block_size),
 			num_outputs      = u32(ec.num_outputs),
 			output_latency   = ec.output_latency,
+			device_latency   = u32(c.device_latency),
+			callback_period  = u32(c.callback_period),
+		})
+
+	case Cmd_Status:
+		dc := c.device_counters
+		e := &c.engine
+		c.reply(c, rid, Reply_Status_Ok{
+			callbacks                  = u64(device_counter_read(&dc.callbacks)),
+			late_callbacks             = u64(device_counter_read(&dc.late_callbacks)),
+			likely_underruns           = u64(device_counter_read(&dc.likely_underruns)),
+			worst_gap_ns               = u64(device_counter_read(&dc.worst_gap_ns)),
+			oversized_callbacks        = u64(device_counter_read(&dc.oversized_callbacks)),
+			late_events                = u64(sync.atomic_load_explicit(&e.late_events, .Relaxed)),
+			late_notifications_dropped = u64(
+				sync.atomic_load_explicit(&e.late_dropped, .Relaxed) +
+				sync.atomic_load_explicit(&c.late_reports_dropped, .Relaxed),
+			),
 		})
 
 	case:

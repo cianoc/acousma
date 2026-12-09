@@ -32,7 +32,17 @@ import "engine:fpenv"
 // + stream latency); if that query fails, D falls back to the estimate
 // period × periods, with a warning. On other platforms (Linux: miniaudio picks
 // PulseAudio, ALSA or JACK) there is no query and D is the estimate
-// period × periods. The startup line prints both.
+// period × periods. Both figures (like the period) are in the device's frames,
+// so D is scaled to the engine rate once, when it is chosen
+// (device_latency_engine_frames): D, L, HELLO and the printed ms all use
+// engine frames. (miniaudio's resampler adds a few frames of its own delay,
+// which D does not count.) The startup line prints both figures.
+// D and the scaled callback period (adapter.device_latency_frames and
+// adapter.period_frames) are what main reports at HELLO; when the device
+// reports no period, the block size is reported, with a warning at boot
+// (resolve_callback_period). The adapter's health
+// counters go to the Device_Counters miniaudio_open is given (the engine's,
+// which STATUS reads).
 // The output latency L = D + FIFO depth + block (device_output_latency), which main passes to the
 // Control (HELLO_OK) and the shared header before READY. A device that runs at another rate (miniaudio then resamples) or with a period
 // that is not a multiple of the block size gets a warning on stderr with the
@@ -41,7 +51,7 @@ import "engine:fpenv"
 //
 // RT side: miniaudio_data_callback and everything it calls are contextless and
 // never allocate, lock, wait, make system calls or print. Anomalies are counted
-// in atomics (Adapter.overruns: callbacks larger than max_callback_frames),
+// in atomics (Device_Counters.oversized_callbacks: callbacks larger than max_callback_frames),
 // reported on stderr by miniaudio_close.
 //
 // Lifecycle (control thread): miniaudio_open -> (control_init with
@@ -68,7 +78,15 @@ Miniaudio_Driver :: struct {
 // Opens (does not start) the playback device: the default one when `device`
 // is "", else the one miniaudio_find_device picks for it. Prints the device
 // line and any warnings to stderr; on failure prints why and returns false.
-miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, channels: int, device := "") -> bool {
+// counters: where the adapter writes the device health counters (nil = its
+// own); must outlive the driver.
+miniaudio_open :: proc(
+	d: ^Miniaudio_Driver,
+	sample_rate: f64,
+	block_size, channels: int,
+	device := "",
+	counters: ^core.Device_Counters = nil,
+) -> bool {
 	if channels > ma.MAX_CHANNELS {
 		eprintf("miniaudio: %d outputs, but miniaudio supports at most %d channels", channels, ma.MAX_CHANNELS)
 		return false
@@ -100,13 +118,22 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 		return false
 	}
 	d.opened = true
-	adapter_init(&d.adapter, channels, block_size, sample_rate)
 
 	pb: Ma_Device_Side
 	ma_info_device_get_side(dev, .playback, &pb)
 	period := int(pb.internal_period_frames)
 	periods := int(pb.internal_periods)
-	estimated := period * periods
+	// internal_period_frames is at the device's internal rate; the adapter counts
+	// frames at the engine rate (miniaudio resamples when they differ), so scale
+	// the period to the engine rate. A period, period count or internal rate the
+	// device does not report (0) leaves 0; resolve_callback_period turns a 0
+	// period into block_size (with a warning naming the cause), adapter_init a
+	// 0 count into 2.
+	engine_period, cause := engine_callback_period(period, pb.internal_sample_rate, sample_rate)
+	engine_period, _ = resolve_callback_period(engine_period, block_size, cause) // warns when it falls back
+	adapter_init(&d.adapter, channels, block_size, sample_rate, period_frames = engine_period, periods = periods, counters = counters)
+	estimated_device := period * periods // the fallback D, in device frames
+	estimated := device_to_engine_frames(estimated_device, pb.internal_sample_rate, sample_rate)
 	name := string(pb.name)
 
 	ms :: proc(frames: int, sr: f64) -> f64 {return 1000 * f64(frames) / sr}
@@ -118,13 +145,14 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 		queried = coreaudio_latency_total(parts)
 		queried_text = "CoreAudio unavailable"
 		if queried_ok {
+			device_rate := f64(pb.internal_sample_rate) if pb.internal_sample_rate > 0 else sample_rate
 			queried_text = fmt.tprintf(
-				"CoreAudio %d samples (%.2f ms: latency %d + safety offset %d + buffer %d + stream %d)",
-				queried, ms(queried, sample_rate), parts.device, parts.safety_offset, parts.buffer_frames, parts.stream,
+				"CoreAudio %d device frames (%.2f ms: latency %d + safety offset %d + buffer %d + stream %d)",
+				queried, ms(queried, device_rate), parts.device, parts.safety_offset, parts.buffer_frames, parts.stream,
 			)
 		}
 	}
-	d.adapter.device_latency_frames = queried if queried_ok else estimated
+	d.adapter.device_latency_frames = device_latency_engine_frames(queried_ok, queried, estimated_device, pb.internal_sample_rate, sample_rate)
 	d.output_latency = device_output_latency(d.adapter.device_latency_frames, block_size)
 
 	eprintf(
@@ -141,7 +169,7 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 	}
 	if pb.internal_sample_rate != rate {
 		eprintf(
-			"warning: miniaudio: the device runs at %d Hz, the engine at %d Hz: miniaudio resamples (callback sizes vary; the reported latency counts device frames as engine samples)",
+			"warning: miniaudio: the device runs at %d Hz, the engine at %d Hz: miniaudio resamples (callback sizes vary; the device latency D and the period are scaled to the engine rate)",
 			pb.internal_sample_rate, rate,
 		)
 	}
@@ -153,6 +181,26 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 		)
 	}
 	return true
+}
+
+// `frames` of a device running at `device_rate` Hz, in frames of the engine
+// rate: round(frames × engine_rate / device_rate). A device_rate of 0 (not
+// reported) leaves frames as they are.
+device_to_engine_frames :: proc "contextless" (frames: int, device_rate: u32, engine_rate: f64) -> int {
+	if device_rate == 0 {return frames}
+	return int(math.round(f64(frames) * engine_rate / f64(device_rate)))
+}
+
+// The device latency D in engine frames: `queried` (CoreAudio's figure) when
+// queried_ok, else `estimated` (period × periods); both are device frames at
+// device_rate, scaled with device_to_engine_frames.
+device_latency_engine_frames :: proc "contextless" (
+	queried_ok: bool,
+	queried, estimated: int,
+	device_rate: u32,
+	engine_rate: f64,
+) -> int {
+	return device_to_engine_frames(queried if queried_ok else estimated, device_rate, engine_rate)
 }
 
 // Starts the callback (the RT thread) driving `c`, which must have been
@@ -188,9 +236,12 @@ miniaudio_close :: proc(d: ^Miniaudio_Driver) {
 	miniaudio_stop(d)
 	ma.device_uninit(ma_device_ptr(&d.device))
 	d.opened = false
-	if n := adapter_overruns(&d.adapter); n > 0 {
-		eprintf("miniaudio: %d overruns (callbacks larger than %d frames; the excess was played as silence)", n, d.adapter.max_callback_frames)
-	}
+	cn := d.adapter.counters
+	eprintf(
+		"miniaudio: %d non-empty callbacks, %d late callbacks (gap over 1.5 periods), %d likely underruns, worst gap %.2f ms (estimates: miniaudio reports no xruns); %d oversized callbacks (larger than %d frames; the excess was played as silence)",
+		core.device_counter_read(&cn.callbacks), core.device_counter_read(&cn.late_callbacks), core.device_counter_read(&cn.likely_underruns),
+		f64(core.device_counter_read(&cn.worst_gap_ns)) / 1e6, adapter_oversized_callbacks(&d.adapter), d.adapter.max_callback_frames,
+	)
 	eprintf("miniaudio: closed after %d callbacks (largest %d frames)", miniaudio_callbacks(d), miniaudio_largest_callback(d))
 	adapter_destroy(&d.adapter)
 }

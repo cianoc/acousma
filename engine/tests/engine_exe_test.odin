@@ -261,6 +261,15 @@ test_engine_exe_bad_flags :: proc(t: ^testing.T) {
 		{"--device", "x"}, // --device needs --driver miniaudio
 		{"--driver", "null", "--device", "x"},
 		{"--device", "", "--driver", "miniaudio"}, // empty name
+		{"--report-latency", "-1"},
+		{"--report-period", "x"},
+		{"--report-period", "None"}, // only "none", exactly
+		{"--report-period", "none", "--driver", "miniaudio"},
+		{"--report-latency", "4294967296"}, // over u32
+		{"--report-period"},
+		// The reported latency and period are null-driver only (refused before any device is opened).
+		{"--report-latency", "512", "--driver", "miniaudio"},
+		{"--report-period", "256", "--driver", "miniaudio"},
 	}
 	for args in cases {
 		e, ok := engine_start(t, ..args)
@@ -271,6 +280,98 @@ test_engine_exe_bad_flags :: proc(t: ^testing.T) {
 		testing.expectf(t, len(msg) > 0, "%v: no diagnostic on stderr", args)
 		if len(args) > 1 && args[1] == "miniaudio" {
 			testing.expectf(t, strings.contains(msg, "at most 254 channels"), "%v: stderr %q", args, msg)
+		}
+	}
+}
+
+// --report-latency and --report-period (null driver) change only what HELLO_OK
+// reports; STATUS on the null driver reports zero device counters.
+@(test)
+test_engine_exe_report_latency_and_status :: proc(t: ^testing.T) {
+	name := fmt.tprintf("/acm-xr%d", posix.getpid())
+	core.shm_remove(name)
+	e, ok := engine_start(t, "--shm", name, "--report-latency", "512", "--report-period", "256")
+	if !ok {return}
+	sock := fmt.tprintf("/tmp/acm-%d.sock", e.p.pid)
+	defer {
+		core.shm_remove(name)
+		os.remove(sock)
+	}
+	testing.expect(t, strings.has_prefix(read_line(e.stdout_r), "READY "))
+
+	base, size, aok := core.shm_attach(name)
+	if testing.expect(t, aok) {
+		h := (^core.Shm_Header)(base)
+		testing.expect_value(t, h.output_latency, 0) // only what HELLO reports changes
+		cmd, reply, _, pok := core.shm_region_parts(base, size)
+		if testing.expect(t, pok) {
+			buf: [64]u8
+			n := core.encode_command(buf[:], 1, core.Cmd_Hello{protocol_version = core.PROTOCOL_VERSION})
+			rid, r, rok := roundtrip(cmd, reply, sock, buf[:n])
+			if testing.expect(t, rok, "no HELLO reply") {
+				testing.expect_value(t, rid, 1)
+				testing.expect_value(t, r, core.Reply(core.Reply_Hello_Ok{
+					client_id = 1, protocol_version = core.PROTOCOL_VERSION,
+					sample_rate = 48000, block_size = 64, num_outputs = 2, output_latency = 0,
+					device_latency = 512, callback_period = 256,
+				}))
+			}
+			n = core.encode_command(buf[:], 2, core.Cmd_Status{})
+			rid, r, rok = roundtrip(cmd, reply, sock, buf[:n])
+			if testing.expect(t, rok, "no STATUS reply") {
+				testing.expect_value(t, rid, 2)
+				testing.expect_value(t, r, core.Reply(core.Reply_Status_Ok{}))
+			}
+		}
+		core.shm_detach(base, size)
+	}
+	engine_finish(t, &e, 0)
+}
+
+// --report-period none: the null driver takes the shared "no period" path, so
+// HELLO_OK reports the block size as the period and stderr warns at boot.
+// Without the flag the period is 0 and there is no warning.
+@(test)
+test_engine_exe_report_period_none :: proc(t: ^testing.T) {
+	WARNING :: "reports no callback period"
+	for none in ([2]bool{true, false}) {
+		name := fmt.tprintf("/acm-xn%d-%v", posix.getpid(), none)
+		core.shm_remove(name)
+		e: Engine_Proc
+		ok: bool
+		if none {
+			e, ok = engine_start(t, "--shm", name, "--block-size", "128", "--report-latency", "512", "--report-period", "none")
+		} else {
+			e, ok = engine_start(t, "--shm", name, "--block-size", "128")
+		}
+		if !ok {return}
+		sock := fmt.tprintf("/tmp/acm-%d.sock", e.p.pid)
+		testing.expect(t, strings.has_prefix(read_line(e.stdout_r), "READY "))
+		base, size, aok := core.shm_attach(name)
+		if testing.expect(t, aok) {
+			cmd, reply, _, pok := core.shm_region_parts(base, size)
+			if testing.expect(t, pok) {
+				buf: [64]u8
+				n := core.encode_command(buf[:], 1, core.Cmd_Hello{protocol_version = core.PROTOCOL_VERSION})
+				_, r, rok := roundtrip(cmd, reply, sock, buf[:n])
+				hello, is_hello := r.(core.Reply_Hello_Ok)
+				if testing.expectf(t, rok && is_hello, "none=%v: want HELLO_OK, got %v", none, r) {
+					testing.expect_value(t, hello.callback_period, 128 if none else 0)
+					testing.expect_value(t, hello.device_latency, 512 if none else 0)
+				}
+			}
+			core.shm_detach(base, size)
+		}
+		msg := engine_finish(t, &e, 0)
+		core.shm_remove(name)
+		os.remove(sock)
+		if none {
+			testing.expectf(
+				t, strings.contains(msg, WARNING) && strings.contains(msg, "block size 128") && strings.contains(msg, "understated"),
+				"stderr %q lacks the no-period warning", msg,
+			)
+		} else {
+			testing.expectf(t, !strings.contains(msg, WARNING), "unexpected warning: %q", msg)
 		}
 	}
 }

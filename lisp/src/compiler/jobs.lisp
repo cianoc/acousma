@@ -90,12 +90,13 @@ their values in this one."
   "WITH-CAPTURED-SPECIALS for a build thread: returns a function running BODY
 with every special a synthdef build reads bound to its value in this thread.
 The one list of them: each input to the content hash above all (*SIMD*,
-*VECTORIZE-ACROSS-TIME*, and *ODIN-PATH* through the Odin version), since a
-build thread that computed another hash would fail its hash check; then the
-cache directory, the build's flags, source hook and QoS."
+*VECTORIZE-ACROSS-TIME*, and *ODIN-PATH* and *ODIN-FLAGS-FILE*, though the
+build environment snapshot the caller passes is what the hash uses), since
+a build thread that computed another hash would fail its hash check; then
+the cache directory, the build's flags, source hook and QoS."
   `(with-captured-specials (*synthdef-cache-directory* *extra-odin-flags* *build-flags-hook*
                             *synthdef-source-hook* *build-qos* *odin-path*
-                            *vectorize-across-time* *simd*)
+                            *odin-flags-file* *vectorize-across-time* *simd*)
      ,@body))
 
 (defun deal-into-batches (items count)
@@ -106,6 +107,10 @@ at most one (the longer ones first)."
           for n = (+ size (if (< k extra) 1 0))
           collect (subseq items 0 n)
           do (setf items (nthcdr n items)))))
+
+(defun hash-under (env name block-size)
+  "SYNTHDEF-HASH of NAME for BLOCK-SIZE under the build environment snapshot ENV."
+  (sha-256-hex (synthdef-hash-input name block-size env)))
 
 (defun build-synthdefs (names &key (block-size (default-block-size))
                                 (jobs (resolve-compile-jobs (profile-setting :compile-jobs)))
@@ -128,12 +133,17 @@ fallback's thread pool. An error other than a build failure (a file error,
 an error in lowering or emission) is not retried one by one. When the build
 runs in the caller's thread (one batch), it propagates as it is. From split
 batches built in threads, the first such error is signalled as an ERROR
-naming its batch."
+naming its batch. Reads the build environment first (see
+REFRESH-BUILD-ENVIRONMENT).
+
+Example: (build-synthdefs '(kick snare) :block-size 64)
+  => ((#P\".../synth.dylib\" \"3f2a...\") (#P\".../synth.dylib\" \"9c1e...\"))"
   (check-type block-size (integer 1))
   (check-type jobs (integer 1))
-  (let ((pending '()))                  ; (hash . name) of each uncached hash
+  (let ((pending '())                   ; (hash . name) of each uncached hash
+        (env (read-build-environment)))
     (dolist (name names)
-      (let ((hash (synthdef-hash name block-size)))
+      (let ((hash (hash-under env name block-size)))
         (unless (or (find hash pending :key #'car :test #'string=)
                     (cached-library hash))
           (push (cons hash name) pending))))
@@ -148,9 +158,9 @@ naming its batch."
                (let ((batch-names (mapcar #'cdr batch)))
                  (handler-case
                      (if (rest batch)
-                         (%build-batch batch-names :block-size block-size :limit jobs)
+                         (%build-batch batch-names :block-size block-size :limit jobs :env env)
                          (let ((hash (nth-value 1 (build-synthdef-1 (first batch-names)
-                                                                    block-size jobs))))
+                                                                    block-size jobs :env env))))
                            (unless (string= hash (car (first batch)))
                              (error "the build thread's hash ~A differs from the caller's ~A; ~
 something affecting the hash is bound differently in build threads"
@@ -191,12 +201,13 @@ something affecting the hash is bound differently in build threads"
                                                       :key #'synth-build-error-name))
                                       collect (car (first batch))))
                (rest-names (remove-if (lambda (name)
-                                        (member (synthdef-hash name block-size) failed-hashes
+                                        (member (hash-under env name block-size) failed-hashes
                                                 :test #'string=))
                                       names))
                (failures single-failures)
                (results (handler-case
-                            (build-synthdefs-separately rest-names :block-size block-size :jobs jobs)
+                            (build-synthdefs-separately rest-names :block-size block-size :jobs jobs
+                                                                   :env env)
                           (synth-build-errors (e)
                             (setf failures (append (synth-build-errors-failures e) failures))
                             nil)))
@@ -216,7 +227,8 @@ something affecting the hash is bound differently in build threads"
           results)))))
 
 (defun build-synthdefs-separately (names &key (block-size (default-block-size))
-                                           (jobs (resolve-compile-jobs (profile-setting :compile-jobs))))
+                                           (jobs (resolve-compile-jobs (profile-setting :compile-jobs)))
+                                           (env (read-build-environment)))
   "Builds each of the synthdefs NAMES for BLOCK-SIZE in its own library and
 returns a list of (library hash) in the order of NAMES; a cached hash
 (CACHED-LIBRARY) is not rebuilt. Names with one hash share one build. Waits
@@ -224,10 +236,11 @@ for every build; if any failed, then signals SYNTH-BUILD-ERRORS listing the
 failures, once the libraries that did build are in the cache. JOBS is both
 the size of this call's thread pool and the limit on `odin build` runs in
 the whole process: builds from other threads, and BUILD-SYNTHDEF, count
-towards it. BUILD-SYNTHDEFS's fallback when a batch fails."
+towards it. BUILD-SYNTHDEFS's fallback when a batch fails. ENV is the build
+environment snapshot (default: read now)."
   (check-type block-size (integer 1))
   (check-type jobs (integer 1))
-  (let* ((hashes (mapcar (lambda (name) (synthdef-hash name block-size)) names))
+  (let* ((hashes (mapcar (lambda (name) (hash-under env name block-size)) names))
          (unique '())
          (results (make-hash-table :test 'equal)) ; hash -> library
          (failures '())
@@ -241,7 +254,8 @@ towards it. BUILD-SYNTHDEFS's fallback when a batch fails."
                (let ((job (bt2:with-lock-held (lock) (pop unique))))
                  (unless job (return))
                  (handler-case
-                     (multiple-value-bind (library hash) (build-synthdef-1 (cdr job) block-size jobs)
+                     (multiple-value-bind (library hash) (build-synthdef-1 (cdr job) block-size jobs
+                                                                           :env env)
                        ;; The worker computes its own hash; a mismatch would file the
                        ;; wrong library under the caller's hash.
                        (unless (string= hash (car job))
@@ -286,7 +300,12 @@ true emits SIMD code: a per-sample region of N >= 2 channels computes them
 in #simd[W]f64 lanes, and stateless regions are vectorised across time
 (when *VECTORIZE-ACROSS-TIME*); NIL emits every channel as scalar code. It
 is part of the hash, so the two builds are cached apart; the output is the
-same, bit for bit."
+same, bit for bit. Reads the build environment first (see
+REFRESH-BUILD-ENVIRONMENT).
+
+Example: (build-synthdef 'test-tone :block-size 64)
+  => #P\"/Users/me/.cache/acousma/synthdefs/8130af67.../synth.dylib\", \"8130af67...\""
   (check-type block-size (integer 1))
   (let ((*simd* (and simd t)))
-    (build-synthdef-1 name block-size (resolve-compile-jobs (profile-setting :compile-jobs)))))
+    (build-synthdef-1 name block-size (resolve-compile-jobs (profile-setting :compile-jobs))
+                      :env (read-build-environment))))

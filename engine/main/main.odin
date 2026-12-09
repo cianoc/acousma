@@ -18,10 +18,20 @@ import "engine:fpenv"
 //
 //   acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64]
 //                  [--outputs 2] [--driver null|miniaudio] [--device NAME]
+//                  [--report-latency FRAMES] [--report-period FRAMES|none]
 //
 // --device (miniaudio only) picks the playback device by a case-insensitive
 // match on its name: a name equal to NAME, else the one name containing it.
 // No match, or several, is an error that lists the device names.
+//
+// --report-latency and --report-period (null driver only, for tests) set the
+// device latency D and the callback period HELLO_OK reports, in frames
+// (default 0). They change nothing else. --report-period none takes the path
+// of a device that reports no period (driver.resolve_callback_period): the
+// block size is reported, with a warning on stderr. With miniaudio, HELLO_OK reports the
+// device's D and its callback period scaled to the engine rate, and STATUS
+// reads the adapter's health counters (one Device_Counters, owned by run, which
+// the adapter writes and the Control reads); the null driver's stay zero.
 //
 // On start it creates the shm object NAME (default /acm-<pid>; never reuses an
 // existing one), binds a Unix datagram socket at /tmp/acm-<pid>.sock and prints
@@ -76,6 +86,10 @@ Options :: struct {
 	outputs:     int,
 	driver:      string,
 	device:      string, // "" = the default playback device
+	report_latency: int, // null driver: the D HELLO_OK reports
+	report_period:  int, // null driver: the callback period HELLO_OK reports
+	report_no_period: bool, // null driver: --report-period none
+	report_given:   bool, // either was given
 }
 
 Server :: struct {
@@ -91,7 +105,7 @@ Server :: struct {
 g_server: ^Server
 g_signal: i32 // atomic; the signal that asked us to stop, or 0
 
-USAGE :: "usage: acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64] [--outputs 2] [--driver null|miniaudio] [--device NAME]\n"
+USAGE :: "usage: acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64] [--outputs 2] [--driver null|miniaudio] [--device NAME] [--report-latency FRAMES] [--report-period FRAMES|none]\n"
 
 eprintf :: proc(format: string, args: ..any) {
 	fmt.eprintf("acousma-engine: ")
@@ -105,7 +119,7 @@ parse_options :: proc(args: []string) -> (o: Options, ok: bool) {
 	for i := 0; i < len(args); i += 1 {
 		flag := args[i]
 		switch flag {
-		case "--shm", "--sample-rate", "--block-size", "--outputs", "--driver", "--device":
+		case "--shm", "--sample-rate", "--block-size", "--outputs", "--driver", "--device", "--report-latency", "--report-period":
 		case:
 			eprintf("unknown argument %q", flag)
 			fmt.eprint(USAGE)
@@ -161,7 +175,28 @@ parse_options :: proc(args: []string) -> (o: Options, ok: bool) {
 				return
 			}
 			o.device = v
+		case "--report-latency", "--report-period":
+			o.report_given = true
+			if flag == "--report-period" && v == "none" {
+				o.report_no_period = true
+			} else {
+				n, pok := strconv.parse_int(v, 10)
+				if !pok || n < 0 || n > int(max(u32)) {
+					eprintf("bad %s %q: must be a whole number of frames from 0 to %d%s", flag, v, max(u32), ", or none" if flag == "--report-period" else "")
+					return
+				}
+				if flag == "--report-latency" {
+					o.report_latency = n
+				} else {
+					o.report_period = n
+					o.report_no_period = false // the last --report-period wins
+				}
+			}
 		}
+	}
+	if o.report_given && o.driver != "null" {
+		eprintf("--report-latency and --report-period are for the null driver only")
+		return
 	}
 	if o.device != "" && o.driver != "miniaudio" {
 		eprintf("--device needs --driver miniaudio")
@@ -204,15 +239,24 @@ run :: proc() -> int {
 
 	// The device first: its buffer sets the output latency the Control needs.
 	// Defers run in reverse order, so it is closed before the region goes.
+	// device_counters outlives both the device (closed by a defer below) and
+	// the Control: it is a local of this proc.
 	output_latency: i64 = 0
+	device_latency, callback_period := opts.report_latency, opts.report_period
+	device_counters: core.Device_Counters
+	if opts.report_no_period {
+		callback_period, _ = driver.resolve_callback_period(0, opts.block_size) // warns
+	}
 	ma_driver: ^driver.Miniaudio_Driver
 	if opts.driver == "miniaudio" {
 		ma_driver = new(driver.Miniaudio_Driver)
-		if !driver.miniaudio_open(ma_driver, opts.sample_rate, opts.block_size, opts.outputs, opts.device) {
+		if !driver.miniaudio_open(ma_driver, opts.sample_rate, opts.block_size, opts.outputs, opts.device, &device_counters) {
 			free(ma_driver)
 			return 1
 		}
 		output_latency = ma_driver.output_latency
+		device_latency = ma_driver.adapter.device_latency_frames
+		callback_period = ma_driver.adapter.period_frames
 	}
 	defer if ma_driver != nil {
 		driver.miniaudio_close(ma_driver)
@@ -225,6 +269,9 @@ run :: proc() -> int {
 	core.control_init(&s.control, {
 		engine = {sample_rate = opts.sample_rate, block_size = opts.block_size, num_outputs = opts.outputs, output_latency = output_latency},
 		offline = opts.driver == "null", // only the null driver renders offline
+		device_latency = device_latency,
+		callback_period = callback_period,
+		device_counters = &device_counters,
 	}, reply_sink, s)
 	defer core.control_destroy(&s.control)
 

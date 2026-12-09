@@ -34,6 +34,9 @@
    #:server-block-size
    #:server-num-outputs
    #:server-output-latency
+   #:server-device-latency
+   #:server-callback-period
+   #:server-required-lead
    #:server-client-id
    #:server-alive-p
    #:boot
@@ -42,6 +45,7 @@
    #:*profile-overrides*
    #:profile-setting
    #:send-command
+   #:engine-status
    #:quit
    ;; Compiler (compiler/)
    #:*compiler-version*
@@ -57,6 +61,7 @@
    #:synthdef-hash
    #:build-synthdef
    #:build-synthdefs
+   #:refresh-build-environment
    #:build-statistics
    #:reset-build-statistics
    #:resolve-compile-jobs
@@ -116,4 +121,7 @@
    #:unknown-param
    #:unknown-param-synthdef
    #:unknown-param-param
-   #:unknown-param-known))
+   #:unknown-param-known
+   #:unknown-node
+   #:unknown-node-node
+   #:unknown-node-server))
