@@ -1170,3 +1170,153 @@ max ~,1F us, ~,1F bytes consed~%"
                  (is equal "dev-fake-B" (getf (ac:refresh-build-environment) :odin-version))
                  (is equal "dev-fake-B" (version))))
           (remhash 'refresh-odin-a ac::*synthdefs*))))))
+
+;;; Rate-limited late printing
+
+(defclass locked-line-stream (sb-gray:fundamental-character-output-stream)
+  ((lock :initform (bt2:make-lock :name "line stream"))
+   (first-write :initform nil)          ; internal real time of the first character
+   (line-ends :initform '())            ; internal real times of each newline, newest first
+   (chars :initform (make-array 0 :element-type 'character :adjustable t :fill-pointer t)))
+  (:documentation "A character stream that several threads may write and read."))
+
+(defmethod sb-gray:stream-write-char ((s locked-line-stream) char)
+  (bt2:with-lock-held ((slot-value s 'lock))
+    (unless (slot-value s 'first-write) (setf (slot-value s 'first-write) (get-internal-real-time)))
+    (when (char= char #\Newline) (push (get-internal-real-time) (slot-value s 'line-ends)))
+    (vector-push-extend char (slot-value s 'chars)))
+  char)
+
+(defmethod sb-gray:stream-line-column ((s locked-line-stream))
+  (bt2:with-lock-held ((slot-value s 'lock))
+    (let ((chars (slot-value s 'chars)))
+      (if (or (zerop (length chars)) (char= (aref chars (1- (length chars))) #\Newline)) 0 1))))
+
+(defun stream-lines (s)
+  "The lines written to the locked-line-stream S so far."
+  (bt2:with-lock-held ((slot-value s 'lock))
+    (uiop:split-string (coerce (slot-value s 'chars) 'string) :separator '(#\Newline))))
+
+(defun late-lines (s)
+  (remove-if-not (lambda (l) (search "acousma: " l)) (stream-lines s)))
+
+(define-test late-printer-rate-limit
+  (let* ((out (make-instance 'locked-line-stream))
+         (now 0d0)
+         (printer (ac::make-late-printer))
+         (ac::*late-print-stream* out)
+         (ac::*late-clock* (lambda () now)))
+    (dotimes (i 10000)
+      (setf now (* 0.9d0 (/ i 10000d0)))
+      (ac::note-late-event (if (= i 5000) 7.5d0 1.0d0) 3 printer))
+    (is equal '("acousma: late by 1.00 ms (node 3)") (late-lines out))
+    (setf now 1.1d0)
+    (ac::note-late-event 2.0d0 3 printer)
+    (let ((lines (late-lines out)))
+      (is = 2 (length lines))
+      (is equal "acousma: 9999 late events in the last 1.1 s, worst 7.50 ms late" (second lines)))
+    ;; The event at 1.1 s is pending in the new window; the periodic flush
+    ;; prints it once that window has passed, and not before.
+    (setf now 1.5d0)
+    (false (ac::flush-late-summary nil printer))
+    (setf now 2.2d0)
+    (true (ac::flush-late-summary nil printer))
+    (is equal "acousma: 1 late event in the last 1.1 s, worst 2.00 ms late" (third (late-lines out)))
+    ;; Nothing pending: the next event after the window prints at once.
+    (setf now 5d0)
+    (ac::note-late-event 4.0d0 9 printer)
+    (is equal "acousma: late by 4.00 ms (node 9)" (fourth (late-lines out)))
+    ;; A forced flush (QUIT) prints what is pending.
+    (setf now 5.1d0)
+    (ac::note-late-event 1.0d0 9 printer)
+    (true (ac::flush-late-summary t printer))
+    (is = 5 (length (late-lines out)))))
+
+(defmacro with-late-capture ((out hook-count) &body body)
+  "BODY with the global late print stream OUT (a locked-line-stream), the
+default hook wrapped to count notifications in HOOK-COUNT (a place), a fresh
+late printer (the receiver thread reads the global values), and
+everything restored afterwards."
+  `(let ((,out (make-instance 'locked-line-stream))
+         (old-hook ac:*notification-hook*)
+         (old-stream ac::*late-print-stream*)
+         (old-printer ac::*late-printer*))
+     (setf ac::*late-print-stream* ,out
+           ac::*late-printer* (ac::make-late-printer)
+           ac:*notification-hook* (lambda (n)
+                                    (sb-ext:atomic-incf (car ,hook-count))
+                                    (funcall old-hook n)))
+     (unwind-protect (progn ,@body)
+       (setf ac:*notification-hook* old-hook
+             ac::*late-print-stream* old-stream
+             ac::*late-printer* old-printer))))
+
+(defun schedule-late-notes (s count)
+  "Starts COUNT notes at sample 10 in rounds of at most 500 (the engine's node
+limit is 1024) and renders past them, so each starts late; frees them after
+each round. :RENDER takes the absolute frame to render up to."
+  (let ((wav (scratch-wav "late-burst"))
+        (position 1024))
+    (unwind-protect
+         (progn
+           (ac:await (ac:send-command s :render position (namestring wav) :f64) :timeout 10)
+           (loop for remaining = count then (- remaining n)
+                 while (plusp remaining)
+                 for n = (min 500 remaining)
+                 do (let ((nodes (loop repeat n collect (ac:play 'test-tone :at (ac:samples 10) :server s))))
+                      (incf position 1024)
+                      (ac:await (ac:send-command s :render position (namestring wav) :f64) :timeout 10)
+                      (dolist (node nodes) (ac:free node :server s)))))
+      (uiop:delete-file-if-exists wav))))
+
+(defun wait-until (predicate seconds)
+  "True once PREDICATE is, polling for up to SECONDS."
+  (let ((deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
+    (loop (when (funcall predicate) (return t))
+          (when (> (get-internal-real-time) deadline) (return nil))
+          (sleep 0.005))))
+
+(define-test late-printing-end-to-end
+  (define-test-tone)
+  (with-play-scratch (cache "late-e2e")
+    (let ((count (list 0)))
+      (with-late-capture (out count)
+        (with-null-server (s)
+          (let ((start (get-internal-real-time)))
+            (schedule-late-notes s 2000)
+            (true (wait-until (lambda () (>= (car count) 2000)) 20)
+                  "~D of 2000 notifications reached the hook" (car count))
+            (let* ((elapsed (/ (- (get-internal-real-time) start) internal-time-units-per-second))
+                   (lines (length (late-lines out))))
+              (format t "~&late-printing-end-to-end: ~D lines in ~,2F s~%" lines elapsed)
+              (true (<= lines (+ 2 (floor elapsed))) "~D lines in ~,2F s" lines elapsed)
+              (when (< elapsed 1) (true (<= lines 2) "~D lines" lines))))
+          (is = 2000 (car count))
+          (is = 2000 (getf (ac:engine-status s) :late-events))
+          (is = 2000 (getf (ac:engine-status s) :late-notifications-received)))))))
+
+(define-test late-summary-without-another-event
+  ;; A burst and then silence: the receiver prints the summary on its own,
+  ;; with no further event and no QUIT. Timing, so the bound is only
+  ;; reported on CI.
+  (define-test-tone)
+  (with-play-scratch (cache "late-silence")
+    (let ((count (list 0)))
+      (with-late-capture (out count)
+        (with-null-server (s)
+          (schedule-late-notes s 50)
+          (let* ((seen (wait-until (lambda () (and (rest (bt2:with-lock-held ((slot-value out 'lock))
+                                                              (slot-value out 'line-ends)))
+                                              (find-if (lambda (l) (search "late events in the last" l))
+                                                       (late-lines out))))
+                                   5))
+                 (t0 (slot-value out 'first-write))
+                 (seen-first (and t0 t))
+                 (ends (bt2:with-lock-held ((slot-value out 'lock)) (reverse (slot-value out 'line-ends))))
+                 (took (if (second ends) (/ (- (second ends) t0) internal-time-units-per-second 1.0) 99)))
+            (true seen-first "no late line appeared")
+            (format t "~&late-summary-without-another-event: summary ~,2F s after the first line~%" took)
+            (true seen "no summary line appeared")
+            (if (uiop:getenv "CI")
+                (format t "~&late-summary-without-another-event: the 1.5 s bound is not asserted on CI~%")
+                (true (<= took 1.5) "the summary took ~,2F s" took))))))))

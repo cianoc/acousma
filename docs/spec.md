@@ -172,7 +172,7 @@ The engine's sample counter is the only source of time; seconds, beats and host 
 - Each client sets its own latency (e.g. 100 ms). Its scheduler wakes at target − latency and sends the event timestamped for the target.
 - The engine reports the minimum safe latency (block + device buffer + queue hop + latency budget), and the Lisp scheduler raises its own latency to match automatically.
 - At HELLO the engine reports its device latency D and its callback period, in frames. An event sent after its onset minus D minus one period is late. `server-device-latency`, `server-callback-period` and `server-required-lead` (D plus one period, in frames) return them. The null driver reports 0 for both unless the server is booted with `:report-latency` and `:report-period`. These change only what is reported, for tests. If the device doesn't report its period, the block size is reported as the period, which may understate the lead; the engine warns at boot when this happens.
-- Late events play immediately and send a structured "late by N ms" notification.
+- Late events play immediately and send a structured "late by N ms" notification. Every notification reaches the client's notification hook. The default hook prints the first at once, then at most one summary line per second (how many, and the worst lateness). `(engine-status)` gives the exact total.
 - Events at the same timestamp keep send order; across clients, a stable tie-break.
 
 **Time values.** A bare number means seconds (session default, changeable). Other units are explicit:
