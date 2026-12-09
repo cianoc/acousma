@@ -108,7 +108,11 @@ with its own error. A failed batch whose synthdefs all build on their own
 is reported with the warning BATCHED-BUILD-FALLBACK. JOBS (default: the
 :COMPILE-JOBS setting) is the limit on `odin build` runs in the whole
 process, the number of batches SPLIT makes at most, and the size of the
-fallback's thread pool."
+fallback's thread pool. An error other than a build failure (a file error,
+an error in lowering or emission) is not retried one by one. When the build
+runs in the caller's thread (one batch), it propagates as it is. From split
+batches built in threads, the first such error is signalled as an ERROR
+naming its batch."
   (check-type block-size (integer 1))
   (check-type jobs (integer 1))
   (let ((pending '()))                  ; (hash . name) of each uncached hash
