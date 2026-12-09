@@ -25,6 +25,45 @@
                      (unknown-param-synthdef c) (unknown-param-param c)
                      (unknown-param-known c)))))
 
+(define-condition unknown-node (error)
+  ((node :initarg :node :reader unknown-node-node
+         :documentation "The node id given (any object).")
+   (server :initarg :server :reader unknown-node-server
+           :documentation "The server it was given for."))
+  (:documentation "Signalled by SET-PARAM and FREE, before anything is sent,
+for a node PLAY never started on that server, and by SET-PARAM for a node
+past its free time: the free time is the time the node's earliest FREE is
+scheduled for (a FREE with no time is scheduled for now). SET-PARAM is
+refused when it is scheduled at or after the free time, or sent once that
+time has passed, however it is scheduled. (FREE on a node past its free time
+is not an error: it does nothing and returns NIL.)
+
+Example: (let ((n (play 'tone)))
+           (free n)
+           (set-param n :freq 330))
+         signals UNKNOWN-NODE: N's free time is now, and it has passed.
+
+Example: (handler-case (set-param 12345 :freq 330)
+           (unknown-node (c) (unknown-node-node c)))
+         => 12345, a node PLAY never started")
+  (:report (lambda (c s)
+             (format s "~S is not a node that ~S started on ~A and that is running at the time ~
+given: ~S never started it there, or the command is scheduled at or after the node's free ~
+time (the time of its earliest ~S), or that time has passed."
+                     (unknown-node-node c) 'play (unknown-node-server c) 'play 'free))))
+
+(setf (documentation 'unknown-node-node 'function)
+      "The node id of an UNKNOWN-NODE condition, as given to SET-PARAM or FREE.
+
+Example: (handler-case (free :nope) (unknown-node (c) (unknown-node-node c))) => :NOPE")
+
+(setf (documentation 'unknown-node-server 'function)
+      "The server of an UNKNOWN-NODE condition: the one SET-PARAM or FREE was
+called for.
+
+Example: (handler-case (free :nope) (unknown-node (c) (unknown-node-server c)))
+         => the value of *SERVER*")
+
 ;;; Times
 
 (defstruct (sample-time (:constructor samples (n)))
@@ -56,6 +95,17 @@ and the remainder as a double in [0, 1), computed exactly."
     (null (values -1 0d0))
     (sample-time (values (+ (sample-time-n time) (server-output-latency server)) 0d0))
     (real (seconds-to-samples time (server-sample-rate server)))))
+
+(defun schedule-seconds (server time current)
+  "TIME (as for WIRE-TIME) in seconds on the session timeline, for comparing
+scheduled times exactly: a real as given, (SAMPLES n) as (n + L) / sr, a
+rational, where L is the output latency the engine subtracts again (so it
+is the speaker time WIRE-TIME sends), and NIL as CURRENT (see CLIENT-TIME)."
+  (etypecase time
+    (null current)
+    (sample-time (/ (+ (sample-time-n time) (server-output-latency server))
+                    (rational (server-sample-rate server))))
+    (real time)))
 
 (defun current-server (server)
   (unless server
@@ -116,6 +166,21 @@ SERVER-SEND-LOCK)."
     (unless timing
       (error "Cannot read the Acousma engine's timing record."))
     (now-at server timing (%ac-host-now-ns))))
+
+(defun client-time (server)
+  "The client's current time on SERVER, for the node table: NOW's value
+(TIMING-NOW-SECONDS), computed exactly. With the null driver it is the
+render position plus L over the sample rate, a rational, so it equals the
+SCHEDULE-SECONDS of (SAMPLES position); on a device it is a double. It is
+not held back like NOW (a step back of a few microseconds only delays the
+dropping of an entry)."
+  (let ((timing (bt2:with-lock-held ((server-timing-lock server))
+                  (let ((handle (server-handle server)))
+                    (unless handle (error 'engine-gone :pid (server-pid server)))
+                    (%ac-timing handle)))))
+    (unless timing
+      (error "Cannot read the Acousma engine's timing record."))
+    (timing-now-seconds timing (%ac-host-now-ns) (rational (server-sample-rate server)))))
 
 ;;; Parameters
 
@@ -295,21 +360,103 @@ tried; returns (server . error) for each whose LOAD failed, in order."
     (nreverse failures)))
 
 ;;; Nodes
+;;;
+;;; The node table (spec, Nodes, Lifecycle): SERVER-NODE-SYNTHDEFS maps each
+;;; node PLAY started to its synthdef, and SERVER-NODE-FREE-TIMES maps those
+;;; a FREE was sent for to their free time, the earliest time a FREE of the
+;;; node is scheduled for, in seconds (SCHEDULE-SECONDS). A heap of (free
+;;; time, node) pairs, ordered by free time, finds the entries whose free
+;;; time has passed: PLAY, SET-PARAM and FREE drop them first, under
+;;; SERVER-NODES-LOCK, in amortised O(log n) per call. A FREE earlier than a
+;;; node's free time pushes a new pair; the old one is skipped when popped.
+
+(defun free-heap-push (server time node)
+  "Adds the pair (TIME, NODE) to SERVER's free-time heap. Under NODES-LOCK."
+  (let ((size (server-free-heap-size server))
+        (times (server-free-heap-times server))
+        (nodes (server-free-heap-nodes server)))
+    (when (= size (length times))
+      (let ((new-times (make-array (* 2 size)))
+            (new-nodes (make-array (* 2 size))))
+        (replace new-times times)
+        (replace new-nodes nodes)
+        (setf times new-times nodes new-nodes
+              (server-free-heap-times server) new-times
+              (server-free-heap-nodes server) new-nodes)))
+    (let ((i size))
+      (loop while (plusp i)
+            do (let ((parent (floor (1- i) 2)))
+                 (unless (< time (svref times parent))
+                   (return))
+                 (setf (svref times i) (svref times parent)
+                       (svref nodes i) (svref nodes parent)
+                       i parent)))
+      (setf (svref times i) time
+            (svref nodes i) node))
+    (setf (server-free-heap-size server) (1+ size))))
+
+(defun free-heap-pop (server)
+  "Removes the earliest pair from SERVER's non-empty free-time heap. Under
+NODES-LOCK."
+  (let* ((last (1- (server-free-heap-size server)))
+         (times (server-free-heap-times server))
+         (nodes (server-free-heap-nodes server))
+         (time (svref times last))
+         (node (svref nodes last)))
+    (setf (svref times last) nil
+          (svref nodes last) nil
+          (server-free-heap-size server) last)
+    (when (plusp last)
+      (let ((i 0))
+        (loop (let* ((left (1+ (* 2 i)))
+                     (right (1+ left))
+                     (child (cond ((>= left last) (return))
+                                  ((and (< right last)
+                                        (< (svref times right) (svref times left)))
+                                   right)
+                                  (t left))))
+                (unless (< (svref times child) time)
+                  (return))
+                (setf (svref times i) (svref times child)
+                      (svref nodes i) (svref nodes child)
+                      i child)))
+        (setf (svref times i) time
+              (svref nodes i) node)))))
+
+(defun drop-passed-nodes (server current)
+  "Drops from SERVER's node table each node whose free time is at or before
+CURRENT, the client's current time. Under NODES-LOCK."
+  (let ((free-times (server-node-free-times server)))
+    (loop while (and (plusp (server-free-heap-size server))
+                     (<= (svref (server-free-heap-times server) 0) current))
+          do (let ((time (svref (server-free-heap-times server) 0))
+                   (node (svref (server-free-heap-nodes server) 0)))
+               (free-heap-pop server)
+               ;; A pair an earlier FREE replaced is not the node's free time.
+               (when (eql time (gethash node free-times))
+                 (remhash node free-times)
+                 (remhash node (server-node-synthdefs server)))))))
+
+(defun started-by-play-p (server node)
+  "True when NODE is an id PLAY allocated on SERVER: its client id part is
+SERVER's and its counter is between 1 and SERVER-NODE-COUNTER. Under
+NODES-LOCK."
+  (and (integerp node)
+       (eql (ash node -48) (server-client-id server))
+       (<= 1 (ldb (byte 48 0) node) (server-node-counter server))))
 
 (defun allocate-node-id (server synthdef)
   "A fresh node id, (client-id << 48) | counter (the counter starts at 1),
-recorded as a node of SYNTHDEF."
-  (bt2:with-lock-held ((server-nodes-lock server))
-    (let ((id (logior (ash (server-client-id server) 48)
-                      (incf (server-node-counter server)))))
-      (setf (gethash id (server-node-synthdefs server)) synthdef)
-      id)))
-
-(defun node-synthdef (server node)
-  (or (and (integerp node)
-           (bt2:with-lock-held ((server-nodes-lock server))
-             (gethash node (server-node-synthdefs server))))
-      (error "~S is not a node started by ~S on ~S." node 'play server)))
+recorded as a node of SYNTHDEF, after dropping the nodes past their free
+time."
+  (let ((current (and (plusp (server-free-heap-size server)) (client-time server))))
+    (bt2:with-lock-held ((server-nodes-lock server))
+      (when current
+        (drop-passed-nodes server current))
+      (let ((id (logior (ash (server-client-id server) 48)
+                        (incf (server-node-counter server)))))
+        (setf (gethash id (server-node-synthdefs server)) synthdef)
+        id))))
 
 (defun play (name &key at args (server *server*))
   "Starts a node of synthdef NAME at time AT (seconds, (SAMPLES n), or NIL
@@ -328,7 +475,15 @@ SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
 (FUTURE-TIMEOUT) or connection error (ENGINE-GONE, ...). Either way no
 loaded version is recorded for the synthdef on SERVER, so the next PLAY
 sends the LOAD again: a node started by PLAY never runs a version the client
-has not successfully loaded on that server."
+has not successfully loaded on that server.
+
+The client remembers the node's synthdef, for SET-PARAM, until the node's
+free time (see FREE) has passed; PLAY first drops the nodes whose free time
+has, so the table holds only nodes not yet past it.
+
+Example: (let ((n (play 'tone :at (+ (now) 0.1) :args '(:freq 440))))
+           (free n :at (+ (now) 0.6)))
+         plays a 0.5 s note 0.1 s from now."
   (let* ((server (current-server server))
          (synthdef (find-synthdef name))
          (params (encode-args synthdef args)))
@@ -350,23 +505,64 @@ has not successfully loaded on that server."
 
 (defun set-param (node param value &key at (server *server*))
   "Sets parameter PARAM (a keyword, matched by name) of NODE to VALUE at time
-AT (as for PLAY). Returns the command's future. Signals UNKNOWN-PARAM,
-before anything is sent, for a name NODE's synthdef does not have."
-  (let* ((server (current-server server))
-         (synthdef (node-synthdef server node))
-         (index (param-index synthdef param))
-         (value (param-value param value)))
+AT (as for PLAY; NIL is the client's current time). Returns the command's
+future. Signals UNKNOWN-PARAM, before anything is sent, for a name NODE's
+synthdef does not have. Signals UNKNOWN-NODE, before anything is sent, if
+PLAY never started NODE on SERVER, if AT is at or after NODE's free time
+(the time its earliest FREE is scheduled for), or if that free time has
+passed, however AT is scheduled. Drops the nodes past their free time first.
+
+Example: (let ((n (play 'tone :at 1)))
+           (free n :at 2)
+           (set-param n :freq 330 :at 1.5)   ; sent: before the free time
+           (set-param n :freq 330 :at 2))    ; signals UNKNOWN-NODE"
+  (let ((server (current-server server)))
     (multiple-value-bind (time frac) (wire-time server at)
-      (send-command server :set-param node time frac index value))))
+      (let* ((current (client-time server))
+             (seconds (schedule-seconds server at current))
+             (synthdef (bt2:with-lock-held ((server-nodes-lock server))
+                         (drop-passed-nodes server current)
+                         (let ((synthdef (gethash node (server-node-synthdefs server)))
+                               (free-time (gethash node (server-node-free-times server))))
+                           (and synthdef
+                                (not (and free-time (>= seconds free-time)))
+                                synthdef)))))
+        (unless synthdef
+          (error 'unknown-node :node node :server server))
+        (let ((index (param-index synthdef param))
+              (value (param-value param value)))
+          (send-command server :set-param node time frac index value))))))
 
 (defun free (node &key at (server *server*))
-  "Frees NODE at time AT (as for PLAY): it outputs nothing from that sample
-on. Returns the command's future. Signals an error, before anything is sent,
-if NODE is not a node PLAY started on SERVER."
+  "Frees NODE at time AT (as for PLAY; NIL is the client's current time): it
+outputs nothing from that sample on. Returns the command's future when it
+sends the FREE. NODE's free time is the time of its earliest FREE. A FREE
+scheduled at or after it, or called once it has passed (or once NODE was
+dropped), does nothing and returns NIL: its goal is already met. An earlier
+FREE is sent and becomes the free time. Signals UNKNOWN-NODE, before
+anything is sent, if PLAY never started NODE on SERVER. Drops the nodes past
+their free time first.
+
+Example: (let ((n (play 'tone :at 1)))
+           (free n :at 3)    ; => a future: the free time is 3
+           (free n :at 2)    ; => a future: the free time is now 2
+           (free n :at 2.5)) ; => NIL, sends nothing"
   (let ((server (current-server server)))
-    ;; The node stays in the client's table: a SET-PARAM sent after a timed
-    ;; FREE, for a time before it, is valid. (The table grows by one entry
-    ;; per node; it can be pruned once the engine reports node ends.)
-    (node-synthdef server node)
     (multiple-value-bind (time frac) (wire-time server at)
-      (send-command server :free-node node time frac))))
+      (let* ((current (client-time server))
+             (seconds (schedule-seconds server at current))
+             (action
+               (bt2:with-lock-held ((server-nodes-lock server))
+                 (drop-passed-nodes server current)
+                 (cond ((not (gethash node (server-node-synthdefs server)))
+                        (if (started-by-play-p server node) :done :unknown))
+                       (t
+                        (let ((free-time (gethash node (server-node-free-times server))))
+                          (cond ((and free-time (>= seconds free-time)) :done)
+                                (t (setf (gethash node (server-node-free-times server)) seconds)
+                                   (free-heap-push server seconds node)
+                                   :send))))))))
+        (ecase action
+          (:unknown (error 'unknown-node :node node :server server))
+          (:done nil)
+          (:send (send-command server :free-node node time frac)))))))

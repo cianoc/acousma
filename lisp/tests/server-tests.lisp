@@ -959,6 +959,202 @@ max ~,1F us, ~,1F bytes consed~%"
             (ac:free (ac:play 'test-tone :server s) :server s)))
         (is = 0 reads "~D environment reads" reads)))))
 
+;;; The client's node table (spec, Nodes, Lifecycle): each node PLAY
+;;; started is remembered with its free time, the earliest time a FREE of it
+;;; is scheduled for. SET-PARAM at or after it, or once it has passed, is
+;;; refused with UNKNOWN-NODE; FREE then does nothing and returns NIL. Entries
+;;; are dropped once their free time has passed, so the table stays bounded.
+
+(defmacro with-node-table-server ((var wav) &body body)
+  "BODY with VAR a null server with TEST-TONE loaded, and WAV a scratch WAV
+path for :RENDER (deleted afterwards)."
+  `(progn
+     (define-test-tone)
+     (with-play-scratch (cache "node-table")
+       (let ((,wav (scratch-wav "node-table")))
+         (unwind-protect
+              (with-null-server (,var)
+                (ac:free (ac:play 'test-tone :server ,var) :server ,var)
+                ,@body)
+           (uiop:delete-file-if-exists ,wav))))))
+
+(defun render-to (server position wav)
+  "Renders the null SERVER up to the absolute frame POSITION."
+  (ac:await (ac:send-command server :render position (uiop:native-namestring wav) :f64)
+            :timeout 10)
+  (is = position (render-position server)))
+
+(defmacro sends ((server count) &body body)
+  "BODY's values, checking that it sent COUNT commands on SERVER."
+  (let ((before (gensym)) (values (gensym)))
+    `(let* ((,before (ac::server-next-id ,server))
+            (,values (multiple-value-list (progn ,@body))))
+       (is = ,count (- (ac::server-next-id ,server) ,before) "commands sent")
+       (values-list ,values))))
+
+(defun node-table-count (server)
+  (hash-table-count (ac::server-node-synthdefs server)))
+
+(define-test node-table-set-param-before-free-time
+  (with-node-table-server (s wav)
+    (let ((node (ac:play 'test-tone :server s :at (ac:samples 1000))))
+      (true (sends (s 1) (ac:free node :server s :at (ac:samples 2000))))
+      ;; Before the free time, by samples and by seconds: sent.
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (ac:samples 1999))))
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (/ 1999.5d0 48000))))
+      ;; NIL is now (0), before the free time.
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s)))
+      (render-to s 1024 wav)
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (ac:samples 1500)))))))
+
+(define-test node-table-set-param-at-or-after-free-time
+  (with-node-table-server (s wav)
+    (let ((node (ac:play 'test-tone :server s :at (ac:samples 1000))))
+      (ac:free node :server s :at (ac:samples 2000))
+      (dolist (at (list (ac:samples 2000) (ac:samples 2001) (/ 2000 48000)
+                        (ac:samples 4000) 1))
+        (let ((c (sends (s 0)
+                   (handler-case (progn (ac:set-param node :freq 330 :server s :at at) nil)
+                     (ac:unknown-node (c) c)))))
+          (true c "set-param at ~S was not refused" at)
+          (when c
+            (is eql node (ac:unknown-node-node c))
+            (is eq s (ac:unknown-node-server c)))))
+      ;; Times compare exactly: the double nearest 2000/48000 is just below
+      ;; it (it is sent as sample 1999, frac 0.99...), so it is before the
+      ;; free time. Still in the table: its free time has not passed.
+      (true (< (rational (/ 2000 48000d0)) 2000/48000))
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (/ 2000 48000d0))))
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (ac:samples 1999)))))))
+
+(define-test node-table-untimed-free
+  (with-node-table-server (s wav)
+    (let ((node (ac:play 'test-tone :server s)))
+      (true (sends (s 1) (ac:free node :server s)))
+      (sends (s 0) (fail (ac:set-param node :freq 330 :server s) 'ac:unknown-node))
+      (sends (s 0) (fail (ac:set-param node :freq 330 :server s :at 10) 'ac:unknown-node))
+      ;; Its free time (now) has passed: a second free does nothing.
+      (is eq nil (sends (s 0) (ac:free node :server s)))
+      (is eq nil (sends (s 0) (ac:free node :server s :at (ac:samples 0)))))))
+
+(define-test node-table-two-frees
+  (with-node-table-server (s wav)
+    (let ((node (ac:play 'test-tone :server s :at (ac:samples 100))))
+      (true (sends (s 1) (ac:free node :server s :at (ac:samples 3000))))
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (ac:samples 2500))))
+      ;; An earlier free is sent and becomes the free time.
+      (true (sends (s 1) (ac:free node :server s :at (ac:samples 2000))))
+      (sends (s 0) (fail (ac:set-param node :freq 330 :server s :at (ac:samples 2500))
+                       'ac:unknown-node))
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (ac:samples 1999))))
+      ;; A free at or after the free time does nothing.
+      (is eq nil (sends (s 0) (ac:free node :server s :at (ac:samples 2000))))
+      (is eq nil (sends (s 0) (ac:free node :server s :at (/ 2000 48000))))
+      (is eq nil (sends (s 0) (ac:free node :server s :at (ac:samples 3000))))
+      ;; The stale heap entry (3000) does not drop the node early, nor
+      ;; outlive the node.
+      (render-to s 1984 wav)
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (ac:samples 1999))))
+      (render-to s 2048 wav)
+      (sends (s 0) (fail (ac:set-param node :freq 330 :server s :at (ac:samples 1999))
+                       'ac:unknown-node))
+      (render-to s 3008 wav)
+      (is eq nil (sends (s 0) (ac:free node :server s)))
+      (is = 0 (node-table-count s))
+      (is = 0 (ac::server-free-heap-size s)))))
+
+(define-test node-table-after-free-time-passed
+  (with-node-table-server (s wav)
+    (let ((node (ac:play 'test-tone :server s :at (ac:samples 100))))
+      (ac:free node :server s :at (ac:samples 1024))
+      (render-to s 960 wav)
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s :at (ac:samples 500))))
+      ;; At the free time it has passed: refused, though scheduled earlier.
+      (render-to s 1024 wav)
+      (sends (s 0) (fail (ac:set-param node :freq 330 :server s :at (ac:samples 500))
+                       'ac:unknown-node))
+      (is = 0 (node-table-count s))
+      ;; FREE does nothing, whenever it is scheduled.
+      (is eq nil (sends (s 0) (ac:free node :server s :at (ac:samples 500))))
+      (is eq nil (sends (s 0) (ac:free node :server s)))
+      (is eq nil (sends (s 0) (ac:free node :server s :at 5))))))
+
+(define-test node-table-never-started
+  (with-node-table-server (s wav)
+    (let* ((node (ac:play 'test-tone :server s))
+           (cid (ac:server-client-id s))
+           (counter (ldb (byte 48 0) node)))
+      (dolist (bad (list (logior (ash cid 48) (1+ counter)) ; not yet started
+                         (ash cid 48)                        ; counter 0
+                         (logior (ash (1+ cid) 48) counter)  ; another client's
+                         -1 :foo 1.5 nil))
+        (let ((c (sends (s 0)
+                   (handler-case (progn (ac:set-param bad :freq 330 :server s) nil)
+                     (ac:unknown-node (c) c)))))
+          (true c "set-param on ~S was not refused" bad)
+          (when c
+            (is equal bad (ac:unknown-node-node c))
+            (is eq s (ac:unknown-node-server c))
+            (true (search "never started" (princ-to-string c)))))
+        (sends (s 0) (fail (ac:free bad :server s) 'ac:unknown-node))
+        (sends (s 0) (fail (ac:free bad :server s :at 10) 'ac:unknown-node)))
+      (true (typep (make-condition 'ac:unknown-node :node 1 :server s) 'error)))))
+
+(define-test node-table-bounded
+  ;; 100,000 PLAY + timed FREE pairs in rounds of 500 (the engine holds at
+  ;; most 1024 nodes): each round schedules its notes ahead of the render
+  ;; position, half by (SAMPLES n), half in seconds, each freed 1 sample after
+  ;; it starts, then the next round renders past them. The table and the
+  ;; free-time heap never hold more than the notes not yet past their free
+  ;; time.
+  (with-node-table-server (s wav)
+    (let* ((rounds 200) (per-round 500)
+           ;; A round's notes span 64 + 2 * 500 samples; :RENDER renders
+           ;; whole blocks.
+           (round-frames 1088)
+           (sr 48000)
+           (start (get-internal-real-time))
+           (max-count 0) (max-heap 0)
+           (free-times (make-array per-round))
+           (position (render-position s)))
+      (flet ((not-passed ()
+               (let ((now (* (rational (ac:now s)) sr)))
+                 (count-if (lambda (f) (> f now)) free-times))))
+        (dotimes (r rounds)
+          (when (plusp r)
+            (setf position (+ position round-frames))
+            (render-to s position wav))
+          (let ((base (+ position 64)))
+            (dotimes (k per-round)
+              (let* ((onset (+ base (* 2 k)))
+                     (node (if (evenp k)
+                               (ac:play 'test-tone :server s :at (ac:samples onset))
+                               (ac:play 'test-tone :server s :at (/ onset sr)))))
+                (setf (aref free-times k) (1+ onset))
+                (if (evenp k)
+                    (ac:free node :server s :at (ac:samples (1+ onset)))
+                    (ac:free node :server s :at (/ (1+ onset) sr))))))
+          (setf max-count (max max-count (node-table-count s))
+                max-heap (max max-heap (ac::server-free-heap-size s))))
+        (let ((pending (not-passed))
+              (count (node-table-count s))
+              (heap (ac::server-free-heap-size s)))
+          (format t "~&node-table-bounded: ~D pairs in ~,1F s; at the end ~D entries, ~
+heap ~D, ~D notes not past their free time; at most ~D entries, heap ~D~%"
+                  (* rounds per-round) (seconds-since start) count heap pending
+                  max-count max-heap)
+          (true (<= count pending) "~D entries, ~D notes pending" count pending)
+          (true (<= heap pending) "heap ~D, ~D notes pending" heap pending)
+          (true (<= max-count per-round) "at most ~D entries" max-count)
+          (true (<= max-heap per-round) "heap at most ~D" max-heap)
+          (true (< (length (ac::server-free-heap-times s)) (* 4 per-round))
+                "heap capacity ~D" (length (ac::server-free-heap-times s))))
+        ;; Once rendered past, the next call drops them all.
+        (render-to s (+ position round-frames) wav)
+        (is eq nil (ac:free (logior (ash (ac:server-client-id s) 48) 1) :server s))
+        (is = 0 (node-table-count s))
+        (is = 0 (ac::server-free-heap-size s))))))
+
 (define-test unreadable-environment-warns-once
   ;; Two DEFSYNTHs while the environment cannot be read give one warning.
   (let ((warnings 0)

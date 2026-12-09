@@ -121,4 +121,7 @@
    #:unknown-param
    #:unknown-param-synthdef
    #:unknown-param-param
-   #:unknown-param-known))
+   #:unknown-param-known
+   #:unknown-node
+   #:unknown-node-node
+   #:unknown-node-server))

@@ -226,11 +226,23 @@ sees every late notification, with no rate limit.")
   ;; :LATE notifications the receiver has received (it alone increments it).
   (late-notifications-received 0 :type sb-ext:word)
   client-id
-  ;; Nodes and synthdefs (nodes.lisp): NODES-LOCK guards the counter and the
-  ;; node table, LOAD-LOCK the name bindings.
+  ;; Nodes and synthdefs (nodes.lisp): NODES-LOCK guards the counter, the
+  ;; node table, the free times and their heap; LOAD-LOCK the name bindings.
   (nodes-lock (bt2:make-lock :name "acousma nodes"))
   (node-counter 0 :type (unsigned-byte 48))
-  (node-synthdefs (make-hash-table))    ; node id -> synthdef, for nodes PLAY started
+  ;; Node id -> synthdef, for the nodes PLAY started that are not yet past
+  ;; their free time.
+  (node-synthdefs (make-hash-table))
+  ;; Node id -> its free time (seconds, a real), for those of them a FREE
+  ;; was sent for.
+  (node-free-times (make-hash-table))
+  ;; A binary min-heap of (free time, node id) pairs ordered by free time, in
+  ;; two parallel vectors (grown by doubling): one pair per FREE sent whose
+  ;; time has not passed. A pair whose time is no longer its node's free
+  ;; time (an earlier FREE replaced it) is skipped when it is popped.
+  (free-heap-times (make-array 64) :type simple-vector)
+  (free-heap-nodes (make-array 64) :type simple-vector)
+  (free-heap-size 0 :type fixnum)
   (load-lock (bt2:make-lock :name "acousma synthdef loads"))
   ;; Display name -> the hash last sent in a LOAD_SYNTHDEF for it.
   (def-hashes (make-hash-table :test 'equal)))
