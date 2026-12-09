@@ -97,8 +97,10 @@ half its :LOOKAHEAD, or NIL when that is missing."
     (and (realp lookahead) (/ lookahead 2))))
 
 (defun status-delta (before after key)
-  "The change of KEY between two ENGINE-STATUS plists."
-  (- (getf after key 0) (getf before key 0)))
+  "The change of KEY between two ENGINE-STATUS plists, or NIL when either
+lacks it (so CHECK-GC-REPORT fails rather than reading a missing count as 0)."
+  (let ((old (getf before key)) (new (getf after key)))
+    (and (integerp old) (integerp new) (- new old))))
 
 (defun print-gc-report (report)
   (let ((expected (expected-events report)))
@@ -151,7 +153,9 @@ seconds (to compare the worst pause with), :LATE, :DROPPED, :ENGINE-LATE and
 :ENGINE-LATE-EVENTS, :LATE-NOTIFICATIONS-DROPPED, :LIKELY-UNDERRUNS and
 :LATE-CALLBACKS (the change of the engine's own ENGINE-STATUS counts over the
 window: its exact late count, the late notifications it could not send, and
-its device health estimates; on the :NULL driver the last two are 0),
+its device health estimates; on the :NULL driver the last two are 0; each
+read right after the player's count is reset and read, so the two windows
+agree to within one STATUS round trip),
 :SECONDS and :EVENTS-PER-SECOND, as given (the notes expected are their
 product), :DENSE-SECONDS, the real seconds the window lasted, :DRIVER, the DRIVER
 given, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest
@@ -200,35 +204,37 @@ Examples (engine):
                     (sleep seconds)
                     (multiple-value-bind (late dropped engine-late min-margin)
                         (nami-play:late-count)
-                      (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
-                      (let* ((status (engine:engine-status server))
-                             (elapsed (units->seconds (- (get-internal-real-time) started)))
-                             (events (- (notes-counted backend) events-before))
-                             (pauses (recorded-pauses recorder))
-                             (times (mapcar #'second pauses)))
-                        (nami-play:shutdown-scheduler)
-                        (setf report
-                              (list :events events
-                                    :gcs (length pauses)
-                                    :worst-pause (if times (reduce #'max times) 0d0)
-                                    :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
-                                    :lookahead lookahead
-                                    :late late :dropped dropped :engine-late engine-late
-                                    :min-margin min-margin
-                                    :engine-late-events
-                                    (status-delta status-before status :late-events)
-                                    :late-notifications-dropped
-                                    (status-delta status-before status
-                                                  :late-notifications-dropped)
-                                    :likely-underruns
-                                    (status-delta status-before status :likely-underruns)
-                                    :late-callbacks
-                                    (status-delta status-before status :late-callbacks)
-                                    :seconds seconds
-                                    :events-per-second events-per-second
-                                    :dense-seconds elapsed
-                                    :driver driver
-                                    :pauses pauses)))))))
+                      ;; Read at once, so the engine's window ends where the
+                      ;; player's does, give or take one round trip.
+                      (let ((status (engine:engine-status server)))
+                        (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
+                        (let* ((elapsed (units->seconds (- (get-internal-real-time) started)))
+                               (events (- (notes-counted backend) events-before))
+                               (pauses (recorded-pauses recorder))
+                               (times (mapcar #'second pauses)))
+                          (nami-play:shutdown-scheduler)
+                          (setf report
+                                (list :events events
+                                      :gcs (length pauses)
+                                      :worst-pause (if times (reduce #'max times) 0d0)
+                                      :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
+                                      :lookahead lookahead
+                                      :late late :dropped dropped :engine-late engine-late
+                                      :min-margin min-margin
+                                      :engine-late-events
+                                      (status-delta status-before status :late-events)
+                                      :late-notifications-dropped
+                                      (status-delta status-before status
+                                                    :late-notifications-dropped)
+                                      :likely-underruns
+                                      (status-delta status-before status :likely-underruns)
+                                      :late-callbacks
+                                      (status-delta status-before status :late-callbacks)
+                                      :seconds seconds
+                                      :events-per-second events-per-second
+                                      :dense-seconds elapsed
+                                      :driver driver
+                                      :pauses pauses))))))))
            (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
            (unwind-protect (nami-play:shutdown-scheduler)
              (when server (engine:quit server)))))

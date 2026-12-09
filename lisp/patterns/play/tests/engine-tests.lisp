@@ -490,7 +490,11 @@ they override its values)."
     (true (search "late (dropped 3)" message))
     (true (search "events (1 notes sent" message))
     (true (search "pause (worst pause 1000.00 ms" message)))
-  ;; A check whose fields are missing fails.
+  ;; A check whose fields are missing fails, the engine's own late count too.
+  (let ((report (gc-report)))
+    (remf report :engine-late-events)
+    (is equal "the GC pause run failed: late (engine-late-events NIL)"
+        (gc-report-error report)))
   (fail (nami-play/measure:check-gc-report (list :events 10 :late 0 :dropped 0 :engine-late 0 :engine-late-events 0))
         'error))
 

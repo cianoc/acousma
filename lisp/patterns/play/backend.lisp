@@ -151,7 +151,8 @@ Examples:
                                       :server (backend-server b))))
     ;; A free that fails would leave the node playing for good: free it now
     ;; instead (a second failure is ignored), then signal the first error, so
-    ;; it is logged.
+    ;; it is logged. Sent before the onset, as notes usually are, that free
+    ;; reaches the engine while the node is pending, so the note never sounds.
     (handler-case (engine:free node :at end :server (backend-server b))
       (error (c)
         (ignore-errors (engine:free node :server (backend-server b)))
