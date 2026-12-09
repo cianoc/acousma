@@ -3,10 +3,12 @@
 ;;;; Content hash, Odin build and the library cache.
 ;;;;
 ;;;; The build environment (the Odin flags file, the Odin path and version,
-;;;; and the default cache directory) is read into a snapshot, the current
+;;;; and the default cache directory) is read into a snapshot, a
 ;;;; BUILD-ENVIRONMENT, at load time (if Odin can be run then), when a
-;;;; synthdef is defined or built, when a server boots, and by
-;;;; REFRESH-BUILD-ENVIRONMENT (spec, compiler step 8). Hashing and building
+;;;; synthdef is defined or built (a PLAY that has to build included), when
+;;;; a server boots, and by REFRESH-BUILD-ENVIRONMENT (spec, compiler step
+;;;; 8). The Odin version is asked again only when the executable changed
+;;;; (ODIN-IDENTITY). Hashing and building
 ;;;; use the snapshot, never the files. PLAY remembers each synthdef
 ;;;; version's hash for each block size (MEMOIZED-SYNTHDEF-HASH), valid while
 ;;;; the snapshot it was computed under is the current one, so a play that
@@ -126,28 +128,77 @@ slower; this exists for the benchmark.")
 ;;; Inputs to the hash
 
 (defvar *odin-version* nil
-  "(odin-path . version string), cached at first use by ODIN-VERSION.")
+  "(identity . version string), cached by ODIN-VERSION; IDENTITY is the
+ODIN-IDENTITY of the executable it was asked of.")
 
-(defun odin-version (&key (path (odin-path)) recheck)
+(defvar *odin-version-runs* (list 0)
+  "Its CAR counts the `odin version` runs of ODIN-VERSION in this process.")
+
+(defvar *resolved-executable* nil
+  "(name PATH-value . file) of the last RESOLVE-EXECUTABLE lookup through PATH.")
+
+(defun resolve-executable (name)
+  "The file NAME (a string or pathname) runs: NAME itself if it contains a
+slash, else the first PATH directory's file of that name, or NIL. The PATH
+lookup is cached while PATH is unchanged and the file is still there."
+  (let ((name (if (pathnamep name) (uiop:native-namestring name) name)))
+    (if (find #\/ name)
+        name
+        (let ((path-env (or (uiop:getenv "PATH") ""))
+              (cached *resolved-executable*))
+          (if (and cached
+                   (equal (first cached) name)
+                   (equal (second cached) path-env)
+                   (cddr cached)
+                   (sb-unix:unix-stat (cddr cached)))
+              (cddr cached)
+              (let ((file (loop for dir in (uiop:split-string path-env :separator ":")
+                                for file = (and (plusp (length dir))
+                                                (concatenate 'string (string-right-trim "/" dir)
+                                                             "/" name))
+                                when (and file (sb-unix:unix-stat file))
+                                  return file)))
+                (setf *resolved-executable* (list* name path-env file))
+                file))))))
+
+(defun odin-identity (path)
+  "What identifies the Odin executable PATH runs, for caching its version:
+(file device inode size mtime ctime) of the file it resolves to, following
+links (one stat), or NIL if there is no such file. An upgrade in place
+changes it."
+  (let ((file (resolve-executable path)))
+    (when file
+      (multiple-value-bind (ok dev ino mode nlink uid gid rdev size atime mtime ctime)
+          (sb-unix:unix-stat file)
+        (declare (ignore mode nlink uid gid rdev atime))
+        (and ok (list file dev ino size mtime ctime))))))
+
+(defun odin-version (&key (path (odin-path)))
   "The version reported by `odin version` (e.g. \"dev-2026-12:709b1cf51\"),
 without the executable path Odin prints before it, for the Odin executable
-PATH (default: ODIN-PATH). Cached per Odin path; RECHECK true runs Odin again."
-  (if (and (not recheck) (equal path (car *odin-version*)))
-      (cdr *odin-version*)
-      (multiple-value-bind (output error-output code)
-          (handler-case
-              (uiop:run-program (list (uiop:native-namestring path) "version")
-                                :output :string :error-output :string :ignore-error-status t)
-            (error (e)
-              (error "Cannot run Odin (~A) to get its version: ~A~%Set ~S or ODIN_PATH."
-                     path e '*odin-path*)))
-        (unless (eql code 0)
-          (error "`~A version` failed (exit code ~D): ~A~A" path code output error-output))
-        (let* ((text (string-trim '(#\Space #\Tab #\Newline #\Return) output))
-               (at (search " version " text))
-               (version (if at (subseq text (+ at (length " version "))) text)))
-          (setf *odin-version* (cons path version))
-          version))))
+PATH (default: ODIN-PATH). Cached under the executable's ODIN-IDENTITY
+(its resolved path, size and times): `odin version` runs again only when
+that changes, so an Odin upgraded in place is asked again."
+  (let ((identity (odin-identity path)))
+    (if (and identity (equal identity (car *odin-version*)))
+        (cdr *odin-version*)
+        (multiple-value-bind (output error-output code)
+            (handler-case
+                (progn
+                  (sb-ext:atomic-incf (car *odin-version-runs*))
+                  (uiop:run-program (list (uiop:native-namestring path) "version")
+                                    :output :string :error-output :string :ignore-error-status t))
+              (error (e)
+                (error "Cannot run Odin (~A) to get its version: ~A~%Set ~S or ODIN_PATH."
+                       path e '*odin-path*)))
+          (unless (eql code 0)
+            (error "`~A version` failed (exit code ~D): ~A~A" path code output error-output))
+          (let* ((text (string-trim '(#\Space #\Tab #\Newline #\Return) output))
+                 (at (search " version " text))
+                 (version (if at (subseq text (+ at (length " version "))) text)))
+            (when identity
+              (setf *odin-version* (cons identity version)))
+            version)))))
 
 (defun odin-version-save-hook ()
   "Forgets the cached Odin version before saving an image (the image may run
@@ -166,7 +217,8 @@ with another Odin)."
 (defvar *odin-flags-file* nil
   "The Odin flags file builds use (one flag per line, see PARSE-ODIN-FLAGS).
 NIL means tools/odin-flags-<os> under the repository. Read with the rest of
-the build environment (see REFRESH-BUILD-ENVIRONMENT); for tests.")
+the build environment (see REFRESH-BUILD-ENVIRONMENT); for tests. A snapshot
+read while it is bound with LET serves that binding only.")
 
 (defun odin-flags-file ()
   "The Odin flags file: *ODIN-FLAGS-FILE*, else this platform's
@@ -183,6 +235,8 @@ tools/odin-flags-<os> under the repository."
 (defstruct (build-environment (:constructor %make-build-environment)
                               (:copier nil))
   "What builds read from outside Lisp, read at once (READ-BUILD-ENVIRONMENT)."
+  (odin-path-setting nil :read-only t)  ; *ODIN-PATH* when read
+  (flags-file-setting nil :read-only t) ; *ODIN-FLAGS-FILE* when read
   (flags-file nil :read-only t)         ; the flags file's path
   (flags-text "" :read-only t)          ; its raw text, part of the hash
   (odin-path nil :read-only t)          ; the Odin executable builds run
@@ -190,15 +244,33 @@ tools/odin-flags-<os> under the repository."
   (cache-home nil :read-only t))        ; the cache directory when
                                         ; *SYNTHDEF-CACHE-DIRECTORY* is NIL
 
-(defvar *build-environment* nil
-  "The current BUILD-ENVIRONMENT snapshot, or NIL before the first read.
-Replaced (never bound) by READ-BUILD-ENVIRONMENT, and only when something
-in it changed, so a memoized hash computed under it stays valid.")
+(defconstant +max-build-environments+ 8)
+
+(defvar *build-environments* '()
+  "The current build environment snapshots, newest first: at most one for
+each pair of values of *ODIN-PATH* and *ODIN-FLAGS-FILE* (compared with
+EQUAL), so a snapshot read while one of them is bound with LET serves that
+binding only and the global values' snapshot is untouched. At most
++MAX-BUILD-ENVIRONMENTS+. Replaced as a whole, under
+*BUILD-ENVIRONMENTS-LOCK*, by READ-BUILD-ENVIRONMENT, and an entry only when
+something in it changed, so a memoized hash computed under it stays valid.")
+
+(defvar *build-environments-lock* (bt2:make-lock :name "acousma build environments"))
 
 (defvar *build-environment-read-hook* nil
   "Test only: NIL, or a function of no arguments called at the start of every
 read of the build environment (READ-BUILD-ENVIRONMENT), so tests can count
 the reads.")
+
+(defun find-build-environment ()
+  "The current snapshot for the values *ODIN-PATH* and *ODIN-FLAGS-FILE* have
+in this thread, or NIL. Conses nothing."
+  (let ((odin-path *odin-path*)
+        (flags-file *odin-flags-file*))
+    (dolist (env *build-environments*)
+      (when (and (equal (build-environment-odin-path-setting env) odin-path)
+                 (equal (build-environment-flags-file-setting env) flags-file))
+        (return env)))))
 
 (defun same-build-environment-p (a b)
   (and a b
@@ -208,38 +280,54 @@ the reads.")
        (string= (build-environment-odin-version a) (build-environment-odin-version b))
        (equal (build-environment-cache-home a) (build-environment-cache-home b))))
 
-(defun read-build-environment (&key recheck-odin)
+(defun read-build-environment ()
   "Reads the build environment now: the flags file (ODIN-FLAGS-FILE), the
-Odin path (ODIN-PATH) and its version (cached per path unless RECHECK-ODIN),
-and the default cache directory. Makes it the current snapshot, unless it
-equals the current one, which is kept (so memoized hashes stay valid).
-Returns the current snapshot. Called at load time, by DEFINE-SYNTHDEF,
-by every build entry point, by BOOT and by REFRESH-BUILD-ENVIRONMENT."
+Odin path (ODIN-PATH) and its version (ODIN-VERSION: one stat, and `odin
+version` only if the executable changed), and the default cache directory.
+Makes it the current snapshot for this thread's values of *ODIN-PATH* and
+*ODIN-FLAGS-FILE*, unless it equals the current one, which is kept (so
+memoized hashes stay valid). Returns the current snapshot. If the read
+fails it signals, and the current snapshot is kept. Called at load time, by
+DEFINE-SYNTHDEF, by every build entry point, by a PLAY that builds, by BOOT
+and by REFRESH-BUILD-ENVIRONMENT."
   (when *build-environment-read-hook*
     (funcall *build-environment-read-hook*))
   (let* ((flags-file (odin-flags-file))
          (path (odin-path))
          (new (%make-build-environment
+               :odin-path-setting *odin-path*
+               :flags-file-setting *odin-flags-file*
                :flags-file flags-file
                :flags-text (uiop:read-file-string flags-file :external-format :utf-8)
                :odin-path path
-               :odin-version (odin-version :path path :recheck recheck-odin)
-               :cache-home (uiop:xdg-cache-home "acousma" "synthdefs")))
-         (old *build-environment*))
-    (if (same-build-environment-p old new)
-        old
-        (setf *build-environment* new))))
+               :odin-version (odin-version :path path)
+               :cache-home (uiop:xdg-cache-home "acousma" "synthdefs"))))
+    (bt2:with-lock-held (*build-environments-lock*)
+      (let ((old (find-build-environment)))
+        (if (same-build-environment-p old new)
+            old
+            (let ((others (remove old *build-environments*)))
+              (setf *build-environments*
+                    (cons new (subseq others 0 (min (length others)
+                                                    (1- +max-build-environments+)))))
+              new))))))
 
-(defun read-build-environment-if-possible (&key recheck-odin)
+(defun read-build-environment-if-possible (&key (warn t))
   "READ-BUILD-ENVIRONMENT, for DEFINE-SYNTHDEF, BOOT and loading, none of
-which needs Odin: if the read fails (Odin cannot be run, say), forgets the
-snapshot instead, so the next hash reads it again and signals then."
-  (handler-case (read-build-environment :recheck-odin recheck-odin)
-    (error () (setf *build-environment* nil))))
+which needs Odin: if the read fails (Odin cannot be run, the flags file is
+missing...), the current snapshot is kept, and a warning says why (unless
+WARN is NIL); a build signals the error. Returns the current snapshot, or NIL."
+  (handler-case (read-build-environment)
+    (error (e)
+      (when warn
+        (warn "Acousma could not read the build environment, so it keeps the one read before ~
+(builds will signal if it is still unreadable then): ~A" e))
+      (find-build-environment))))
 
 (defun current-build-environment ()
-  "The current build environment snapshot, read now if there is none."
-  (or *build-environment* (read-build-environment)))
+  "The current build environment snapshot (FIND-BUILD-ENVIRONMENT), read now
+if there is none."
+  (or (find-build-environment) (read-build-environment)))
 
 (defun build-environment-plist (env)
   (list :flags-file (build-environment-flags-file env)
@@ -250,14 +338,20 @@ snapshot instead, so the next hash reads it again and signals then."
 
 (defun refresh-build-environment ()
   "Reads the build environment again now: the Odin flags file, the Odin path
-and version (running `odin version`), and the cache directory. Returns it as
-a plist (:FLAGS-FILE :FLAGS :ODIN-PATH :ODIN-VERSION :CACHE-DIRECTORY).
+and version (asking `odin version` again if the executable changed), and
+the cache directory. Returns it as a plist (:FLAGS-FILE :FLAGS :ODIN-PATH
+:ODIN-VERSION :CACHE-DIRECTORY).
 
-It is otherwise read only when a synthdef is defined or built and when a
-server boots: PLAY uses the snapshot taken then, so a change made in
-between (an edited flags file, another Odin) takes effect at the next of
-those or at this call; until then plays keep the version already loaded.
-A synthdef whose hash changes is built and loaded again at its next PLAY.
+It is otherwise read only when a synthdef is defined or built (by
+BUILD-SYNTHDEF, BUILD-SYNTHDEFS, or a PLAY that has to build) and when a
+server boots: a PLAY that needs no build uses the snapshot taken then, so a
+change made in between (an edited flags file, another Odin) takes effect at
+the next of those or at this call; until then plays keep the version
+already loaded. A synthdef whose hash changes is built and loaded again at
+its next PLAY.
+
+A snapshot read while *ODIN-PATH* or *ODIN-FLAGS-FILE* is bound with LET
+serves that binding only.
 
 Example, after editing tools/odin-flags-darwin:
   (refresh-build-environment)
@@ -265,12 +359,13 @@ Example, after editing tools/odin-flags-darwin:
       :ODIN-PATH \"odin\" :ODIN-VERSION \"dev-2026-12:709b1cf51\"
       :CACHE-DIRECTORY #P\"/Users/me/.cache/acousma/synthdefs/\")
   (play 'test-tone)   ; built with the new flags, then played"
-  (build-environment-plist (read-build-environment :recheck-odin t)))
+  (build-environment-plist (read-build-environment)))
 
 (defun build-environment-save-hook ()
   "Forgets the build environment before saving an image (the image may run
 elsewhere); the first use there reads it again."
-  (setf *build-environment* nil))
+  (setf *build-environments* '()
+        *resolved-executable* nil))
 
 (pushnew 'build-environment-save-hook sb-ext:*save-hooks*)
 
@@ -344,7 +439,7 @@ an older version's entry is never found for it.")
 and the current values of the hash inputs bound in Lisp."
   (let ((env (hash-memo-environment memo)))
     (and env
-         (eq env *build-environment*)
+         (eq env (find-build-environment))
          (eq (hash-memo-simd memo) (and *simd* t))
          (eq (hash-memo-vectorize memo) (and *simd* *vectorize-across-time* t))
          (eq (hash-memo-compiler-version memo) *compiler-version*))))
@@ -641,4 +736,4 @@ ENV is the build environment snapshot to hash and build with."
     library))
 
 ;;; Read once at load time, if Odin can be run (else at first use).
-(read-build-environment-if-possible)
+(read-build-environment-if-possible :warn nil)

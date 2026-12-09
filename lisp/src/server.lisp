@@ -354,10 +354,9 @@ REFRESH-BUILD-ENVIRONMENT)."
   (when (and device (not (eq driver :miniaudio)))
     (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
   (load-client-library)
-  ;; The build environment, Odin's version included (see
-  ;; REFRESH-BUILD-ENVIRONMENT); the engine does not need Odin, so a failed
-  ;; read is not an error here.
-  (read-build-environment-if-possible :recheck-odin t)
+  ;; The build environment (see REFRESH-BUILD-ENVIRONMENT); the engine does
+  ;; not need Odin, so a failed read only warns here.
+  (read-build-environment-if-possible)
   (let ((engine (uiop:native-namestring (engine-path)))
         (name (next-shm-name)))
     (unless (probe-file engine)

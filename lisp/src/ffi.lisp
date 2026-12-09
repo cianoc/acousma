@@ -13,7 +13,9 @@
 ;;;; undefined alien when the library is not loaded yet).
 
 (defvar *odin-path* nil
-  "The Odin executable. NIL means the environment variable ODIN_PATH, else \"odin\".")
+  "The Odin executable. NIL means the environment variable ODIN_PATH, else \"odin\".
+Part of the build environment (see REFRESH-BUILD-ENVIRONMENT): a snapshot
+read while it is bound with LET serves that binding only.")
 
 (defvar *engine-path* nil
   "The engine executable. NIL means build/acousma-engine under the repository.")

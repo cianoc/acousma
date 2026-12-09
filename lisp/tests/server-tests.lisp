@@ -779,62 +779,102 @@ and COMMANDS each server's SERVER-NEXT-ID before the change."
      (unwind-protect (progn ,@body)
        (uiop:delete-directory-tree ,cache :validate t :if-does-not-exist :ignore))))
 
-(defun reap-freed-nodes (server wav)
-  "Renders two blocks on the null SERVER, so the engine forgets the nodes
-freed so far (it holds at most 1024)."
-  (ac:await (ac:send-command server :render
-                             (+ (* 2 (ac:server-block-size server))
-                                (bt2:with-lock-held ((ac::server-timing-lock server))
-                                  (getf (ac::%ac-timing (ac::server-handle server)) :sample-time)))
-                             (uiop:native-namestring wav) :f64)
-            :timeout 10))
-
 (defun percentile (sorted p)
   "The P-th percentile (0 < P <= 1) of the sorted vector SORTED, nearest rank."
   (aref sorted (max 0 (1- (ceiling (* p (length sorted)))))))
 
+(defun render-position (server)
+  "The null SERVER's render position, in samples."
+  (bt2:with-lock-held ((ac::server-timing-lock server))
+    (getf (ac::%ac-timing (ac::server-handle server)) :sample-time)))
+
+(defun clock-resolution-ns ()
+  "The smallest nonzero step seen between successive readings of the
+client's monotonic clock (ac_host_now_ns), in ns."
+  (loop with last = (ac::%ac-host-now-ns)
+        with best = nil
+        repeat 100000
+        do (let ((now (ac::%ac-host-now-ns)))
+             (when (and (> now last) (or (null best) (< (- now last) best)))
+               (setf best (- now last)))
+             (setf last now))
+        finally (return best)))
+
+(defun play-cost-pairs (server wav &key timed (pairs 2000) (segment 500))
+  "Plays and frees PAIRS nodes of TEST-TONE on the null SERVER, in segments
+of SEGMENT pairs, timing each pair on its own. TIMED NIL sends both with
+:AT NIL; TIMED true sends them as the pattern player does, at times in
+seconds (double-floats) ahead of the render position, the free 10 us after
+the play. Each segment ends awaiting its last reply; the engine then
+renders past it, so it forgets the freed nodes (outside the measurement).
+Returns the per-pair times in ns (a vector) and the bytes consed per pair."
+  (let ((args '(:freq 440d0 :amp 0.1d0))
+        (sample-rate (ac:server-sample-rate server))
+        (times (make-array pairs :element-type '(unsigned-byte 64)))
+        (at (make-array (* 2 segment)))
+        (bytes 0))
+    (loop for start from 0 below pairs by segment
+          for n = (min segment (- pairs start))
+          do (let ((base (+ (render-position server) (* 2 (ac:server-block-size server)))))
+               ;; The times, boxed, before the measurement: a pair every 20 us.
+               (dotimes (k n)
+                 (let ((seconds (/ (+ base (* k 0.96d0)) sample-rate)))
+                   (setf (aref at (* 2 k)) seconds
+                         (aref at (1+ (* 2 k))) (+ seconds 1d-5))))
+               (let ((before (sb-ext:get-bytes-consed))
+                     (last nil))
+                 (dotimes (k n)
+                   (let ((t0 (ac::%ac-host-now-ns)))
+                     (setf last
+                           (if timed
+                               (ac:free (ac:play 'test-tone :args args :server server
+                                                            :at (aref at (* 2 k)))
+                                        :server server :at (aref at (1+ (* 2 k))))
+                               (ac:free (ac:play 'test-tone :args args :server server)
+                                        :server server)))
+                     (setf (aref times (+ start k)) (- (ac::%ac-host-now-ns) t0))))
+                 ;; Every reply of the segment handled (they arrive in order).
+                 (ac:await last :timeout 10)
+                 (incf bytes (- (sb-ext:get-bytes-consed) before)))
+               (ac:await (ac:send-command server :render
+                                          (+ base (ceiling (* n 0.96d0))
+                                             (* 2 (ac:server-block-size server)))
+                                          (uiop:native-namestring wav) :f64)
+                         :timeout 10)))
+    (values times (/ bytes (float pairs 1d0)))))
+
 (define-test play-cost-benchmark
   ;; 2000 PLAY + FREE pairs of an already loaded synthdef, each pair timed
-  ;; on its own with the client's monotonic clock, after 100 warm-up pairs.
-  ;; The median is asserted locally (reported only under CI); p99 and the
-  ;; maximum are reported. Bytes consed per pair are asserted everywhere.
+  ;; on its own with the client's monotonic clock, after 100 warm-up pairs:
+  ;; untimed (:AT NIL), then timed as the pattern player sends them (both at
+  ;; a time in seconds). The median is asserted locally (reported only under
+  ;; CI); p99 and the maximum are reported. Bytes consed per pair are
+  ;; asserted everywhere. The clock's resolution is printed with them (on
+  ;; macOS the figures come in whole microseconds).
   (define-test-tone)
   (with-play-scratch (cache "play-cost")
-    (let ((wav (scratch-wav "play-cost"))
-          (args '(:freq 440d0 :amp 0.1d0))
-          (pairs 2000)
-          (segment 500))
+    (let ((wav (scratch-wav "play-cost")))
       (unwind-protect
            (with-null-server (s)
-             (dotimes (i 100)
-               (ac:free (ac:play 'test-tone :args args :server s) :server s))
-             (reap-freed-nodes s wav)
-             (let ((times (make-array pairs :element-type '(unsigned-byte 64)))
-                   (bytes 0))
-               (loop for start from 0 below pairs by segment
-                     do (let ((before (sb-ext:get-bytes-consed))
-                              (last nil))
-                          (loop for i from start below (min pairs (+ start segment))
-                                do (let ((t0 (ac::%ac-host-now-ns)))
-                                     (setf last (ac:free (ac:play 'test-tone :args args :server s)
-                                                         :server s))
-                                     (setf (aref times i) (- (ac::%ac-host-now-ns) t0))))
-                          ;; Every reply of the segment handled (they arrive in order).
-                          (ac:await last :timeout 10)
-                          (incf bytes (- (sb-ext:get-bytes-consed) before)))
-                        (reap-freed-nodes s wav))
-               (let* ((sorted (sort (copy-seq times) #'<))
-                      (median-us (/ (percentile sorted 1/2) 1000d0))
-                      (p99-us (/ (percentile sorted 99/100) 1000d0))
-                      (max-us (/ (aref sorted (1- pairs)) 1000d0))
-                      (bytes-per-pair (/ bytes (float pairs 1d0))))
-                 (format t "~&play-cost-benchmark: per play + free pair: median ~,1F us, p99 ~,1F us, ~
+             (play-cost-pairs s wav :pairs 100 :segment 100)
+             (play-cost-pairs s wav :pairs 100 :segment 100 :timed t)
+             (format t "~&play-cost-benchmark: clock resolution ~D ns~%" (clock-resolution-ns))
+             (dolist (timed '(nil t))
+               (multiple-value-bind (times bytes-per-pair) (play-cost-pairs s wav :timed timed)
+                 (let* ((pairs (length times))
+                        (sorted (sort (copy-seq times) #'<))
+                        (median-us (/ (percentile sorted 1/2) 1000d0))
+                        (p99-us (/ (percentile sorted 99/100) 1000d0))
+                        (max-us (/ (aref sorted (1- pairs)) 1000d0))
+                        (label (if timed "timed" "untimed")))
+                   (format t "~&play-cost-benchmark: ~A play + free pair: median ~,1F us, p99 ~,1F us, ~
 max ~,1F us, ~,1F bytes consed~%"
-                         median-us p99-us max-us bytes-per-pair)
-                 (if (uiop:getenv "CI")
-                     (format t "~&play-cost-benchmark: the median is not asserted on CI~%")
-                     (true (< median-us 50) "median ~,1F us per pair" median-us))
-                 (true (< bytes-per-pair 2048) "~,1F bytes consed per pair" bytes-per-pair))))
+                           label median-us p99-us max-us bytes-per-pair)
+                   (if (uiop:getenv "CI")
+                       (format t "~&play-cost-benchmark: the median is not asserted on CI~%")
+                       (true (< median-us 50) "~A: median ~,1F us per pair" label median-us))
+                   (true (< bytes-per-pair 2048) "~A: ~,1F bytes consed per pair"
+                         label bytes-per-pair)))))
         (uiop:delete-file-if-exists wav)))))
 
 (define-test play-no-environment-reads
@@ -920,8 +960,78 @@ max ~,1F us, ~,1F bytes consed~%"
                    (is = 2 (- (ac::odin-build-count) builds) "no rebuild after the refresh")
                    (true (gethash "test-tone" (ac::server-def-hashes s)))
                    (isnt string= old (gethash "test-tone" (ac::server-def-hashes s)))))))
-        ;; The default flags file again.
-        (ac:refresh-build-environment)))))
+        ;; The snapshot read under the binding served it only.
+        (is equal (ac::odin-flags-file)
+            (ac::build-environment-flags-file (ac::current-build-environment)))
+        (false (equal flags (ac::build-environment-flags-file (ac::current-build-environment))))))))
+
+(define-test play-build-reads-flags
+  ;; A PLAY that has to build (here: the first at a new block size) reads
+  ;; the build environment first, so an edited flags file takes effect
+  ;; there without REFRESH-BUILD-ENVIRONMENT.
+  (with-play-scratch (cache "play-build-flags")
+    (let ((flags (merge-pathnames "odin-flags-copy" cache)))
+      (ensure-directories-exist flags)
+      (uiop:copy-file (ac::odin-flags-file) flags)
+      (let ((ac::*odin-flags-file* flags))
+        (define-test-tone)
+        (let ((s64 (ac:boot :driver :null :block-size 64)))
+          (unwind-protect
+               (let ((s128 (ac:boot :driver :null :block-size 128)))
+                 (unwind-protect
+                      (progn
+                        (ac:play 'test-tone :server s64)
+                        (let ((old-128 (ac:synthdef-hash 'test-tone 128))
+                              (builds (ac::odin-build-count))
+                              (reads 0))
+                          (with-open-file (out flags :direction :output :if-exists :append)
+                            (format out "~&# a comment~%"))
+                          (let ((ac::*build-environment-read-hook* (lambda () (incf reads))))
+                            (ac:play 'test-tone :server s128))
+                          (is = 1 reads "~D environment reads" reads)
+                          (is = 1 (- (ac::odin-build-count) builds) "not one build")
+                          (let ((loaded (gethash "test-tone" (ac::server-def-hashes s128))))
+                            (true loaded)
+                            (isnt string= old-128 loaded)
+                            (is string= (ac:synthdef-hash 'test-tone 128) loaded))))
+                   (ac:quit s128)))
+            (ac:quit s64)))))))
+
+(define-test odin-version-follows-the-executable
+  ;; The Odin version is asked again (one `odin version` run) only when the
+  ;; executable changes, at the next read: here a DEFSYNTH. The snapshot
+  ;; read while *ODIN-PATH* is bound serves that binding only.
+  (with-play-scratch (cache "fake-odin")
+    (let ((odin (merge-pathnames "odin" cache))
+          (global-version (ac::build-environment-odin-version (ac::current-build-environment))))
+      (flet ((write-odin (version)
+               (let ((tmp (merge-pathnames "odin-new" cache)))
+                 (with-open-file (out tmp :direction :output :if-exists :supersede)
+                   (format out "#!/bin/sh~%echo \"~A version ~A\"~%" (uiop:native-namestring odin) version))
+                 (uiop:run-program (list "chmod" "+x" (uiop:native-namestring tmp)))
+                 (rename-file tmp odin)))
+             (runs () (car ac::*odin-version-runs*))
+             (version () (ac::build-environment-odin-version (ac::current-build-environment))))
+        (ensure-directories-exist odin)
+        (write-odin "dev-fake-1")
+        (unwind-protect
+             (let ((ac:*odin-path* (uiop:native-namestring odin)))
+               (let ((before (runs)))
+                 (ac:defsynth fake-odin-a () (out 0 0.5d0))
+                 (is equal "dev-fake-1" (version))
+                 (is = 1 (- (runs) before) "not one odin version run")
+                 (ac:defsynth fake-odin-a () (out 0 0.25d0))
+                 (is equal "dev-fake-1" (version))
+                 (is = 1 (- (runs) before) "odin version ran for an unchanged executable")
+                 ;; Upgraded in place (a new file, another size).
+                 (write-odin "dev-fake-22")
+                 (ac:defsynth fake-odin-a () (out 0 0.125d0))
+                 (is equal "dev-fake-22" (version))
+                 (is = 2 (- (runs) before) "odin version did not run again")))
+          (remhash 'fake-odin-a ac::*synthdefs*))
+        ;; Outside the binding: the global snapshot is the real Odin's.
+        (is equal global-version (version))
+        (isnt equal "dev-fake-22" (version))))))
 
 (define-test play-two-block-sizes-memo
   ;; One synthdef on servers at block sizes 64 and 128: two hashes, both
