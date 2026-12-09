@@ -174,7 +174,11 @@ bench-build: check-sbcl engine client
 # if any suite failed or was skipped (tools/run-tests.sh). The recipe names
 # make through SUBMAKE, not $(MAKE): a recipe that mentions $(MAKE) runs even
 # under `make -n`, which would run every suite; this way `make -n test` only
-# prints it. (So `make -j test` does not pass its job slots to the sub-makes.)
+# prints it. So `make -j test` passes no job slots to the sub-makes: each
+# build step runs one job at a time, and GNU make 4.3 (Ubuntu, CI) prints
+# "make[1]: warning: jobserver unavailable: using -j1.  Add '+' to parent
+# make rule." That is expected. Adding '+' would make `make -n test` run the
+# suites. (macOS make 3.81 and GNU make 4.4 print nothing.)
 SUBMAKE := $(MAKE)
 test:
 	MAKE='$(SUBMAKE)' ODIN='$(ODIN)' SBCL='$(SBCL)' COLLECTION='$(COLLECTION)' \
