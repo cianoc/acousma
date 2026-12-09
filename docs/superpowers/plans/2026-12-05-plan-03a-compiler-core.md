@@ -28,6 +28,7 @@ Not in this plan: typed parameters, ranges, loops, numeric types, band-limited o
 - **SIMD across loop iterations** waits for 3b's loops. SIMD across instances stays "Later".
 - **Compiler step 8, "kept off the cores used by the RT and worker threads":** not done. macOS has no affinity API; on Linux it lands with workers in plan 8.
 - **"The compiler warns when start-phase work is heavy":** nothing in 3a puts heavy work in start; the warning comes with 3c's slabs and plan 5's spawning.
+- **Batched rebuilds at a new block size and on project restore** (compiler step 8; block-size paragraph): not done. PLAY builds each synthdef the first time it plays at a block size. Only a ugen change rebuilds in batches. A caller can batch by hand with `(build-synthdefs names :block-size n)`. Lands with plan 9a (compiler service and boot-time rebuild).
 - **Compiler step 8 and the two batching references** (spec "The language", block-size paragraph; "Build order and measured data") stay unchanged until Task 2's numbers are in and the user approves new wording.
 
 ## Global Constraints
