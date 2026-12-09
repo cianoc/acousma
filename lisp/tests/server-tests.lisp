@@ -533,7 +533,9 @@
                      (true (typep (ac:synthdef-load-refused-cause c) 'ac:engine-error))
                      (true (search "cannot play there until a LOAD succeeds" (princ-to-string c))))
                    (is = 1 (- (ac::server-next-id bad) commands) "not one LOAD and nothing else")
-                   (is = nodes (hash-table-count (ac::server-node-synthdefs bad))))
+                   (is = nodes (hash-table-count (ac::server-node-synthdefs bad)))
+                   ;; No loaded version is recorded for it there.
+                   (false (nth-value 1 (gethash "" (ac::server-def-hashes bad)))))
                  ;; The good server plays the new version, with no LOAD.
                  (let* ((commands (ac::server-next-id good))
                         (n (ac:play 'pl-good :server good))
@@ -585,4 +587,61 @@
                          "~S does not name the old library" msg))))))
       (remhash "PT-INNER" ac::*ugens*)
       (remhash 'pt-b ac::*synthdefs*)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(define-test propagate-load-timeout-and-unreachable
+  ;; A LOAD that times out, or a server that cannot be reached, is like a
+  ;; rejection: the propagation installs the change and warns, no loaded
+  ;; version is recorded, a PLAY while it lasts signals that error and sends
+  ;; nothing (no NEW_NODE), and the next PLAY after recovery loads again and
+  ;; starts the new version. Both failures are simulated in the client by
+  ;; the test-only *LOAD-FAILURE-HOOK*, so the server recovers.
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-fail-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen px-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth px-b ((level 1d0)) (out 0 (px-inner level)))
+           (with-null-server (s)
+             (ac:play 'px-b :server s)
+             (loop for (failure type gain) in '((:timeout ac:future-timeout 0.25d0)
+                                                (:unreachable ac:engine-gone 0.125d0))
+                   do (let ((failing failure)
+                            (warnings '()))
+                        (let ((ac::*load-failure-hook*
+                                (lambda (name) (and (string= name "px-b") failing))))
+                          (handler-bind ((ac:propagation-load-failed
+                                           (lambda (w) (push w warnings) (muffle-warning w))))
+                            (eval `(ac:defugen px-inner ((x)) (* ,gain x))))
+                          (is = 1 (length warnings) "~S: no warning" failure)
+                          (when warnings
+                            (true (typep (cdr (first (ac:propagation-load-failed-failures
+                                                      (first warnings))))
+                                         type)
+                                  "~S: not a ~S" failure type))
+                          (false (nth-value 1 (gethash "px-b" (ac::server-def-hashes s)))
+                                 "~S: a loaded version is recorded" failure)
+                          ;; While it lasts: the error, and nothing sent.
+                          (let ((commands (ac::server-next-id s))
+                                (nodes (hash-table-count (ac::server-node-synthdefs s)))
+                                (c (handler-case (progn (ac:play 'px-b :server s) nil)
+                                     (error (e) e))))
+                            (true (typep c type) "~S: PLAY signalled ~S" failure c)
+                            (is = 0 (- (ac::server-next-id s) commands) "~S: sent a command" failure)
+                            (is = nodes (hash-table-count (ac::server-node-synthdefs s)))
+                            (false (nth-value 1 (gethash "px-b" (ac::server-def-hashes s))))))
+                        ;; Recovered: LOAD, then NEW_NODE, of the new version.
+                        (let* ((new (ac:synthdef-hash 'px-b (ac:server-block-size s)))
+                               (commands (ac::server-next-id s))
+                               (n (ac:play 'px-b :server s))
+                               (sent (- (ac::server-next-id s) commands))
+                               (msg (node-label-message s n)))
+                          (is = 2 sent "~S: PLAY did not load again" failure)
+                          (is string= new (gethash "px-b" (ac::server-def-hashes s)))
+                          (true (and msg (search (format nil "px-b@~A" (subseq new 0 6)) msg))
+                                "~S: ~S does not name the new library" failure msg))))))
+      (remhash "PX-INNER" ac::*ugens*)
+      (remhash 'px-b ac::*synthdefs*)
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))

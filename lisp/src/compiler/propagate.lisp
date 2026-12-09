@@ -20,9 +20,9 @@
 ;;;; by hash, so running nodes keep their code and new nodes get the new one.
 ;;;;
 ;;;; The LOADs come after the switch, so they cannot be all or nothing with
-;;;; it: every server is tried, and if any rejects its LOAD the warning
-;;;; PROPAGATION-LOAD-FAILED names those servers (the change stays
-;;;; installed; such a server's next PLAY loads again).
+;;;; it: every server is tried, and if any LOAD fails (rejected, timed out,
+;;;; unreachable) the warning PROPAGATION-LOAD-FAILED names those servers
+;;;; (the change stays installed; such a server's next PLAY loads again).
 ;;;;
 ;;;; Generated test wrappers (UGEN-TEST-SYNTHDEF) are not dependents: they
 ;;;; are made afresh at each use, from the ugen's current inputs, so a
@@ -58,17 +58,18 @@ old definitions stay):" (ugen-propagation-error-ugen c) (length failures))
   ((ugen :initarg :ugen :reader propagation-load-failed-ugen
          :documentation "The name (a symbol) of the ugen whose change was installed.")
    (failures :initarg :failures :reader propagation-load-failed-failures
-             :documentation "(server . error) for each server whose LOAD failed, in
-the order they were tried."))
+             :documentation "(server . error) for each server whose LOAD failed
+(rejected, timed out or unreachable), in the order they were tried."))
   (:documentation "Signalled (with WARN) by DEFUGEN or PROPAGATE-UGEN when a
 ugen's change was installed (the ugens and synthdefs switched) but one or
-more servers rejected the LOAD of the new synthdefs. The other servers were
-loaded. A rejecting server forgot the names' bindings, so its next PLAY of
-any of them tries the LOAD again, and if that fails too signals
-SYNTHDEF-LOAD-REFUSED and starts no node: never the old version.")
+more servers' LOAD of the new synthdefs failed (rejected, timed out or
+unreachable). The other servers were loaded. Such a server forgot the names' bindings, so its next PLAY of
+any of them tries the LOAD again, and if that fails too signals an error
+(SYNTHDEF-LOAD-REFUSED for a rejection, else the timeout or connection
+error) and starts no node: never the old version.")
   (:report (lambda (c s)
-             (format s "The change to ugen ~S is installed, but ~D server~:P rejected the LOAD of ~
-its dependents:~{~%~%~A~}"
+             (format s "The change to ugen ~S is installed, but the LOAD of its dependents failed on ~
+~D server~:P (rejected, timed out or unreachable):~{~%~%~A~}"
                      (propagation-load-failed-ugen c)
                      (length (propagation-load-failed-failures c))
                      (mapcar (lambda (f) (format nil "~A: ~A" (car f) (cdr f)))
@@ -181,11 +182,12 @@ and sends each server where any of them is loaded one LOAD_SYNTHDEF with an
 entry for each of those. If any fails nothing changes, and it signals
 UGEN-PROPAGATION-ERROR listing every failure with its error and call sites.
 Nodes already running keep their code; new nodes use the new one. The LOADs
-follow the switch: every server is tried, and if any rejects its LOAD (or
-fails to answer), the change stays installed and the warning
+follow the switch: every server is tried, and if any LOAD fails (rejected,
+timed out or unreachable), the change stays installed and the warning
 PROPAGATION-LOAD-FAILED names those servers with their errors. On such a
 server the next PLAY of one of them retries the LOAD, and if it fails again
-signals SYNTHDEF-LOAD-REFUSED without starting a node. Generated
+signals an error (SYNTHDEF-LOAD-REFUSED for a rejection, else the timeout or
+connection error) without starting a node. Generated
 test wrappers (UGEN-TEST-SYNTHDEF) that use NAME are dropped, not compiled
 again; the next one is made from the new ugen. What
 DEFUGEN does by itself under the profile setting :PROPAGATE :AUTO; under

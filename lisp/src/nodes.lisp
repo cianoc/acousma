@@ -168,9 +168,11 @@ LOAD succeeds (the next PLAY tries again). The engine's error:~%~A"
 
 (defvar *load-failure-hook* nil
   "Test only: NIL, or a function of a display name (a string). A LOAD with an
-entry for which it returns true fails in the client with an ENGINE-ERROR
-(kind :INVALID-ARGUMENT), after the bindings are forgotten and before
-anything is sent, as if the engine had rejected it.")
+entry for which it returns true fails in the client, after the bindings are
+forgotten and before anything is sent: :TIMEOUT signals FUTURE-TIMEOUT, as if
+no reply came in time; :UNREACHABLE signals ENGINE-GONE, as if the server
+could not be reached; any other true value signals an ENGINE-ERROR (kind
+:INVALID-ARGUMENT), as if the engine had rejected it.")
 
 (defun load-synthdef-entries (entries &key (server *server*))
   "Sends one LOAD_SYNTHDEF (protocol v3) for ENTRIES, a non-empty list of
@@ -181,7 +183,12 @@ empty) and, only if all pass, binds every display name to its descriptor in
 one step: a NEW-NODE sent after the reply (or even right after the LOAD, the
 engine handles commands in order) sees all of them. If any entry fails
 nothing is bound and the future signals one ENGINE-ERROR naming each failing
-entry. For a compiled synthdef the descriptor is its hash."
+entry. For a compiled synthdef the descriptor is its hash.
+
+The low-level protocol layer: it bypasses PLAY's rule (a node never starts
+on a version the client has not successfully loaded on that server) and
+does not update the client's record of loaded versions, which PLAY and
+propagation rely on."
   (send-command (current-server server) :load-synthdef entries))
 
 (defun load-built-synthdefs (server built names)
@@ -201,9 +208,13 @@ records the hashes sent. Synthdefs built in one batch share a path."
       ;; Forget the old bindings first: if the load fails, the engine's
       ;; bindings are unknown, and the next PLAY loads again.
       (dolist (e entries) (remhash (third e) (server-def-hashes server)))
-      (when (and *load-failure-hook* (some *load-failure-hook* (mapcar #'third entries)))
-        (error 'engine-error :kind :invalid-argument
-                             :message "LOAD failed by *LOAD-FAILURE-HOOK* (test only)"))
+      (let ((failure (and *load-failure-hook* (some *load-failure-hook* (mapcar #'third entries)))))
+        (case failure
+          ((nil))
+          (:timeout (error 'future-timeout :future (make-future 0) :timeout 60))
+          (:unreachable (error 'engine-gone :pid (server-pid server)))
+          (t (error 'engine-error :kind :invalid-argument
+                                  :message "LOAD failed by *LOAD-FAILURE-HOOK* (test only)"))))
       (await (load-synthdef-entries entries :server server) :timeout 60)
       (dolist (e entries) (setf (gethash (third e) (server-def-hashes server)) (second e))))))
 
@@ -291,9 +302,13 @@ for as soon as possible) and returns its node id. ARGS is a plist of
 parameter names and numbers, e.g. (:freq 440 :amp 0.1); the others keep
 their defaults. The synthdef is built for the server's block size and
 loaded first if needed (awaiting the load). Signals UNKNOWN-PARAM, before
-anything is sent, for a name the synthdef does not have, and
-SYNTHDEF-LOAD-REFUSED, with no node started, if the engine rejects the
-LOAD."
+anything is sent, for a name the synthdef does not have. If the LOAD fails,
+no node is started and nothing more is sent: it signals
+SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
+(FUTURE-TIMEOUT) or connection error (ENGINE-GONE, ...). Either way no
+loaded version is recorded for the synthdef on SERVER, so the next PLAY
+sends the LOAD again: a node started by PLAY never runs a version the client
+has not successfully loaded on that server."
   (let* ((server (current-server server))
          (synthdef (find-synthdef name))
          (params (encode-args synthdef args)))

@@ -576,7 +576,7 @@ s.phase = ph; s.z1 = z1
 - All-or-nothing: if any dependent fails, nothing switches; the error names every broken call site and the old versions keep playing.
 - Running normal synths keep their code. Proxies crossfade to the new version, carrying parameter values by name (new parameters get defaults, removed ones are dropped with a warning).
 - New synths use the new version once it is ready. Swaps can be quantised (`:quant :bar`).
-- If a server rejects a LOAD, the client records no loaded version for that synthdef on that server. The next `play` there sends the LOAD again and starts the node only if it succeeds. Otherwise `play` signals `synthdef-load-refused`, naming the server and the synthdef, and starts no node. A node never starts on a version the client has not successfully loaded on that server, even though the server still holds the previous library.
+- If a LOAD fails (the server rejects it, it times out, or the server cannot be reached), the client records no loaded version for that synthdef on that server. The next `play` there sends the LOAD again and starts the node only if it succeeds. Otherwise `play` signals an error and starts no node: `synthdef-load-refused`, naming the server and the synthdef, when the server rejects the LOAD, or the timeout or connection error otherwise. A node started through `play` never starts on a version the client has not successfully loaded on that server, even though the server still holds the previous library. The raw protocol functions (`send-command`, `load-synthdef-entries`) bypass this check.
 - Redefining a synthdef follows the same rules.
 - Old libraries unload through deferred reclamation. The `:installation` profile turns automatic propagation off.
 

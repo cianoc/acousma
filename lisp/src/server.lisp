@@ -181,7 +181,12 @@ every pending future with ENGINE-GONE and detaches. Idempotent."
   "Encodes and sends a command (see ENCODE-COMMAND for TYPE and FIELDS) and
 returns its future. While the command ring is full, retries every 1 ms for up
 to 2 s, then signals COMMAND-RING-FULL. Signals ENGINE-GONE if the engine is
-not running."
+not running.
+
+The low-level protocol layer: a NEW_NODE or LOAD_SYNTHDEF sent with it
+bypasses PLAY's rule (a node never starts on a version the client has not
+successfully loaded on that server) and does not update the client's record
+of loaded versions (nodes.lisp)."
   (bt2:with-lock-held ((server-send-lock server))
     (let* ((id (incf (server-next-id server)))
            (octets (apply #'encode-command type id fields))
