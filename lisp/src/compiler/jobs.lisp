@@ -82,6 +82,18 @@ their values in this one."
          (let ,(mapcar #'list vars temps)
            ,@body)))))
 
+(defmacro with-build-thread-specials (&body body)
+  "WITH-CAPTURED-SPECIALS for a build thread: returns a function running BODY
+with every special a synthdef build reads bound to its value in this thread.
+The one list of them: each input to the content hash above all (*SIMD*,
+*VECTORIZE-ACROSS-TIME*, and *ODIN-PATH* through the Odin version), since a
+build thread that computed another hash would fail its hash check; then the
+cache directory, the build's flags, source hook and QoS."
+  `(with-captured-specials (*synthdef-cache-directory* *extra-odin-flags* *build-flags-hook*
+                            *synthdef-source-hook* *build-qos* *odin-path*
+                            *vectorize-across-time* *simd*)
+     ,@body))
+
 (defun deal-into-batches (items count)
   "ITEMS split into COUNT contiguous runs, in order, whose lengths differ by
 at most one (the longer ones first)."
@@ -152,10 +164,7 @@ something affecting the hash is bound differently in build threads"
               (unwind-protect
                    (dolist (batch batches)
                      (push (bt2:make-thread
-                            (with-captured-specials (*synthdef-cache-directory*
-                                                     *extra-odin-flags* *build-flags-hook* *synthdef-source-hook*
-                                                     *build-qos* *odin-path*
-                                                     *vectorize-across-time* *simd*)
+                            (with-build-thread-specials
                               (handler-case (build batch)
                                 (error (e)
                                   (bt2:with-lock-held (lock)
@@ -247,10 +256,7 @@ something affecting the hash is bound differently in build threads" hash (car jo
               (unwind-protect
                    (loop repeat count
                          do (push (bt2:make-thread
-                                   (with-captured-specials (*synthdef-cache-directory*
-                                                            *extra-odin-flags* *build-flags-hook* *synthdef-source-hook*
-                                                            *build-qos* *odin-path*
-                                                            *vectorize-across-time* *simd*)
+                                   (with-build-thread-specials
                                      (work))
                                    :name "acousma synthdef build")
                                   threads))
