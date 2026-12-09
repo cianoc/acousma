@@ -243,16 +243,19 @@ something affecting the hash is bound differently in build threads" hash (car jo
       (let ((count (min jobs (length unique))))
         (if (<= count 1)
             (work)
-            (let ((threads
-                    (loop repeat count
-                          collect (bt2:make-thread
+            (let ((threads '()))
+              (unwind-protect
+                   (loop repeat count
+                         do (push (bt2:make-thread
                                    (with-captured-specials (*synthdef-cache-directory*
                                                             *extra-odin-flags* *build-flags-hook* *synthdef-source-hook*
                                                             *build-qos* *odin-path*
                                                             *vectorize-across-time* *simd*)
                                      (work))
-                                   :name "acousma synthdef build"))))
-              (mapc #'bt2:join-thread threads)))))
+                                   :name "acousma synthdef build")
+                                  threads))
+                ;; Joined even if starting a later thread failed.
+                (mapc #'bt2:join-thread threads))))))
     (when other-error
       (error "Building synthdef ~S failed: ~A" (car other-error) (cdr other-error)))
     (when failures
