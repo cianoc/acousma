@@ -81,7 +81,8 @@ nothing else takes and which is never held while writing."
   (worst-ms 0d0 :type double-float))
 
 (defvar *late-printer* (make-late-printer)
-  "The late printer shared by every server in the process.")
+  "The late printer shared by every server in the process. Lines from different
+servers' receivers can be printed out of order.")
 
 (defun write-late-line (line)
   "Writes LINE, a string, as an acousma line to the late print stream. Call

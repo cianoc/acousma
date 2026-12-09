@@ -1304,6 +1304,9 @@ each round. :RENDER takes the absolute frame to render up to."
                            (reverse (slot-value out 'line-ends))))
                    (second-units internal-time-units-per-second))
               (format t "~&late-printing-end-to-end: ~D lines in ~,2F s~%" (length ends) elapsed)
+              ;; The whole run: at most 2 lines, plus 1 for each full second.
+              (true (<= (length ends) (+ 2 (floor elapsed)))
+                    "~D lines in ~,2F s" (length ends) elapsed)
               ;; No one-second sliding window holds more than 2 lines.
               (true (loop for (a nil c) on ends
                           never (and c (< (- c a) second-units)))
@@ -1347,9 +1350,10 @@ each round. :RENDER takes the absolute frame to render up to."
           (s (ac:boot :driver :null))
           (old-hook ac:*notification-hook*)
           (old-stream ac::*late-print-stream*)
-          (old-printer ac::*late-printer*))
+          (old-printer ac::*late-printer*)
+          (failing (make-instance 'failing-stream)))
       (unwind-protect
-           (let ((failing (make-instance 'failing-stream)))
+           (progn
              (setf ac::*late-printer* (ac::make-late-printer)
                    ac::*late-print-stream* failing
                    ac:*notification-hook* (lambda (n)
@@ -1376,8 +1380,12 @@ each round. :RENDER takes the absolute frame to render up to."
                    (ac::late-printer-window-start ac::*late-printer*) (funcall ac::*late-clock*)))
         (setf ac:*notification-hook* old-hook))
       (unwind-protect
-           (progn (ac:quit s)
-                  (false (eq ac:*server* s) "QUIT left *SERVER* set"))
+           (let ((attempts (slot-value failing 'attempts)))
+             (ac:quit s)
+             (false (eq ac:*server* s) "QUIT left *SERVER* set")
+             ;; Either the receiver or QUIT's forced flush tried the summary.
+             (true (> (slot-value failing 'attempts) attempts) "no write was attempted")
+             (is = 0 (ac::late-printer-pending ac::*late-printer*)))
         (setf ac::*late-print-stream* old-stream
               ac::*late-printer* old-printer)
         (ac:quit s)))))
