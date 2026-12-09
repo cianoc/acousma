@@ -6,6 +6,8 @@ on:
 
 jobs:
   linux-amd64:
+    # A hung harness run fails here rather than after the 6-hour default.
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

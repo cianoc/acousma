@@ -223,7 +223,11 @@ and the formatted message."
         (cons "+inf" sb-ext:double-float-positive-infinity)
         (cons "-inf" sb-ext:double-float-negative-infinity)
         (cons "1d300" 1d300)
-        (cons "-1d300" -1d300)))
+        (cons "-1d300" -1d300)
+        ;; The largest finite value (parameters are f64 end to end): 1d300
+        ;; leaves headroom, this overflows in x*2.
+        (cons "max" most-positive-double-float)
+        (cons "-max" most-negative-double-float)))
 
 (defun first-non-finite (signal)
   "The index of the first NaN or infinity in SIGNAL, or NIL."
@@ -237,7 +241,7 @@ and the formatted message."
 
 (defun check-special-params (ugen seed)
   "Check 2, special values through parameters: each parameter of UGEN's
-wrapper is set to NaN, +inf, -inf, 1d300 and -1d300, once as a start argument
+wrapper is set to NaN, +inf, -inf, 1d300, -1d300 and +-most-positive-double-float, once as a start argument
 and once as an event at +SPECIAL-PARAM-EVENT-AT+, the others at their
 defaults, with white noise (SEED) on the audio inputs. Non-finite output is
 a note naming the first non-finite sample (as for special audio inputs, a
