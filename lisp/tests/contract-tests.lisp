@@ -67,6 +67,26 @@
       (setf (fdefinition 'ac::node-expression) original)
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
 
+;;; Special values through parameters (check 2).
+
+(define-test special-values-through-parameters
+  ;; For saw (freq is a wrapper parameter) the contract run covers NaN, +inf,
+  ;; -inf, 1d300 and -1d300, each as a start argument and as an event, and
+  ;; completes for every one. A saw at NaN frequency is non-finite: that is a
+  ;; note naming the first non-finite sample, which passes.
+  (multiple-value-bind (failed passed) (run-quietly (find-test 'contract/saw))
+    (is equal '() failed "saw failed: ~S" failed)
+    (dolist (value '("nan" "+inf" "-inf" "1d300" "-1d300"))
+      (dolist (mode '("start" "event"))
+        (let ((hits (remove-if-not
+                     (lambda (d) (and (search "contract 2 (bounded)" d)
+                                      (search (format nil "parameter :freq = ~A at ~A:" value mode) d)))
+                     passed)))
+          (is = 1 (length hits) "saw freq = ~A at ~A: ~S" value mode hits))))
+    (let ((d (find-if (lambda (d) (search "parameter :freq = nan at start:" d)) passed)))
+      (true (and d (search "non-finite output at sample " d) (search "reported, not a failure" d))
+            "no note for NaN at start: ~A" d))))
+
 ;;; The spec's example (docs/spec.md, Testing and measuring ugens).
 
 (deftest-ugen lpf-basics

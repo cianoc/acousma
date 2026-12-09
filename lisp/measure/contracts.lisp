@@ -214,6 +214,61 @@ and the formatted message."
                      (record t 2 ugen "input ~(~S~) (64 samples, then zeros), seed ~D: finite output in all ~D runs"
                              name seed +bounded-draws+))))))
 
+(defparameter +special-param-frames+ 8192)
+(defparameter +special-param-event-at+ 1000)
+
+(defun special-param-values ()
+  "An alist of name -> value fed through each parameter by check 2."
+  (list (cons "nan" (sb-kernel:make-double-float #x7ff80000 0))
+        (cons "+inf" sb-ext:double-float-positive-infinity)
+        (cons "-inf" sb-ext:double-float-negative-infinity)
+        (cons "1d300" 1d300)
+        (cons "-1d300" -1d300)))
+
+(defun first-non-finite (signal)
+  "The index of the first NaN or infinity in SIGNAL, or NIL."
+  (position-if (lambda (v) (or (sb-ext:float-nan-p v) (sb-ext:float-infinity-p v)))
+               (signal-vector signal 'first-non-finite)))
+
+(defun non-finite-name (v)
+  (cond ((sb-ext:float-nan-p v) "NaN")
+        ((plusp v) "+inf")
+        (t "-inf")))
+
+(defun check-special-params (ugen seed)
+  "Check 2, special values through parameters: each parameter of UGEN's
+wrapper is set to NaN, +inf, -inf, 1d300 and -1d300, once as a start argument
+and once as an event at +SPECIAL-PARAM-EVENT-AT+, the others at their
+defaults, with white noise (SEED) on the audio inputs. Non-finite output is
+a note naming the first non-finite sample (as for special audio inputs, a
+plan 2 ruling); a run that errors or does not finish fails."
+  (let* ((n (ugen-audio-input-count ugen))
+         (frames +special-param-frames+)
+         (noise (white-noise frames :seed seed)))
+    (with-wrapper (lib ugen)
+      (dolist (input (ugen-param-inputs ugen))
+        (let ((key (input-keyword input)))
+          (loop for (name . value) in (special-param-values)
+                do (dolist (mode '("start" "event"))
+                     (let ((out (handler-case
+                                    (run-output lib frames
+                                                :args (when (string= mode "start") (list key value))
+                                                :events (when (string= mode "event")
+                                                          (list (list +special-param-event-at+ key value)))
+                                                :inputs (loop repeat n collect noise))
+                                  (harness-error (e)
+                                    (record nil 2 ugen
+                                            "parameter ~(~S~) = ~A at ~A: the run did not finish: ~A"
+                                            key name mode e)
+                                    nil))))
+                       (when out
+                         (let ((i (first-non-finite out)))
+                           (if i
+                               (note 2 ugen "parameter ~(~S~) = ~A at ~A: non-finite output at sample ~D (~A) (reported, not a failure)"
+                                     key name mode i (non-finite-name (aref (signal-vector out 'check-special-params) i)))
+                               (record t 2 ugen "parameter ~(~S~) = ~A at ~A: finite output"
+                                       key name mode))))))))))))
+
 (defun reference-run (ugen seed block-size &key (frames 8192) (event-at 1000))
   "UGEN's output at BLOCK-SIZE: white noise (SEED) on every audio input,
 default params, and every ranged parameter moved at sample EVENT-AT."
@@ -354,6 +409,7 @@ recording results in the current Parachute test."
         (*block-size* 64))
     (check-latency ugen)
     (check-bounded ugen seed)
+    (check-special-params ugen seed)
     (check-block-size ugen seed)
     (check-sample-rate ugen)
     (check-simd ugen seed)
