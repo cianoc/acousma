@@ -360,8 +360,8 @@ if there is none."
   "Reads the build environment again now: the Odin flags file, the Odin path
 and version, and the cache directory. It always runs `odin version` again,
 even when the executable looks unchanged (the automatic reads ask it again
-only when the executable's path, inode, size or times change). Returns it as a plist (:FLAGS-FILE :FLAGS :ODIN-PATH
-:ODIN-VERSION :CACHE-DIRECTORY).
+only when the executable's path, inode, size or times change). Returns it as
+a plist (:FLAGS-FILE :FLAGS :ODIN-PATH :ODIN-VERSION :CACHE-DIRECTORY).
 
 It is otherwise read only when a synthdef is defined or built (by
 BUILD-SYNTHDEF, BUILD-SYNTHDEFS, or a PLAY that has to build) and when a
