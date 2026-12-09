@@ -1315,6 +1315,39 @@ each round. :RENDER takes the absolute frame to render up to."
           (is = 2000 (getf (ac:engine-status s) :late-events))
           (is = 2000 (getf (ac:engine-status s) :late-notifications-received)))))))
 
+(define-test engine-status-refuses-on-the-receiver-thread
+  ;; A hook that asks for the status would wait for a reply that only the
+  ;; receiver thread (itself) can deliver: it gets an error at once.
+  (define-test-tone)
+  (with-play-scratch (cache "status-in-hook")
+    (let ((out (make-instance 'locked-line-stream))
+          (old-hook ac:*notification-hook*)
+          (old-stream ac::*late-print-stream*)
+          (old-printer ac::*late-printer*)
+          (result nil))
+      (setf ac::*late-print-stream* out
+            ac::*late-printer* (ac::make-late-printer)
+            ac:*notification-hook*
+            (lambda (n)
+              (when (and (eq (first n) :late) (null result))
+                (let ((start (get-internal-real-time)))
+                  (setf result
+                        (list (handler-case (progn (ac:engine-status) :no-error)
+                                (error (e) e))
+                              (/ (- (get-internal-real-time) start)
+                                 internal-time-units-per-second 1.0)))))))
+      (unwind-protect
+           (with-null-server (s)
+             (schedule-late-notes s 5)
+             (true (wait-until (lambda () result) 10) "the hook never ran")
+             (true (typep (first result) 'error) "no error: ~S" (first result))
+             (true (< (second result) 1.0) "the error took ~,2F s" (second result))
+             ;; The receiver is still running: a status round trip from here answers.
+             (true (getf (ac:engine-status s) :callbacks)))
+        (setf ac:*notification-hook* old-hook
+              ac::*late-print-stream* old-stream
+              ac::*late-printer* old-printer)))))
+
 (define-test late-summary-without-another-event
   ;; A burst and then silence: the receiver prints the summary on its own,
   ;; with no further event and no QUIT. Timing, so the bound is only

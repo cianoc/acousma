@@ -177,6 +177,10 @@ LOAD replies on this thread while holding the lock definitions take (see
 *DEFINITION-LOCK*). An error it signals is logged and the notification is
 dropped.
 
+It must not wait for an engine reply, because only the receiver thread
+delivers replies: not ENGINE-STATUS (which signals an error at once when called
+here), and not a PLAY that has to load a synthdef.
+
 Example: (setf *notification-hook*
                (lambda (n) (when (eq (first n) :late) (push n my-late-events))))
 sees every late notification, with no rate limit.")
@@ -625,7 +629,9 @@ plist of counts, all integers:
 The first five are the device health estimates (miniaudio reports no
 xruns); the null driver has no device and reports 0 for them. Waits up to 5
 s for the reply (FUTURE-TIMEOUT); signals ENGINE-GONE if the engine is not
-running.
+running. Called on SERVER's receiver thread (for example from
+*NOTIFICATION-HOOK*) it signals an error at once, since that thread is the one
+that would deliver the reply.
 
 Example:
   (engine-status)
@@ -633,6 +639,10 @@ Example:
       :OVERSIZED-CALLBACKS 0 :LATE-EVENTS 0 :LATE-NOTIFICATIONS-DROPPED 0
       :LATE-NOTIFICATIONS-RECEIVED 0)"
   (check-type server server)
+  (when (eq (bt2:current-thread) (server-receiver server))
+    (error "ENGINE-STATUS was called on the receiver thread (from ~
+*NOTIFICATION-HOOK*?), which is the thread that delivers its reply; it would ~
+only time out. Do not wait for engine replies in a notification hook."))
   (let ((status (await (send-command server :status) :timeout 5)))
     (append status
             (list :late-notifications-received (server-late-notifications-received server)))))
