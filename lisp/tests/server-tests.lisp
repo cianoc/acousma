@@ -1155,6 +1155,124 @@ heap ~D, ~D notes not past their free time; at most ~D entries, heap ~D~%"
         (is = 0 (node-table-count s))
         (is = 0 (ac::server-free-heap-size s))))))
 
+;;; The client time (a NIL time in SET-PARAM and FREE, and the clock the
+;;; node table drops entries by) never goes back, relative to itself or, on
+;;; a device, to NOW. Offline it stays exact.
+
+(define-test client-time-never-steps-back
+  (let* ((sr 48000d0)
+         (server (ac::%make-server :sample-rate sr :output-latency 0))
+         (timing (list :seq 2 :sample-time 96000 :host-ns 5000000000 :output-latency 0))
+         (first-read (ac::client-time-at server timing 5250000000))
+         (back (ac::client-time-at server timing (- 5250000000 1000000))))
+    (is = (/ (+ 96000 (* 0.25d0 sr)) sr) first-read)
+    (is = first-read back)
+    ;; NOW returned a later value: the client time is not earlier than it.
+    (let ((now (ac::now-at server timing 5260000000)))
+      (true (>= (ac::client-time-at server timing 5250000000) now))))
+  ;; Offline (host time 0): exact, and not raised to NOW's double.
+  (let* ((server (ac::%make-server :sample-rate 48000d0 :output-latency 0))
+         (timing (list :seq 2 :sample-time 1024 :host-ns 0 :output-latency 0)))
+    (setf (ac::server-last-now server) (/ 1025 48000d0))
+    (is eql 1024/48000 (ac::client-time-at server timing 0))
+    (setf (ac::server-last-client-time server) 1025/48000)
+    (is eql 1025/48000 (ac::client-time-at server timing 0))))
+
+(define-test node-table-untimed-set-param-after-clock-steps-back
+  ;; An earlier call saw the client time at 1 s; the raw clock now reads
+  ;; earlier (render position 0, standing in for a device's step back). An
+  ;; untimed SET-PARAM is at 1 s, so at the free time, and refused.
+  (with-node-table-server (s wav)
+    (let ((node (ac:play 'test-tone :server s)))
+      (true (sends (s 1) (ac:free node :server s :at 1)))
+      (true (sends (s 1) (ac:set-param node :freq 330 :server s)))
+      (setf (ac::server-last-client-time s) 1)
+      (sends (s 0) (fail (ac:set-param node :freq 330 :server s) 'ac:unknown-node))
+      (is eq nil (sends (s 0) (ac:free node :server s))))))
+
+(defun fill-command-ring (server)
+  "Fills SERVER's command ring (its engine must be stopped) with SET_PARAMs
+to an unknown node, sent as SEND-COMMAND does but without waiting. Returns
+their futures."
+  (let ((futures '()))
+    (loop
+      (let* ((id (incf (ac::server-next-id server)))
+             (octets (ac::encode-command :set-param id #x0001000000000063 -1 0d0 0 1d0))
+             (future (ac::make-future id)))
+        (bt2:with-lock-held ((ac::server-state-lock server))
+          (setf (gethash id (ac::server-pending server)) future))
+        (unless (= 1 (ac::%ac-send (ac::server-handle server) octets))
+          (ac::unregister server id)
+          (return futures))
+        (push future futures)))))
+
+(define-test node-table-failed-sends
+  ;; With the engine stopped and its command ring full, FREE and PLAY signal
+  ;; COMMAND-RING-FULL (after 2 s each). A failed FREE puts the free time
+  ;; back as it was (or removes it); a failed PLAY leaves nothing behind.
+  (with-node-table-server (s wav)
+    (let* ((pid (uiop:process-info-pid (ac:server-process s)))
+           (a (ac:play 'test-tone :server s :at (ac:samples 100)))
+           (b (ac:play 'test-tone :server s :at (ac:samples 100)))
+           (count nil)
+           (futures '()))
+      (true (ac:free a :server s :at (ac:samples 3000)))
+      (ac:await (ac:set-param b :freq 330 :server s) :timeout 10)
+      (sb-unix:unix-kill pid sb-unix:sigstop)
+      (unwind-protect
+           (progn
+             (setf futures (fill-command-ring s))
+             (true (plusp (length futures)))
+             (fail (ac:free a :server s :at (ac:samples 2000)) 'ac:command-ring-full)
+             (fail (ac:free b :server s) 'ac:command-ring-full)
+             (setf count (node-table-count s))
+             (fail (ac:play 'test-tone :server s :at (ac:samples 100)) 'ac:command-ring-full)
+             (is = count (node-table-count s) "a failed PLAY left an entry"))
+        (sb-unix:unix-kill pid sb-unix:sigcont))
+      (dolist (f futures)
+        (handler-case (ac:await f :timeout 10) (ac:engine-error ())))
+      ;; A: the free time is 3000 again.
+      (true (sends (s 1) (ac:set-param a :freq 330 :server s :at (ac:samples 2500))))
+      (true (sends (s 1) (ac:free a :server s :at (ac:samples 2000))))
+      (sends (s 0) (fail (ac:set-param a :freq 330 :server s :at (ac:samples 2500))
+                       'ac:unknown-node))
+      ;; B: no free time; the retried FREE is sent.
+      (true (sends (s 1) (ac:set-param b :freq 330 :server s)))
+      (true (sends (s 1) (ac:free b :server s)))
+      (sends (s 0) (fail (ac:set-param b :freq 330 :server s) 'ac:unknown-node))
+      ;; The failed PLAY's id was allocated, so FREE of it does nothing.
+      (is eq nil (sends (s 0) (ac:free (1+ b) :server s)))
+      (is = 0 (ac::server-unmatched-replies s)))))
+
+(define-test node-table-stale-pairs-compacted
+  ;; The bad case for stale heap pairs: each note gets a far-future fallback
+  ;; FREE (10 s ahead) and then an earlier one, so every fallback pair goes
+  ;; stale. The heap is compacted: never more than twice the notes not past
+  ;; their free time, plus one.
+  (with-node-table-server (s wav)
+    (let* ((rounds 40) (per-round 500) (round-frames 1088) (sr 48000)
+           (max-heap 0)
+           (free-times (make-array per-round))
+           (position (render-position s)))
+      (dotimes (r rounds)
+        (when (plusp r)
+          (incf position round-frames)
+          (render-to s position wav))
+        (let ((base (+ position 64)))
+          (dotimes (k per-round)
+            (let* ((onset (+ base (* 2 k)))
+                   (node (ac:play 'test-tone :server s :at (ac:samples onset))))
+              (setf (aref free-times k) (1+ onset))
+              (ac:free node :server s :at (+ (/ onset sr) 10))
+              (ac:free node :server s :at (/ (1+ onset) sr))
+              (setf max-heap (max max-heap (ac::server-free-heap-size s))))))
+        (let ((pending (count-if (lambda (f) (> f (* (rational (ac:now s)) sr))) free-times))
+              (heap (ac::server-free-heap-size s)))
+          (true (<= heap (1+ (* 2 pending))) "round ~D: heap ~D, ~D pending" r heap pending)))
+      (format t "~&node-table-stale-pairs-compacted: heap at most ~D~%" max-heap)
+      (true (<= max-heap (1+ (* 2 per-round))) "heap at most ~D" max-heap)
+      (true (<= (node-table-count s) per-round)))))
+
 (define-test unreadable-environment-warns-once
   ;; Two DEFSYNTHs while the environment cannot be read give one warning.
   (let ((warnings 0)

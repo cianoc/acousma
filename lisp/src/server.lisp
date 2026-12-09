@@ -203,6 +203,7 @@ sees every late notification, with no rate limit.")
   ;; sender. Lock order: send-lock, then timing-lock.
   (timing-lock (bt2:make-lock :name "acousma timing"))
   (last-now nil)                        ; the last value NOW returned (under timing-lock)
+  (last-client-time nil)                ; the last value CLIENT-TIME returned (under timing-lock)
   (state-lock (bt2:make-lock :name "acousma state"))
   (pending (make-hash-table))
   (next-id 0 :type (unsigned-byte 64))
@@ -237,9 +238,11 @@ sees every late notification, with no rate limit.")
   ;; was sent for.
   (node-free-times (make-hash-table))
   ;; A binary min-heap of (free time, node id) pairs ordered by free time, in
-  ;; two parallel vectors (grown by doubling): one pair per FREE sent whose
-  ;; time has not passed. A pair whose time is no longer its node's free
-  ;; time (an earlier FREE replaced it) is skipped when it is popped.
+  ;; two parallel vectors (grown by doubling, never shrunk: the capacity
+  ;; stays at the peak after a burst): one pair per FREE sent whose time has
+  ;; not passed. A pair whose time is no longer its node's free time (an
+  ;; earlier FREE replaced it) is stale, skipped when popped; FREE compacts
+  ;; the heap when over half its pairs are stale (nodes.lisp).
   (free-heap-times (make-array 64) :type simple-vector)
   (free-heap-nodes (make-array 64) :type simple-vector)
   (free-heap-size 0 :type fixnum)

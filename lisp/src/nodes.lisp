@@ -167,20 +167,41 @@ SERVER-SEND-LOCK)."
       (error "Cannot read the Acousma engine's timing record."))
     (now-at server timing (%ac-host-now-ns))))
 
+(defun client-time-at (server timing host-now)
+  "The client's current time on SERVER for TIMING read at HOST-NOW (see
+CLIENT-TIME). The exact value is computed first (TIMING-NOW-SECONDS with a
+rational sample rate); then, under SERVER-TIMING-LOCK, it is raised to the
+last value returned (SERVER-LAST-CLIENT-TIME) and, when the record has a
+wall clock (host time nonzero), to the last value NOW returned
+(SERVER-LAST-NOW), and stored. So untimed times never go back, relative to
+each other or to NOW. With the null driver (host time 0) the exact value
+never steps back, and NOW is its double approximation, which may round up:
+clamping to it would put the client time a rounding error past the render
+position, so it is skipped there and the value stays exact."
+  (let ((value (timing-now-seconds timing host-now (rational (server-sample-rate server))))
+        (wall-clock (not (zerop (getf timing :host-ns)))))
+    (bt2:with-lock-held ((server-timing-lock server))
+      (let ((last (server-last-client-time server))
+            (last-now (server-last-now server)))
+        (when (and last (< value last))
+          (setf value last))
+        (when (and wall-clock last-now (< value last-now))
+          (setf value last-now)))
+      (setf (server-last-client-time server) value))))
+
 (defun client-time (server)
-  "The client's current time on SERVER, for the node table: NOW's value
-(TIMING-NOW-SECONDS), computed exactly. With the null driver it is the
-render position plus L over the sample rate, a rational, so it equals the
-SCHEDULE-SECONDS of (SAMPLES position); on a device it is a double. It is
-not held back like NOW (a step back of a few microseconds only delays the
-dropping of an entry)."
+  "The client's current time on SERVER, for the node table and for a NIL
+time in SET-PARAM and FREE: NOW's value (TIMING-NOW-SECONDS), computed
+exactly and never going back (CLIENT-TIME-AT). With the null driver it is
+the render position plus L over the sample rate, a rational, so it equals
+the SCHEDULE-SECONDS of (SAMPLES position); on a device it is a double."
   (let ((timing (bt2:with-lock-held ((server-timing-lock server))
                   (let ((handle (server-handle server)))
                     (unless handle (error 'engine-gone :pid (server-pid server)))
                     (%ac-timing handle)))))
     (unless timing
       (error "Cannot read the Acousma engine's timing record."))
-    (timing-now-seconds timing (%ac-host-now-ns) (rational (server-sample-rate server)))))
+    (client-time-at server timing (%ac-host-now-ns))))
 
 ;;; Parameters
 
@@ -367,11 +388,46 @@ tried; returns (server . error) for each whose LOAD failed, in order."
 ;;; node is scheduled for, in seconds (SCHEDULE-SECONDS). A heap of (free
 ;;; time, node) pairs, ordered by free time, finds the entries whose free
 ;;; time has passed: PLAY, SET-PARAM and FREE drop them first, under
-;;; SERVER-NODES-LOCK, in amortised O(log n) per call. A FREE earlier than a
-;;; node's free time pushes a new pair; the old one is skipped when popped.
+;;; SERVER-NODES-LOCK, in amortised O(log n) per call.
+;;;
+;;; Each node in SERVER-NODE-FREE-TIMES has exactly one live pair in the
+;;; heap, the one whose time is EQL to its free time. A FREE earlier than a
+;;; node's free time pushes a new pair and leaves the old one stale (as does
+;;; a failed FREE, restored); a stale pair is skipped when popped. So the
+;;; stale pairs number (heap size - free-time count), and when they are more
+;;; than half the heap, FREE rebuilds it from the live pairs in O(n)
+;;; (COMPACT-FREE-HEAP), amortised O(1): the heap never holds more than
+;;; twice the nodes not yet past their free time, plus one.
+;;;
+;;; The checks and the sends are separate steps: SET-PARAM decides under the
+;;; lock, with a clock read just before, and sends after releasing it, so it
+;;; may be sent just after the free time passes, or just after another
+;;; thread's earlier FREE. That is benign: any check-then-send has this
+;;; window, the engine orders the commands by their times and answers a
+;;; command for a node it no longer has with an error on the future.
+
+(defun free-heap-sift-down (times nodes size i time node)
+  "Places the pair (TIME, NODE) at index I of the heap of SIZE pairs in
+TIMES and NODES, moving it down past smaller children."
+  (loop (let* ((left (1+ (* 2 i)))
+               (right (1+ left))
+               (child (cond ((>= left size) (return))
+                            ((and (< right size)
+                                  (< (svref times right) (svref times left)))
+                             right)
+                            (t left))))
+          (unless (< (svref times child) time)
+            (return))
+          (setf (svref times i) (svref times child)
+                (svref nodes i) (svref nodes child)
+                i child)))
+  (setf (svref times i) time
+        (svref nodes i) node))
 
 (defun free-heap-push (server time node)
-  "Adds the pair (TIME, NODE) to SERVER's free-time heap. Under NODES-LOCK."
+  "Adds the pair (TIME, NODE) to SERVER's free-time heap. Under NODES-LOCK.
+The vectors grow by doubling and never shrink: after a burst their capacity
+stays at the peak (two words per pair)."
   (let ((size (server-free-heap-size server))
         (times (server-free-heap-times server))
         (nodes (server-free-heap-nodes server)))
@@ -407,35 +463,44 @@ NODES-LOCK."
           (svref nodes last) nil
           (server-free-heap-size server) last)
     (when (plusp last)
-      (let ((i 0))
-        (loop (let* ((left (1+ (* 2 i)))
-                     (right (1+ left))
-                     (child (cond ((>= left last) (return))
-                                  ((and (< right last)
-                                        (< (svref times right) (svref times left)))
-                                   right)
-                                  (t left))))
-                (unless (< (svref times child) time)
-                  (return))
-                (setf (svref times i) (svref times child)
-                      (svref nodes i) (svref nodes child)
-                      i child)))
-        (setf (svref times i) time
-              (svref nodes i) node)))))
+      (free-heap-sift-down times nodes last 0 time node))))
+
+(defun free-heap-live-p (server time node)
+  "True when the pair (TIME, NODE) is NODE's live pair. Under NODES-LOCK."
+  (eql time (gethash node (server-node-free-times server))))
+
+(defun compact-free-heap (server)
+  "When more than half the pairs of SERVER's free-time heap are stale,
+rebuilds it from the live pairs in O(n). Under NODES-LOCK."
+  (let ((size (server-free-heap-size server)))
+    (when (> (* 2 (- size (hash-table-count (server-node-free-times server)))) size)
+      (let ((times (server-free-heap-times server))
+            (nodes (server-free-heap-nodes server))
+            (live 0))
+        (dotimes (i size)
+          (let ((time (svref times i)) (node (svref nodes i)))
+            (when (free-heap-live-p server time node)
+              (setf (svref times live) time
+                    (svref nodes live) node)
+              (incf live))))
+        (fill times nil :start live :end size)
+        (fill nodes nil :start live :end size)
+        (setf (server-free-heap-size server) live)
+        (loop for i from (1- (floor live 2)) downto 0
+              do (free-heap-sift-down times nodes live i (svref times i) (svref nodes i)))))))
 
 (defun drop-passed-nodes (server current)
   "Drops from SERVER's node table each node whose free time is at or before
 CURRENT, the client's current time. Under NODES-LOCK."
-  (let ((free-times (server-node-free-times server)))
-    (loop while (and (plusp (server-free-heap-size server))
-                     (<= (svref (server-free-heap-times server) 0) current))
-          do (let ((time (svref (server-free-heap-times server) 0))
-                   (node (svref (server-free-heap-nodes server) 0)))
-               (free-heap-pop server)
-               ;; A pair an earlier FREE replaced is not the node's free time.
-               (when (eql time (gethash node free-times))
-                 (remhash node free-times)
-                 (remhash node (server-node-synthdefs server)))))))
+  (loop while (and (plusp (server-free-heap-size server))
+                   (<= (svref (server-free-heap-times server) 0) current))
+        do (let ((time (svref (server-free-heap-times server) 0))
+                 (node (svref (server-free-heap-nodes server) 0)))
+             (free-heap-pop server)
+             ;; A stale pair is not the node's free time.
+             (when (free-heap-live-p server time node)
+               (remhash node (server-node-free-times server))
+               (remhash node (server-node-synthdefs server))))))
 
 (defun started-by-play-p (server node)
   "True when NODE is an id PLAY allocated on SERVER: its client id part is
@@ -449,6 +514,9 @@ NODES-LOCK."
   "A fresh node id, (client-id << 48) | counter (the counter starts at 1),
 recorded as a node of SYNTHDEF, after dropping the nodes past their free
 time."
+  ;; FREE-HEAP-SIZE is read without the lock, to skip the clock read when
+  ;; nothing waits to be dropped. That is benign: a fixnum slot read is
+  ;; atomic, and a stale 0 only defers the drop to the next call.
   (let ((current (and (plusp (server-free-heap-size server)) (client-time server))))
     (bt2:with-lock-held ((server-nodes-lock server))
       (when current
@@ -457,6 +525,12 @@ time."
                         (incf (server-node-counter server)))))
         (setf (gethash id (server-node-synthdefs server)) synthdef)
         id))))
+
+(defun forget-node (server node)
+  "Removes NODE from SERVER's node table (its pair, if any, goes stale)."
+  (bt2:with-lock-held ((server-nodes-lock server))
+    (remhash node (server-node-synthdefs server))
+    (remhash node (server-node-free-times server))))
 
 (defun play (name &key at args (server *server*))
   "Starts a node of synthdef NAME at time AT (seconds, (SAMPLES n), or NIL
@@ -479,7 +553,8 @@ has not successfully loaded on that server.
 
 The client remembers the node's synthdef, for SET-PARAM, until the node's
 free time (see FREE) has passed; PLAY first drops the nodes whose free time
-has, so the table holds only nodes not yet past it.
+has, so the table holds only nodes not yet past it. If the NEW_NODE send
+fails, the node is forgotten and the error is signalled.
 
 Example: (let ((n (play 'tone :at (+ (now) 0.1) :args '(:freq 440))))
            (free n :at (+ (now) 0.6)))
@@ -499,8 +574,15 @@ Example: (let ((n (play 'tone :at (+ (now) 0.1) :args '(:freq 440))))
                    :server server :synthdef (%synthdef-name synthdef) :cause e
                    :kind (engine-error-kind e) :node-id (engine-error-node-id e)
                    :message (engine-error-message e))))
-        (let ((id (allocate-node-id server synthdef)))
-          (send-command server :new-node id (synthdef-library-name synthdef) time frac params)
+        (let ((id (allocate-node-id server synthdef))
+              (sent nil))
+          ;; A failed send (ring full, engine gone) started no node: forget it.
+          (unwind-protect
+               (progn
+                 (send-command server :new-node id (synthdef-library-name synthdef) time frac params)
+                 (setf sent t))
+            (unless sent
+              (forget-node server id)))
           id)))))
 
 (defun set-param (node param value &key at (server *server*))
@@ -541,7 +623,8 @@ scheduled at or after it, or called once it has passed (or once NODE was
 dropped), does nothing and returns NIL: its goal is already met. An earlier
 FREE is sent and becomes the free time. Signals UNKNOWN-NODE, before
 anything is sent, if PLAY never started NODE on SERVER. Drops the nodes past
-their free time first.
+their free time first. If the send fails (COMMAND-RING-FULL, ENGINE-GONE),
+NODE's free time is put back as it was and the error is signalled.
 
 Example: (let ((n (play 'tone :at 1)))
            (free n :at 3)    ; => a future: the free time is 3
@@ -551,18 +634,46 @@ Example: (let ((n (play 'tone :at 1)))
     (multiple-value-bind (time frac) (wire-time server at)
       (let* ((current (client-time server))
              (seconds (schedule-seconds server at current))
+             (previous nil)
              (action
                (bt2:with-lock-held ((server-nodes-lock server))
                  (drop-passed-nodes server current)
                  (cond ((not (gethash node (server-node-synthdefs server)))
                         (if (started-by-play-p server node) :done :unknown))
                        (t
-                        (let ((free-time (gethash node (server-node-free-times server))))
-                          (cond ((and free-time (>= seconds free-time)) :done)
-                                (t (setf (gethash node (server-node-free-times server)) seconds)
-                                   (free-heap-push server seconds node)
-                                   :send))))))))
+                        (setf previous (gethash node (server-node-free-times server)))
+                        (cond ((and previous (>= seconds previous)) :done)
+                              (t (setf (gethash node (server-node-free-times server)) seconds)
+                                 (free-heap-push server seconds node)
+                                 (compact-free-heap server)
+                                 :send)))))))
         (ecase action
           (:unknown (error 'unknown-node :node node :server server))
           (:done nil)
-          (:send (send-command server :free-node node time frac)))))))
+          (:send
+           ;; The free time is recorded before sending, so two concurrent
+           ;; FREEs never both send. If the send fails (ring full, engine
+           ;; gone), the engine never got it: restore the previous free time
+           ;; (or none), if ours is still the node's, and re-signal. Our pair
+           ;; goes stale. The previous free time gets a pair again: its old
+           ;; one may have been compacted away while stale (if not, the two
+           ;; are EQL; the first popped drops the node, the second is then
+           ;; skipped). Two narrow windows remain, both needing the send to block
+           ;; (a ring full for up to 2 s) while another thread frees the same
+           ;; node: (a) a concurrent FREE at or after our time returns NIL,
+           ;; counting on ours, and if ours then fails nothing frees the node;
+           ;; (b) if our free time passes while the send blocks, another
+           ;; call drops the node, and the restore, unable to tell that from
+           ;; a later successful FREE, leaves the table alone.
+           (let ((sent nil))
+             (unwind-protect
+                  (prog1 (send-command server :free-node node time frac)
+                    (setf sent t))
+               (unless sent
+                 (bt2:with-lock-held ((server-nodes-lock server))
+                   (when (eql seconds (gethash node (server-node-free-times server)))
+                     (cond (previous
+                            (setf (gethash node (server-node-free-times server)) previous)
+                            (free-heap-push server previous node))
+                           (t
+                            (remhash node (server-node-free-times server)))))))))))))))
