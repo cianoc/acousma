@@ -23,18 +23,85 @@
 
 ;;; A backend that counts the notes it is given. The count is atomic: the
 ;;; scheduler's thread sends and the caller's thread reads.
+;;;
+;;; It also times them, to find where lateness comes from: how long each
+;;; note's send takes (the engine client's PLAY and FREE), the gap between one
+;;; send's end and the next one's start (the scheduler's sleep and its own
+;;; work), and when the notes sent late were sent. Times are monotonic seconds
+;;; since START-TIMING; the timing state sits behind a mutex (uncontended
+;;; except while START-TIMING or TIMING-REPORT run).
+
+(defconstant +kept+ 5 "How many of the slowest sends and longest gaps are kept.")
+
+(defun real-seconds ()
+  (multiple-value-bind (sec nsec) (sb-unix:clock-gettime sb-unix:clock-monotonic)
+    (+ sec (* nsec 1d-9))))
 
 (defclass counting-backend (engine-backend)
   ((count :initform (make-array 1 :element-type 'sb-ext:word :initial-element 0)
-          :reader backend-count-cell)))
+          :reader backend-count-cell)
+   (timing-lock :initform (sb-thread:make-mutex :name "send timing") :reader timing-lock)
+   (origin :initform nil :accessor timing-origin)        ; NIL: not timing yet
+   (last-end :initform nil :accessor timing-last-end)
+   (slowest :initform '() :accessor timing-slowest)      ; ((seconds-into-run duration) ...)
+   (gaps :initform '() :accessor timing-gaps)            ; ((seconds-into-run gap) ...)
+   (late-first :initform nil :accessor timing-late-first)
+   (late-last :initform nil :accessor timing-late-last)))
 
 (defun notes-counted (backend)
   (aref (backend-count-cell backend) 0))
 
+(defun keep-largest (entries entry)
+  "ENTRIES, a list of (time value) longest first, with ENTRY added if it is
+among the +KEPT+ largest values."
+  (if (and (= (length entries) +kept+)
+           (<= (second entry) (second (car (last entries)))))
+      entries
+      (let ((merged (merge 'list (list entry) (copy-list entries) #'> :key #'second)))
+        (subseq merged 0 (min +kept+ (length merged))))))
+
+(defun start-timing (backend)
+  "Starts timing BACKEND's sends afresh, from now."
+  (sb-thread:with-mutex ((timing-lock backend))
+    (setf (timing-origin backend) (real-seconds)
+          (timing-last-end backend) nil
+          (timing-slowest backend) '()
+          (timing-gaps backend) '()
+          (timing-late-first backend) nil
+          (timing-late-last backend) nil)))
+
+(defun timing-report (backend)
+  "A plist of BACKEND's send timing since START-TIMING: :SLOWEST-SENDS and
+:LONGEST-GAPS, lists of (seconds-into-the-run seconds), largest first, and
+:LATE-SPAN, (first last) seconds into the run at which notes were sent late
+(margin below 0), or NIL."
+  (sb-thread:with-mutex ((timing-lock backend))
+    (list :slowest-sends (timing-slowest backend)
+          :longest-gaps (timing-gaps backend)
+          :late-span (and (timing-late-first backend)
+                          (list (timing-late-first backend) (timing-late-last backend))))))
+
 (defmethod backend-note ((b counting-backend) instrument args onset end)
-  (declare (ignore instrument args onset end))
+  (declare (ignore instrument args end))
   (sb-ext:atomic-incf (aref (backend-count-cell b) 0))
-  (call-next-method))
+  (let* ((late (minusp (- onset (nami-play:backend-lead b) (backend-now b))))
+         (start (real-seconds)))
+    (multiple-value-prog1 (call-next-method)
+      (let ((end-time (real-seconds)))
+        (sb-thread:with-mutex ((timing-lock b))
+          (let ((origin (timing-origin b)))
+            (when origin
+              (let ((at (- start origin)))
+                (setf (timing-slowest b) (keep-largest (timing-slowest b)
+                                                       (list at (- end-time start))))
+                (let ((previous (timing-last-end b)))
+                  (when previous
+                    (setf (timing-gaps b) (keep-largest (timing-gaps b)
+                                                        (list at (- start previous))))))
+                (when late
+                  (unless (timing-late-first b) (setf (timing-late-first b) at))
+                  (setf (timing-late-last b) at))
+                (setf (timing-last-end b) end-time)))))))))
 
 ;;; The same, with no engine: it drops every note.
 
@@ -119,6 +186,17 @@ lacks it (so CHECK-GC-REPORT fails rather than reading a missing count as 0)."
   (format t "  engine status: late events ~D (notifications dropped ~D), likely underruns ~D, late callbacks ~D.~%"
           (getf report :engine-late-events) (getf report :late-notifications-dropped)
           (getf report :likely-underruns) (getf report :late-callbacks))
+  (format t "  command ring full retries ~A; notes sent late from ~A.~%"
+          (getf report :ring-full-retries)
+          (let ((span (getf report :late-span)))
+            (if span (format nil "~,2F s to ~,2F s into the run" (first span) (second span)) "none")))
+  (flet ((show (title entries)
+           (when entries
+             (format t "  ~A (seconds into the run, milliseconds):~%" title)
+             (dolist (e entries)
+               (format t "    ~7,2F s  ~7,2F ms~%" (first e) (* 1000 (second e)))))))
+    (show "slowest note sends" (getf report :slowest-sends))
+    (show "longest gaps between note sends" (getf report :longest-gaps)))
   (let* ((pauses (getf report :pauses))
          (worst (subseq (sort (copy-list pauses) #'> :key #'second)
                         0 (min 5 (length pauses)))))
@@ -158,8 +236,14 @@ read right after the player's count is reset and read, so the two windows
 agree to within one STATUS round trip),
 :SECONDS and :EVENTS-PER-SECOND, as given (the notes expected are their
 product), :DENSE-SECONDS, the real seconds the window lasted, :DRIVER, the DRIVER
-given, and :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest
-first. On the :NULL driver the engine's clock does not advance, so few notes
+given, :PAUSES, a list of (seconds-into-the-run pause-seconds), oldest
+first, :RING-FULL-RETRIES, the times a send found the engine's command ring
+full, and the send timing of the measured notes (for finding where lateness
+comes from): :SLOWEST-SENDS and :LONGEST-GAPS, the five slowest note sends
+(the engine client's play and free) and the five longest gaps between one
+send's end and the next one's start, each (seconds-into-the-run seconds),
+largest first, and :LATE-SPAN, (first last) seconds into the run at which
+notes were sent late, or NIL. On the :NULL driver the engine's clock does not advance, so few notes
 are sent.
 
 Examples (engine):
@@ -196,11 +280,13 @@ Examples (engine):
                               do (sleep 0.005)))))
                   (nami-play:reset-late-count)
                   (let ((status-before (engine:engine-status server))
+                        (retries-before (engine::server-ring-full-retries server))
                         (events-before (notes-counted backend))
                         (started (get-internal-real-time)))
                     (setf (gc-recorder-start recorder) started
                           (gc-recorder-previous recorder) sb-ext:*gc-real-time*)
                     (push hook sb-ext:*after-gc-hooks*)
+                    (start-timing backend)
                     (sleep seconds)
                     (multiple-value-bind (late dropped engine-late min-margin)
                         (nami-play:late-count)
@@ -214,27 +300,32 @@ Examples (engine):
                                (times (mapcar #'second pauses)))
                           (nami-play:shutdown-scheduler)
                           (setf report
-                                (list :events events
-                                      :gcs (length pauses)
-                                      :worst-pause (if times (reduce #'max times) 0d0)
-                                      :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
-                                      :lookahead lookahead
-                                      :late late :dropped dropped :engine-late engine-late
-                                      :min-margin min-margin
-                                      :engine-late-events
-                                      (status-delta status-before status :late-events)
-                                      :late-notifications-dropped
-                                      (status-delta status-before status
-                                                    :late-notifications-dropped)
-                                      :likely-underruns
-                                      (status-delta status-before status :likely-underruns)
-                                      :late-callbacks
-                                      (status-delta status-before status :late-callbacks)
-                                      :seconds seconds
-                                      :events-per-second events-per-second
-                                      :dense-seconds elapsed
-                                      :driver driver
-                                      :pauses pauses))))))))
+                                (append
+                                 (list :events events
+                                       :gcs (length pauses)
+                                       :worst-pause (if times (reduce #'max times) 0d0)
+                                       :mean-pause (if times (/ (reduce #'+ times) (length times)) 0d0)
+                                       :lookahead lookahead
+                                       :late late :dropped dropped :engine-late engine-late
+                                       :min-margin min-margin
+                                       :engine-late-events
+                                       (status-delta status-before status :late-events)
+                                       :late-notifications-dropped
+                                       (status-delta status-before status
+                                                     :late-notifications-dropped)
+                                       :likely-underruns
+                                       (status-delta status-before status :likely-underruns)
+                                       :late-callbacks
+                                       (status-delta status-before status :late-callbacks)
+                                       :ring-full-retries
+                                       (- (engine::server-ring-full-retries server)
+                                          retries-before)
+                                       :seconds seconds
+                                       :events-per-second events-per-second
+                                       :dense-seconds elapsed
+                                       :driver driver
+                                       :pauses pauses)
+                                 (timing-report backend)))))))))
            (setf sb-ext:*after-gc-hooks* (remove hook sb-ext:*after-gc-hooks*))
            (unwind-protect (nami-play:shutdown-scheduler)
              (when server (engine:quit server)))))
