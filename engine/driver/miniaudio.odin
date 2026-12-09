@@ -105,8 +105,16 @@ miniaudio_open :: proc(d: ^Miniaudio_Driver, sample_rate: f64, block_size, chann
 	ma_info_device_get_side(dev, .playback, &pb)
 	period := int(pb.internal_period_frames)
 	periods := int(pb.internal_periods)
-	// A period or period count the device does not report (0) becomes block_size and 2 in adapter_init.
-	adapter_init(&d.adapter, channels, block_size, sample_rate, period_frames = period, periods = periods)
+	// internal_period_frames is at the device's internal rate; the adapter counts
+	// frames at the engine rate (miniaudio resamples when they differ), so scale
+	// the period to the engine rate. A period, period count or internal rate the
+	// device does not report (0) leaves 0, which adapter_init turns into
+	// block_size and 2.
+	engine_period := 0
+	if period > 0 && pb.internal_sample_rate > 0 {
+		engine_period = int(math.round(f64(period) * sample_rate / f64(pb.internal_sample_rate)))
+	}
+	adapter_init(&d.adapter, channels, block_size, sample_rate, period_frames = engine_period, periods = periods)
 	estimated := period * periods
 	name := string(pb.name)
 
@@ -191,7 +199,7 @@ miniaudio_close :: proc(d: ^Miniaudio_Driver) {
 	d.opened = false
 	cn := d.adapter.counters
 	eprintf(
-		"miniaudio: %d callbacks, %d late callbacks (gap over 1.5 periods), %d likely underruns, worst gap %.2f ms (estimates: miniaudio reports no xruns); %d oversized callbacks (larger than %d frames; the excess was played as silence)",
+		"miniaudio: %d non-empty callbacks, %d late callbacks (gap over 1.5 periods), %d likely underruns, worst gap %.2f ms (estimates: miniaudio reports no xruns); %d oversized callbacks (larger than %d frames; the excess was played as silence)",
 		core.device_counter_read(&cn.callbacks), core.device_counter_read(&cn.late_callbacks), core.device_counter_read(&cn.likely_underruns),
 		f64(core.device_counter_read(&cn.worst_gap_ns)) / 1e6, adapter_oversized_callbacks(&d.adapter), d.adapter.max_callback_frames,
 	)

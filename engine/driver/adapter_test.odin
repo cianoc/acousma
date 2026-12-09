@@ -494,9 +494,9 @@ test_health_gap_exactly_one_and_a_half_periods_is_not_late :: proc(t: ^testing.T
 // Callback k (k = 0 is the first) sees elapsed time k x 10.1 ms = k x 484.8
 // frames and delivered k x 480, so the shortfall is 4.8 k frames since the base.
 // The buffer is 2 x 480 = 960 frames; 4.8 k > 960 first holds at k = 201 (k =
-// 200 gives exactly 960, not greater; the arithmetic is exact in f64: k x
-// 10_100_000 ns x 48000 / 1e9 is an integer-valued product of exactly
-// representable numbers). The comparison then restarts at that callback, so
+// 200 gives exactly 960, not greater; the arithmetic at that boundary is
+// exact in f64: 200 x 10_100_000 ns x 48000 / 1e9 = 96960 exactly, from exactly
+// representable numbers; other k give fractional frames, which do not matter). The comparison then restarts at that callback, so
 // the next underrun is 201 callbacks later: the count over N callbacks is
 // floor((N - 1) / 201). N = 1000: 999 / 201 = 4 (callbacks 201, 402, 603, 804).
 // A 1% gap is under 1.5 periods: no late callbacks.
@@ -506,7 +506,12 @@ test_health_slow_drift :: proc(t: ^testing.T) {
 	health_rig_init(&r, 48000, 480, 2)
 	defer health_rig_destroy(&r)
 	N :: 1000
-	for i in 0 ..< N {health_cb(&r, 5_000_000_000 + u64(i) * 10_100_000, 480)}
+	for i in 0 ..< N {
+		health_cb(&r, 5_000_000_000 + u64(i) * 10_100_000, 480)
+		// The count grows exactly at callbacks 201, 402, ...: 0 after 200, 1 after 201.
+		want := i64(i / 201)
+		testing.expectf(t, core.device_counter_read(&r.a.counters.likely_underruns) == want, "callback %d: likely underruns %d, want %d", i, core.device_counter_read(&r.a.counters.likely_underruns), want)
+	}
 	health_expect(t, &r, N, 0, (N - 1) / 201)
 	testing.expect_value(t, (N - 1) / 201, 4)
 	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(10_100_000))
@@ -556,4 +561,17 @@ test_health_defaults_and_external_counters :: proc(t: ^testing.T) {
 	health_now = 1
 	adapter_pull(&b, buf[:], 100, counter_render, &k)
 	testing.expect_value(t, core.device_counter_read(&ext.callbacks), 1)
+}
+
+// A clock that goes backwards counts neither a late callback nor an underrun.
+@(test)
+test_health_clock_backwards :: proc(t: ^testing.T) {
+	r: Health_Rig
+	health_rig_init(&r, 48000, 480, 2)
+	defer health_rig_destroy(&r)
+	health_cb(&r, 5_000_000_000, 480)
+	health_cb(&r, 5_010_000_000, 480)
+	health_cb(&r, 4_000_000_000, 480)
+	health_expect(t, &r, 3, 0, 0)
+	testing.expect_value(t, core.device_counter_read(&r.a.counters.worst_gap_ns), i64(P480))
 }

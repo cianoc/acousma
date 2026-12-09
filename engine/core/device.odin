@@ -20,6 +20,11 @@ device_counter_add :: proc "contextless" (field: ^i64, n: i64 = 1) {
 	sync.atomic_store_explicit(field, sync.atomic_load_explicit(field, .Relaxed) + n, .Relaxed)
 }
 
+// Sets a counter. Only the RT thread may call it on a given counter.
+device_counter_set :: proc "contextless" (field: ^i64, v: i64) {
+	sync.atomic_store_explicit(field, v, .Relaxed)
+}
+
 // Reads a counter with a relaxed atomic load.
 device_counter_read :: proc "contextless" (field: ^i64) -> i64 {
 	return sync.atomic_load_explicit(field, .Relaxed)

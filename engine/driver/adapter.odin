@@ -135,22 +135,25 @@ adapter_estimate_health :: proc "contextless" (a: ^Adapter, t_cb: u64) {
 		a.base_t = t_cb
 		a.base_frames = a.frames_delivered
 	} else {
-		gap := t_cb - a.prev_t_cb
+		// The clock is monotonic (core.host_now_ns); if one ever went backwards,
+		// treat the gap as 0 and skip the starvation check for this callback.
+		backwards := t_cb < a.prev_t_cb
+		gap := u64(0) if backwards else t_cb - a.prev_t_cb
 		if i64(gap) > core.device_counter_read(&c.worst_gap_ns) {
-			core.device_counter_add(&c.worst_gap_ns, i64(gap) - core.device_counter_read(&c.worst_gap_ns))
+			core.device_counter_set(&c.worst_gap_ns, i64(gap))
 		}
 		if f64(gap) > 1.5 * f64(a.period_frames) * 1e9 / a.sample_rate {
 			core.device_counter_add(&c.late_callbacks)
 		}
 		expected := f64(t_cb - a.base_t) * a.sample_rate / 1e9
 		shortfall := expected - f64(a.frames_delivered - a.base_frames)
-		if shortfall > f64(a.periods * a.period_frames) {
+		if !backwards && shortfall > f64(a.periods * a.period_frames) {
 			core.device_counter_add(&c.likely_underruns)
 			a.base_t = t_cb
 			a.base_frames = a.frames_delivered
 		}
 	}
-	a.prev_t_cb = t_cb
+	a.prev_t_cb = max(t_cb, a.prev_t_cb)
 }
 
 // Writes `frames` interleaved frames to `out` (which must hold frames *
