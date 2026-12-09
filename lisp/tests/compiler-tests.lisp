@@ -616,7 +616,28 @@ string) of UGEN's metadata."
       (when c (true (search ":INSTALLATION" (princ-to-string c)))))
     (let ((c (handler-case (progn (ac:boot :driver :null :overrides '(:nope 1)) nil) (error (e) e))))
       (true c)
-      (when c (true (search ":COMPILE-JOBS" (princ-to-string c)))))))
+      (when c (true (search ":COMPILE-JOBS" (princ-to-string c)))))
+    ;; *PROFILE-OVERRIDES* is checked like BOOT's :overrides: a value of the
+    ;; wrong type is an error naming its setting, not used as given.
+    (loop for (overrides key) in '(((:propagate :yes) :propagate)
+                                   ((:compile-jobs 0) :compile-jobs))
+          do (let ((c (let ((ac:*profile-overrides* overrides))
+                        (handler-case (progn (ac:profile-setting key) nil)
+                          (error (e) e)))))
+               (true c "~S: no error" overrides)
+               (when c
+                 (true (search (prin1-to-string key) (princ-to-string c))
+                       "~S: ~A" overrides c))))))
+
+(define-test profile-setting-types-cover-profiles
+  ;; Every setting of every profile has a type, and the profile's value is of it.
+  (loop for (profile settings) on ac:*server-profiles* by #'cddr
+        do (loop for (key value) on settings by #'cddr
+                 for type-cell = (member key ac::*profile-setting-types*)
+                 do (true type-cell "~S ~S has no type" profile key)
+                    (when type-cell
+                      (true (typep value (second type-cell))
+                            "~S ~S = ~S is not of type ~S" profile key value (second type-cell))))))
 
 (defun define-distinct-tones (n)
   "Defines synthdefs PAR-0 ... PAR-<n-1>, each its own constant, and returns their names."

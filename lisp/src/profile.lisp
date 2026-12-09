@@ -63,11 +63,15 @@ with values of the right type."
 (defun profile-setting (key &optional (server *server*))
   "The value of setting KEY for SERVER's profile with its overrides, else for
 *DEFAULT-PROFILE* with *PROFILE-OVERRIDES*. An unknown KEY is an error naming
-the valid settings."
+the valid settings. With no live server, *PROFILE-OVERRIDES* is checked as
+BOOT checks :overrides: an unknown setting, or a value of the wrong type, is
+an error naming that setting."
   (let* ((server (and server (server-alive-p server) server))
          (profile (if server (server-profile server) *default-profile*))
          (overrides (if server (server-profile-overrides server) *profile-overrides*))
          (settings (profile-settings profile)))
+    (unless server
+      (check-profile-overrides profile overrides))
     (check-profile-key profile key)
     (let ((cell (member key overrides)))
       (if (and cell (evenp (position key overrides)))
