@@ -484,13 +484,13 @@ Approved spec wording (2026-12-05):
 
 **Interfaces:**
 - Produces: `ah_run_timed(inst, …same as ah_run…, block_ns: [^]u64)` writes each block's wall time from the monotonic clock.
-- Produces: `(measure-cost spec &key (frames 480000) block-size sample-rate (simd t) (ftz t))` → plist `:ns-per-sample` (median over blocks divided by the block size), `:ns-per-block` (median), `:max-ns-per-block`, `:blocks`. SPEC is a ugen spec or a synthdef name. The first 16 blocks are a warm-up and are not counted.
+- Produces: `(measure-cost spec &key (frames 480000) block-size sample-rate (simd t) (ftz t))` → plist `:ns-per-sample`, `:ns-per-block`, `:max-ns-per-block`, `:blocks`, `:groups`, `:group-blocks`. SPEC is a ugen spec or a synthdef name. The first 16 blocks are a warm-up and are not counted. Blocks stay 64 frames, but the clock ticks every 41.67 ns on Apple silicon, so the counted blocks are timed in groups of consecutive blocks, each group sized to take at least about 10 µs on the measuring machine: `:ns-per-sample` is the median over groups of group time / group frames, `:ns-per-block` is that times the block size, `:max-ns-per-block` is the slowest single block, `:blocks` is the number of blocks counted (frames/64 − 16), and `:groups` is the number of whole groups. At least 32 groups are required; fewer signals `measurement-error` naming the frames needed.
 - Produces: `(simd-gain spec &key width)` → plist `:scalar` and `:simd` (each a `measure-cost` plist for a width-WIDTH wrapper) and `:ratio` (scalar ns per sample / SIMD ns per sample).
 - Produces: `(denormal-cost spec &key (ftz t))` → plist `:normal`, `:decaying` (cost on `(denormal-tail …)` input) and `:ratio`. Spec "cost spikes from denormals on decaying input".
 
 - [ ] **Step 1: Write failing tests:**
   - Odin `test_run_timed`: every block time is nonzero and the sum is at most the wall time around the call.
-  - `measure-cost-plausible`: for `lpf`, `:ns-per-sample` is positive and finite and `:blocks` = frames/64 − 16.
+  - `measure-cost-plausible`: for `lpf`, `:ns-per-sample` is positive and finite, `:blocks` = frames/64 − 16, `:groups` = floor(`:blocks` / `:group-blocks`) and at least 32, and too few frames for 32 groups signals `measurement-error`.
   - `simd-gain-reports`: `(simd-gain '(lpf) :width 4)` returns both costs and a positive ratio (no threshold: the gain is reported, not asserted).
   - `denormal-cost-with-ftz`: with `:ftz t`, the `onepole` ratio is below 1.5 (timing-dependent: reported but not asserted when the `CI` environment variable is set). (With `:ftz nil` the ratio is reported only: Apple silicon handles subnormals at full speed, so no spike is asserted.)
 - [ ] **Step 2: Run** `make test`. Expected: FAIL.

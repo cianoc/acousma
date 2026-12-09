@@ -2228,28 +2228,60 @@ channel by channel; returns the SIMD outputs."
 (define-test measure-cost-plausible
   (with-measurement-cache
     (let* ((cost (am:measure-cost '(lpf :freq 1000)))
-           (ns (cost-ns cost)))
-      (format t "~&measure-cost (lpf :freq 1000): ~,3F ns/sample, ~,1F ns/block median, ~D ns/block max, ~D blocks~%"
-              ns (getf cost :ns-per-block) (getf cost :max-ns-per-block) (getf cost :blocks))
+           (ns (cost-ns cost))
+           (blocks (- (/ 480000 64) 16)))
+      (format t "~&measure-cost (lpf :freq 1000): ~,3F ns/sample, ~,1F ns/block, ~D ns/block max, ~D blocks, ~D groups of ~D blocks~%"
+              ns (getf cost :ns-per-block) (getf cost :max-ns-per-block) (getf cost :blocks)
+              (getf cost :groups) (getf cost :group-blocks))
       (true (finite-positive-p ns) "~A ns per sample" ns)
-      (is = (- (/ 480000 64) 16) (getf cost :blocks))
-      (is = (getf cost :ns-per-sample) (/ (getf cost :ns-per-block) 64))
-      (true (<= (getf cost :ns-per-block) (getf cost :max-ns-per-block))))
-    ;; Other block sizes and frame counts; the first 16 blocks are never counted.
+      ;; Blocks counted after the warm-up; whole groups of them.
+      (is = blocks (getf cost :blocks))
+      (true (typep (getf cost :group-blocks) '(integer 1)))
+      (is = (floor blocks (getf cost :group-blocks)) (getf cost :groups))
+      (true (>= (getf cost :groups) 32))
+      (is = (getf cost :ns-per-block) (* 64 ns))
+      (true (plusp (getf cost :max-ns-per-block))))
+    ;; Other block sizes; the first 16 blocks are never counted.
     (let ((am:*block-size* 32))
-      (is = (- 64 16) (getf (am:measure-cost '(lpf) :frames (* 64 32)) :blocks)))
-    (is = 1 (getf (am:measure-cost '(lpf) :frames (* 17 128) :block-size 128) :blocks))
+      (is = (- 15000 16) (getf (am:measure-cost '(lpf)) :blocks)))
+    (is = (- 3750 16) (getf (am:measure-cost '(lpf) :block-size 128) :blocks))
     ;; A synthdef by name.
     (ac::define-synthdef 'cost-by-name '() '((out 0 (lpf (saw 220) 1000))) :internal t)
-    (let ((cost (am:measure-cost 'cost-by-name :frames (* 64 64) :simd nil)))
+    (let ((cost (am:measure-cost 'cost-by-name :simd nil)))
       (true (finite-positive-p (cost-ns cost)))
-      (is = 48 (getf cost :blocks)))
-    ;; Too few frames for one counted block, or not whole blocks.
-    (fail (am:measure-cost '(lpf) :frames (* 16 64)) am:measurement-error)
-    (fail (am:measure-cost '(lpf) :frames 2000) am:measurement-error)
+      (is = (- 7500 16) (getf cost :blocks)))
+    ;; Fewer than 16 + 32 blocks, too few for 32 groups of about 10 us, or
+    ;; not whole blocks.
+    (fail (am:measure-cost '(lpf) :frames (* 47 64)) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames (* 48 64)) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames (* 200 64)) am:measurement-error)
+    (fail (am:measure-cost '(lpf) :frames 480001) am:measurement-error)
     (fail (am:measure-cost '(lpf) :frames 0) am:measurement-error)
     (fail (am:measure-cost '(lpf :simd nil) :simd t) am:measurement-error)
     (fail (am:measure-cost 42) am:measurement-error)))
+
+(define-test cost-groups-are-timed
+  ;; test_run_timed's guarantees, for groups: every group's time is
+  ;; positive, groups are sized to about 10 us from the faster half of the
+  ;; blocks, and the counted blocks' times sum to at most the wall time
+  ;; around the whole ah_run_timed call.
+  (with-measurement-cache
+    (multiple-value-bind (block-ns wall)
+        (am::cost-run '(lpf) :frames 480000 :block-size 64 :sample-rate 48000)
+      (let* ((counted (subseq block-ns 16))
+             (group-blocks (am::cost-group-blocks counted 'test))
+             (groups (am::group-times counted group-blocks))
+             (fast-half (subseq (sort (copy-seq counted) #'<) 0 (floor (length counted) 2))))
+        (format t "~&cost-groups-are-timed (lpf): ~D groups of ~D blocks, median group ~,0F ns~%"
+                (length groups) group-blocks (am::median groups))
+        (is = 7500 (length block-ns))
+        (true (every #'plusp groups))
+        (true (>= (* group-blocks (/ (reduce #'+ fast-half) (length fast-half))) 10000))
+        (is = (floor (length counted) group-blocks) (length groups))
+        (is = (reduce #'+ counted :end (* group-blocks (length groups))) (reduce #'+ groups))
+        (true (<= (reduce #'+ block-ns) wall))))
+    ;; Groups of 3 over 7 blocks: 2 whole groups.
+    (is equalp #(6 15) (am::group-times #(1 2 3 4 5 6 7) 3))))
 
 (define-test simd-gain-reports
   ;; The gain is reported, not asserted.
@@ -2268,20 +2300,32 @@ channel by channel; returns the SIMD outputs."
     (fail (am:simd-gain '(lpf :simd nil) :width 2) am:measurement-error)))
 
 (define-test denormal-tail-input-keeps-onepole-subnormal
-  ;; DENORMAL-COST's decaying input drives onepole (1000 Hz) into the
-  ;; subnormal range, where its state stays (b*z rounds back to z): without
-  ;; flush-to-zero every sample from 8192 on is subnormal, so the decaying
-  ;; run measures subnormal arithmetic; with it, they are all zero.
+  ;; DENORMAL-COST's decaying input: silence over the 16 warm-up blocks, then
+  ;; a DENORMAL-TAIL. The decay into the subnormal range happens in counted
+  ;; frames: without flush-to-zero, onepole (1000 Hz) is silent in the
+  ;; warm-up, normal at the first counted frame, and from its first subnormal
+  ;; sample on, it stays subnormal to the end (b*z rounds back to z), so
+  ;; nearly every counted block computes with subnormals. With FTZ those
+  ;; samples are all zero.
   (with-measurement-cache
     (let* ((frames 480000)
+           (warm-up (* 16 64))
            (x (am::decaying-input frames 64))
            (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'onepole :block-size 64))
                                           :block-size 64)))
+      (is = 0 (count-if-not #'zerop x :end warm-up))
+      (is = 1d0 (aref x warm-up))
       (unwind-protect
-           (flet ((tail (ftz)
-                    (subseq (first (am:run-synthdef lib :frames frames :inputs (list x) :ftz ftz)) 8192)))
-             (is = (- frames 8192) (subnormal-count (tail nil)))
-             (true (every #'zerop (tail t))))
+           (flet ((run (ftz)
+                    (first (am:run-synthdef lib :frames frames :inputs (list x) :ftz ftz))))
+             (let* ((off (run nil))
+                    (first-subnormal (position-if (lambda (v) (plusp (subnormal-count (vector v)))) off)))
+               (is = 0 (count-if-not #'zerop off :end warm-up))
+               (true (>= (abs (aref off warm-up)) least-positive-normalized-double-float))
+               (true (and first-subnormal (< warm-up first-subnormal (/ frames 8)))
+                     "first subnormal output sample ~A" first-subnormal)
+               (is = (- frames first-subnormal) (subnormal-count (subseq off first-subnormal)))
+               (true (every #'zerop (subseq (run t) first-subnormal)))))
         (am:close-synthdef-library lib)))))
 
 (define-test denormal-cost-with-ftz

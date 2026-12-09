@@ -392,7 +392,10 @@ ah_run :: proc "c" (
 // block_ns[k] (k = 0, 1, ...: one entry per call of block_size frames, the
 // last possibly shorter, so ceil(frames / block_size) entries). The time is
 // that of the synthdef's `process` call alone, from the monotonic clock
-// (time.tick_now: CLOCK_MONOTONIC_RAW); a block before the start offset,
+// time.tick_now: clock_gettime(CLOCK_MONOTONIC_RAW) on Linux
+// (core/time/time_linux.odin) and on Darwin (core/time/time_unix.odin,
+// posix.Clock(4), Darwin's CLOCK_MONOTONIC_RAW). On Apple silicon both read
+// the 24 MHz system counter, so readings step by 41.67 ns. A block before the start offset,
 // where `process` is not called, records 0. block_ns must not be null.
 @(export)
 ah_run_timed :: proc "c" (
@@ -543,9 +546,9 @@ run_blocks :: proc(
 		ctx.sample_time = t0
 		ctx.num_events = num_events
 		if block_ns != nil {
-			t0 := time.tick_now()
+			tick0 := time.tick_now()
 			d.process(n.state, n.def.shared, &ctx)
-			block_ns[pos / bs] = u64(time.tick_diff(t0, time.tick_now()))
+			block_ns[pos / bs] = u64(time.tick_diff(tick0, time.tick_now()))
 		} else {
 			d.process(n.state, n.def.shared, &ctx)
 		}

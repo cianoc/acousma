@@ -1201,7 +1201,7 @@ An offline framework, outside the engine, for unit tests, measurements and test 
 - Frequency domain: magnitude, phase and group delay; impulse response; THD and THD+N; SNR; intermodulation.
 - Aliasing: energy that isn't harmonic under a sweep, for checking oversampling and anti-aliased oscillators and nonlinearities.
 - Time domain: DC offset; measured latency against declared latency (delay compensation relies on it); envelope timing; trigger onsets on the scheduled sample; zipper noise under parameter changes.
-- Cost: cycles per sample and per block, scalar against SIMD, and cost spikes from denormals on decaying input.
+- Cost: nanoseconds per sample and per block, scalar against SIMD, and cost spikes from denormals on decaying input. Absolute timings are specific to the machine and its clock speed; tests assert ratios only.
 - Stability: bounded output and no NaN over long runs and parameter sweeps.
 
 **Kinds of test.** Assertions with tolerances; golden files compared within a tolerance or bit for bit; comparisons with a reference (a plain scalar version, a stored scipy result or a Faust implementation); property tests that draw random parameter values from their declared ranges; benchmarks tracked over time to catch performance regressions.
