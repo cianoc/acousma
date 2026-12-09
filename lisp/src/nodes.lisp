@@ -147,6 +147,31 @@ list of NEW_NODE."
 
 ;;; Synthdef libraries
 
+(define-condition synthdef-load-refused (engine-error)
+  ((server :initarg :server :reader synthdef-load-refused-server)
+   (synthdef :initarg :synthdef :reader synthdef-load-refused-synthdef
+             :documentation "The synthdef's name (a symbol).")
+   (cause :initarg :cause :reader synthdef-load-refused-cause
+          :documentation "The ENGINE-ERROR of the failed LOAD."))
+  (:documentation "Signalled by PLAY when the LOAD of the synthdef's current
+version fails (the engine rejected it). Nothing else was sent: no node was
+started. The engine binds a LOAD all or nothing, so it still holds the
+version it held before under that name (if any), and the synthdef cannot
+play on that server until a LOAD succeeds; the next PLAY tries again. Its
+kind, node id and message are the cause's.")
+  (:report (lambda (c s)
+             (format s "~A rejected the LOAD of synthdef ~S, so no node was started. The engine ~
+still holds the version it had before under that name (if any); ~S cannot play there until a ~
+LOAD succeeds (the next PLAY tries again). The engine's error:~%~A"
+                     (synthdef-load-refused-server c) (synthdef-load-refused-synthdef c)
+                     (synthdef-load-refused-synthdef c) (synthdef-load-refused-cause c)))))
+
+(defvar *load-failure-hook* nil
+  "Test only: NIL, or a function of a display name (a string). A LOAD with an
+entry for which it returns true fails in the client with an ENGINE-ERROR
+(kind :INVALID-ARGUMENT), after the bindings are forgotten and before
+anything is sent, as if the engine had rejected it.")
+
 (defun load-synthdef-entries (entries &key (server *server*))
   "Sends one LOAD_SYNTHDEF (protocol v3) for ENTRIES, a non-empty list of
 (path descriptor display-name) strings (path may be a pathname), and returns
@@ -176,6 +201,9 @@ records the hashes sent. Synthdefs built in one batch share a path."
       ;; Forget the old bindings first: if the load fails, the engine's
       ;; bindings are unknown, and the next PLAY loads again.
       (dolist (e entries) (remhash (third e) (server-def-hashes server)))
+      (when (and *load-failure-hook* (some *load-failure-hook* (mapcar #'third entries)))
+        (error 'engine-error :kind :invalid-argument
+                             :message "LOAD failed by *LOAD-FAILURE-HOOK* (test only)"))
       (await (load-synthdef-entries entries :server server) :timeout 60)
       (dolist (e entries) (setf (gethash (third e) (server-def-hashes server)) (second e))))))
 
@@ -263,7 +291,9 @@ for as soon as possible) and returns its node id. ARGS is a plist of
 parameter names and numbers, e.g. (:freq 440 :amp 0.1); the others keep
 their defaults. The synthdef is built for the server's block size and
 loaded first if needed (awaiting the load). Signals UNKNOWN-PARAM, before
-anything is sent, for a name the synthdef does not have."
+anything is sent, for a name the synthdef does not have, and
+SYNTHDEF-LOAD-REFUSED, with no node started, if the engine rejects the
+LOAD."
   (let* ((server (current-server server))
          (synthdef (find-synthdef name))
          (params (encode-args synthdef args)))
@@ -271,7 +301,14 @@ anything is sent, for a name the synthdef does not have."
       ;; Held until NEW_NODE is sent, so no other load can remap the name
       ;; in between.
       (bt2:with-lock-held ((server-load-lock server))
-        (ensure-synthdef-loaded server synthdef)
+        ;; A rejected LOAD (the engine still holds what it held before)
+        ;; starts no node.
+        (handler-case (ensure-synthdef-loaded server synthdef)
+          (engine-error (e)
+            (error 'synthdef-load-refused
+                   :server server :synthdef (%synthdef-name synthdef) :cause e
+                   :kind (engine-error-kind e) :node-id (engine-error-node-id e)
+                   :message (engine-error-message e))))
         (let ((id (allocate-node-id server synthdef)))
           (send-command server :new-node id (synthdef-library-name synthdef) time frac params)
           id)))))

@@ -100,6 +100,10 @@
    #:ugen-propagation-error-ugen
    #:ugen-propagation-error-failures
    #:propagation-load-failed
+   #:synthdef-load-refused
+   #:synthdef-load-refused-server
+   #:synthdef-load-refused-synthdef
+   #:synthdef-load-refused-cause
    #:propagation-load-failed-ugen
    #:propagation-load-failed-failures
    #:synth-build-error

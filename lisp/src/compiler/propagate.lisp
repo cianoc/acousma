@@ -64,9 +64,10 @@ the order they were tried."))
 ugen's change was installed (the ugens and synthdefs switched) but one or
 more servers rejected the LOAD of the new synthdefs. The other servers were
 loaded. A rejecting server forgot the names' bindings, so its next PLAY of
-any of them loads again.")
+any of them tries the LOAD again, and if that fails too signals
+SYNTHDEF-LOAD-REFUSED and starts no node: never the old version.")
   (:report (lambda (c s)
-             (format s "Changing ugen ~S is installed, but ~D server~:P rejected the LOAD of ~
+             (format s "The change to ugen ~S is installed, but ~D server~:P rejected the LOAD of ~
 its dependents:~{~%~%~A~}"
                      (propagation-load-failed-ugen c)
                      (length (propagation-load-failed-failures c))
@@ -182,7 +183,9 @@ UGEN-PROPAGATION-ERROR listing every failure with its error and call sites.
 Nodes already running keep their code; new nodes use the new one. The LOADs
 follow the switch: every server is tried, and if any rejects its LOAD (or
 fails to answer), the change stays installed and the warning
-PROPAGATION-LOAD-FAILED names those servers with their errors. Generated
+PROPAGATION-LOAD-FAILED names those servers with their errors. On such a
+server the next PLAY of one of them retries the LOAD, and if it fails again
+signals SYNTHDEF-LOAD-REFUSED without starting a node. Generated
 test wrappers (UGEN-TEST-SYNTHDEF) that use NAME are dropped, not compiled
 again; the next one is made from the new ugen. What
 DEFUGEN does by itself under the profile setting :PROPAGATE :AUTO; under

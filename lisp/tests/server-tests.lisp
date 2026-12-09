@@ -516,8 +516,73 @@
                  ;; library.
                  (is equal '((* 0.25d0 x)) (ac::ugen-body (ac::find-ugen 'pl-inner)))
                  (is string= (ac:synthdef-hash 'pl-good (ac:server-block-size good))
-                     (gethash "pl-good" (ac::server-def-hashes good)))))))
+                     (gethash "pl-good" (ac::server-def-hashes good)))
+                 ;; The rejecting server: PLAY retries the LOAD (one command),
+                 ;; is refused again, and starts no node: nothing else is
+                 ;; sent. (The engine has no node-count query yet; the
+                 ;; commands sent and the client's node table show it.)
+                 (let ((commands (ac::server-next-id bad))
+                       (nodes (hash-table-count (ac::server-node-synthdefs bad)))
+                       (c (handler-case (progn (ac:play '|| :server bad) nil)
+                            (ac:synthdef-load-refused (e) e)
+                            (error (e) (list :other e)))))
+                   (true (typep c 'ac:synthdef-load-refused) "not synthdef-load-refused: ~S" c)
+                   (when (typep c 'ac:synthdef-load-refused)
+                     (is eq bad (ac:synthdef-load-refused-server c))
+                     (is eq '|| (ac:synthdef-load-refused-synthdef c))
+                     (true (typep (ac:synthdef-load-refused-cause c) 'ac:engine-error))
+                     (true (search "cannot play there until a LOAD succeeds" (princ-to-string c))))
+                   (is = 1 (- (ac::server-next-id bad) commands) "not one LOAD and nothing else")
+                   (is = nodes (hash-table-count (ac::server-node-synthdefs bad))))
+                 ;; The good server plays the new version, with no LOAD.
+                 (let* ((commands (ac::server-next-id good))
+                        (n (ac:play 'pl-good :server good))
+                        (sent (- (ac::server-next-id good) commands))
+                        (new (ac:synthdef-hash 'pl-good (ac:server-block-size good)))
+                        (msg (node-label-message good n)))
+                   (is = 1 sent "PLAY sent a LOAD")
+                   (true (and msg (search (format nil "pl-good@~A" (subseq new 0 6)) msg))
+                         "~S does not name the new library" msg))))))
       (remhash "PL-INNER" ac::*ugens*)
       (remhash 'pl-good ac::*synthdefs*)
       (remhash '|| ac::*synthdefs*)
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(define-test propagate-load-retried
+  ;; A transient failure: the propagation's LOAD fails on the server (a
+  ;; test-only hook fails it once in the client), the change is installed,
+  ;; and the next PLAY there loads again and starts the new version.
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-retry-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pt-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pt-b ((level 1d0)) (out 0 (pt-inner level)))
+           (with-null-server (s)
+             (let* ((old (ac:synthdef-hash 'pt-b (ac:server-block-size s)))
+                    (n1 (ac:play 'pt-b :server s))
+                    (fail-once (list t))
+                    (warnings '()))
+               (let ((ac::*load-failure-hook* (lambda (name)
+                                                (and (string= name "pt-b") (pop fail-once)))))
+                 (handler-bind ((ac:propagation-load-failed
+                                  (lambda (w) (push w warnings) (muffle-warning w))))
+                   (eval '(ac:defugen pt-inner ((x)) (* 0.25d0 x)))))
+               (is = 1 (length warnings))
+               (let ((new (ac:synthdef-hash 'pt-b (ac:server-block-size s)))
+                     (commands (ac::server-next-id s)))
+                 (isnt string= old new)
+                 ;; LOAD, then NEW_NODE.
+                 (let ((n2 (ac:play 'pt-b :server s)))
+                   (is = 2 (- (ac::server-next-id s) commands) "PLAY did not load again")
+                   (let ((msg (node-label-message s n2)))
+                     (true (and msg (search (format nil "pt-b@~A" (subseq new 0 6)) msg))
+                           "~S does not name the new library" msg)))
+                 (let ((msg (node-label-message s n1)))
+                   (true (and msg (search (format nil "pt-b@~A" (subseq old 0 6)) msg))
+                         "~S does not name the old library" msg))))))
+      (remhash "PT-INNER" ac::*ugens*)
+      (remhash 'pt-b ac::*synthdefs*)
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))

@@ -65,8 +65,12 @@ not a dependent; see propagate.lisp)."
             (let ((channels (loop for lane below lanes collect `(%input ,(+ channel lane)))))
               (push (if (rest channels) `(list ,@channels) (first channels)) args)
               (incf channel lanes)))))
-    (let ((name (ugen-test-synthdef-name ugen width)))
-      (define-synthdef name (nreverse params)
-                       `((out 0 (,(ugen-name ugen) ,@(nreverse args))))
-                       :param-ranges ranges :internal t :test-wrapper t)
-      (values name (build-synthdef name :block-size block-size :simd simd)))))
+    (let* ((name (ugen-test-synthdef-name ugen width))
+           ;; Built from the object compiled here: a redefinition of the
+           ;; ugen on another thread may drop or replace the registered one.
+           (synthdef (bt2:with-recursive-lock-held (*definition-lock*)
+                       (define-synthdef name (nreverse params)
+                                        `((out 0 (,(ugen-name ugen) ,@(nreverse args))))
+                                        :param-ranges ranges :internal t :test-wrapper t)
+                       (find-synthdef name))))
+      (values name (build-synthdef synthdef :block-size block-size :simd simd)))))

@@ -87,7 +87,7 @@ Every engine thread masks all asynchronous signals and sets its floating-point s
 
 | Setting | `:live` | `:installation` |
 | --- | --- | --- |
-| Propagate ugen/synthdef changes to dependents | Automatic | Off (explicit only) |
+| Propagate ugen/synthdef changes to dependents (`:propagate`) | `:auto` | `:explicit` (call `propagate-ugen`) |
 | Engine crash | Restart and restore | Restart, restore, log, optional alert |
 | Errors on the audio thread | Mute node, report | Mute node, report, log to file |
 | OSC | Off | Off |
@@ -571,11 +571,12 @@ s.phase = ph; s.z1 = z1
 
 **Updating ugens and synthdefs while running**
 
-- Compilation is asynchronous; nothing changes until the new version is compiled and cached.
+- Compiling never blocks the engine or running synths, and nothing switches until a build is done. `defugen` and propagation run on the calling Lisp thread and return when the dependents are rebuilt.
 - Changing ugen X recompiles every dependent synthdef (transitively) in one batch and switches them atomically.
 - All-or-nothing: if any dependent fails, nothing switches; the error names every broken call site and the old versions keep playing.
 - Running normal synths keep their code. Proxies crossfade to the new version, carrying parameter values by name (new parameters get defaults, removed ones are dropped with a warning).
 - New synths use the new version once it is ready. Swaps can be quantised (`:quant :bar`).
+- If a server rejects a LOAD, the client records no loaded version for that synthdef on that server. The next `play` there sends the LOAD again and starts the node only if it succeeds. Otherwise `play` signals `synthdef-load-refused`, naming the server and the synthdef, and starts no node. A node never starts on a version the client has not successfully loaded on that server, even though the server still holds the previous library.
 - Redefining a synthdef follows the same rules.
 - Old libraries unload through deferred reclamation. The `:installation` profile turns automatic propagation off.
 
