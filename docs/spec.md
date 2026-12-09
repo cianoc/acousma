@@ -572,7 +572,7 @@ s.phase = ph; s.z1 = z1
 **Updating ugens and synthdefs while running**
 
 - Compiling never blocks the engine or running synths, and nothing switches until a build is done. `defugen` and propagation run on the calling Lisp thread and return when the dependents are rebuilt.
-- Changing ugen X recompiles every dependent synthdef (transitively) in one batch and switches them atomically.
+- Changing ugen X recompiles every dependent synthdef (transitively) in one batch per block size in use and switches them atomically.
 - All-or-nothing: if any dependent fails, nothing switches; the error names every broken call site and the old versions keep playing.
 - Running normal synths keep their code. Proxies crossfade to the new version, carrying parameter values by name (new parameters get defaults, removed ones are dropped with a warning).
 - New synths use the new version once it is ready. Swaps can be quantised (`:quant :bar`).

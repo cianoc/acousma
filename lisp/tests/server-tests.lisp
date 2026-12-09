@@ -645,3 +645,103 @@
       (remhash "PX-INNER" ac::*ugens*)
       (remhash 'px-b ac::*synthdefs*)
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
+
+(defun check-two-block-size-propagation (old builds commands built-after-switch warnings wavs)
+  "The assertions of PROPAGATE-TWO-BLOCK-SIZES once PB-INNER is redefined.
+OLD is ((server (name old-hash node) ...) ...), BUILDS the ODIN-BUILD-COUNT
+and COMMANDS each server's SERVER-NEXT-ID before the change."
+  (let ((servers (mapcar #'first old))
+        (old-hashes (loop for (nil . entries) in old append (mapcar #'second entries))))
+    (is = 0 (length warnings) "propagation-load-failed: ~A" warnings)
+    ;; One batch per block size, both built before the switch.
+    (is = 2 (- (ac::odin-build-count) builds) "odin build ran ~D times"
+        (- (ac::odin-build-count) builds))
+    (is equal '() built-after-switch "built after the switch: ~S" built-after-switch)
+    ;; Each server: one command, its LOAD.
+    (loop for s in servers
+          for c in commands
+          do (is = 1 (- (ac::server-next-id s) c) "block size ~D: not one LOAD"
+                 (ac:server-block-size s)))
+    (dolist (n '(pb-b pb-c))
+      (isnt string= (ac:synthdef-hash n 64) (ac:synthdef-hash n 128)))
+    (loop for (s . entries) in old
+          for block-size = (ac:server-block-size s)
+          do (loop for (n old-hash node) in entries
+                   for label = (string-downcase (symbol-name n))
+                   for new = (ac:synthdef-hash n block-size)
+                   do (is string= new (gethash label (ac::server-def-hashes s)))
+                      (false (member new old-hashes :test #'string=)
+                             "~A@~D: the new hash is an old one" label block-size)
+                      ;; The old node keeps its library.
+                      (let ((msg (node-label-message s node)))
+                        (true (and msg (search (format nil "~A@~A" label (subseq old-hash 0 6)) msg))
+                              "~S does not name the old library" msg)))
+             ;; A new node uses the new library; PLAY sends no LOAD.
+             (let* ((new (ac:synthdef-hash 'pb-b block-size))
+                    (c (ac::server-next-id s))
+                    (node (ac:play 'pb-b :server s))
+                    (sent (- (ac::server-next-id s) c))
+                    (msg (node-label-message s node)))
+               (is = 1 sent "block size ~D: PLAY sent a LOAD" block-size)
+               (true (and msg (search (format nil "pb-b@~A" (subseq new 0 6)) msg))
+                     "~S does not name the new library" msg)))
+    ;; Each server plays old 0.5 + new 0.25 on channel 0, for one block.
+    (loop for s in servers
+          for wav in wavs
+          for frames = (ac:server-block-size s)
+          do (is eq t (ac:await (ac:send-command s :render frames (uiop:native-namestring wav) :f64)
+                                :timeout 10))
+             (let ((samples (read-wav-f64 wav)))
+               (is = 0.75d0 (aref samples 0))
+               (is = 0.75d0 (aref samples (* 2 (1- frames))))))))
+
+(define-test propagate-two-block-sizes
+  ;; Two servers at different block sizes, each with both dependents
+  ;; loaded: the propagation builds one batch per block size before the
+  ;; switch (no build once the new ugen is installed, so none at LOAD
+  ;; time), then sends each server one LOAD of its own block size's
+  ;; library. Old nodes keep their libraries; new nodes use the new ones.
+  (let* ((cache (merge-pathnames (format nil "build/test-lisp-propagate-bs-~D/"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (ac:repository-root)))
+         (ac:*synthdef-cache-directory* cache)
+         (wavs (list (scratch-wav "propagate-bs-64") (scratch-wav "propagate-bs-128"))))
+    (unwind-protect
+         (progn
+           (eval '(ac:defugen pb-inner ((x)) (* 0.5d0 x)))
+           (ac:defsynth pb-b ((level 1d0)) (out 0 (pb-inner level)))
+           (ac:defsynth pb-c ((level 1d0)) (out 1 (pb-inner level)))
+           (let ((s64 (ac:boot :driver :null :block-size 64)))
+             (unwind-protect
+                  (let ((s128 (ac:boot :driver :null :block-size 128)))
+                    (unwind-protect
+                         (let* ((old (loop for s in (list s64 s128)
+                                           collect (cons s (loop for n in '(pb-b pb-c)
+                                                                 collect (list n
+                                                                               (ac:synthdef-hash n (ac:server-block-size s))
+                                                                               (ac:play n :server s))))))
+                                (builds (ac::odin-build-count))
+                                (commands (list (ac::server-next-id s64) (ac::server-next-id s128)))
+                                (built-after-switch '())
+                                (warnings '()))
+                           (dolist (n '(pb-b pb-c))
+                             (isnt string= (ac:synthdef-hash n 64) (ac:synthdef-hash n 128)))
+                           ;; Not part of the hash; called for every build.
+                           (let ((ac::*build-flags-hook*
+                                   (lambda (name)
+                                     (when (equal '((* 0.25d0 x))
+                                                  (ac::ugen-body (ac::find-ugen 'pb-inner)))
+                                       (push name built-after-switch))
+                                     nil)))
+                             (handler-bind ((ac:propagation-load-failed
+                                              (lambda (w) (push w warnings) (muffle-warning w))))
+                               (eval '(ac:defugen pb-inner ((x)) (* 0.25d0 x)))))
+                           (check-two-block-size-propagation old builds commands
+                                                             built-after-switch warnings wavs))
+                      (ac:quit s128)))
+               (ac:quit s64))))
+      (remhash "PB-INNER" ac::*ugens*)
+      (remhash 'pb-b ac::*synthdefs*)
+      (remhash 'pb-c ac::*synthdefs*)
+      (dolist (wav wavs) (uiop:delete-file-if-exists wav))
+      (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
