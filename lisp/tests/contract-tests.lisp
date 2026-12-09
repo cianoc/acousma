@@ -85,7 +85,13 @@
           (is = 1 (length hits) "saw freq = ~A at ~A: ~S" value mode hits))))
     (let ((d (find-if (lambda (d) (search "parameter :freq = nan at start:" d)) passed)))
       (true (and d (search "non-finite output at sample " d) (search "reported, not a failure" d))
-            "no note for NaN at start: ~A" d))))
+            "no note for NaN at start: ~A" d))
+    ;; The event note names a sample at or after the event frame (1000): an
+    ;; event sent at frame 0 would name sample 0 or 1.
+    (let* ((d (find-if (lambda (d) (search "parameter :freq = nan at event:" d)) passed))
+           (sample (and d (number-after "non-finite output at sample " d))))
+      (true (and sample (>= sample 1000))
+            "NaN event note names sample ~S, not one at or after frame 1000: ~A" sample d))))
 
 ;;; The spec's example (docs/spec.md, Testing and measuring ugens).
 
