@@ -321,6 +321,33 @@ that the thread ends by itself, cleanly. Returns the log's keys."
       (setf (nami-play::scheduler-thread s) thread))
     (is eq nil (nami-play::active-scheduler))))
 
+;;; On macOS the scheduler thread runs at user-interactive quality of service;
+;;; elsewhere nothing is set. A backend reads its thread's class from inside
+;;; the scheduler thread.
+(defclass qos-backend (recording-backend)
+  ((seen :initform nil :accessor seen-qos)))
+
+(defmethod backend-now ((b qos-backend))
+  (unless (eq sb-thread:*current-thread* (sb-thread:main-thread))
+    (setf (seen-qos b) (list (nami-play::current-thread-qos-class))))
+  (call-next-method))
+
+(define-test scheduler-thread-qos
+  :parent nami-play/tests
+  (let ((backend (make-instance 'qos-backend))
+        (nami-play::*scheduler* nil)
+        (nami-play::*tempo* 120))
+    (unwind-protect
+         (progn
+           (nami-play::start-scheduler backend :log (quiet-log))
+           (let ((give-up (+ (get-internal-real-time) (* 5 internal-time-units-per-second))))
+             (loop until (or (seen-qos backend) (> (get-internal-real-time) give-up))
+                   do (sleep 1/1000))))
+      (shutdown-scheduler))
+    (true (seen-qos backend))
+    #+darwin (is = #x21 (first (seen-qos backend)))
+    #-darwin (is eq nil (first (seen-qos backend)))))
+
 (define-test shutdown-join-timeout
   :parent nami-play/tests
   (let* ((hook-symbol (find-symbol "*NOTIFICATION-HOOK*" (nami-play::engine-package)))

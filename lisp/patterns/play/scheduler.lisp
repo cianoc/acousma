@@ -350,13 +350,42 @@ hook as its previous hook."
         (handler-case (princ-to-string condition)
           (error () "(unprintable condition)"))))
 
+;;; On macOS the scheduler thread asks for the user-interactive quality of
+;;; service, so that App Nap and timer coalescing (a Terminal in the
+;;; background, say) do not stretch its sleeps or deschedule it: its notes
+;;; must go out a lookahead ahead of their onsets. Elsewhere nothing is done.
+
+(defconstant +qos-class-user-interactive+ #x21
+  "macOS's QOS_CLASS_USER_INTERACTIVE, from <sys/qos.h>.")
+
+(defun raise-thread-priority ()
+  "On macOS, sets the calling thread's quality of service to user-interactive
+(pthread_set_qos_class_self_np) and returns T, or NIL if the call failed.
+Elsewhere returns NIL and does nothing."
+  #+darwin (zerop (cffi:foreign-funcall "pthread_set_qos_class_self_np"
+                                        :unsigned-int +qos-class-user-interactive+
+                                        :int 0 :int))
+  #-darwin nil)
+
+(defun current-thread-qos-class ()
+  "On macOS, the calling thread's quality-of-service class (an integer; #x21
+is user-interactive); elsewhere NIL."
+  #+darwin (cffi:with-foreign-objects ((class :unsigned-int) (relative :int))
+             (and (zerop (cffi:foreign-funcall "pthread_get_qos_class_np"
+                                               :pointer (cffi:foreign-funcall "pthread_self" :pointer)
+                                               :pointer class :pointer relative :int))
+                  (cffi:mem-ref class :unsigned-int)))
+  #-darwin nil)
+
 (defun scheduler-loop (scheduler)
   "Steps SCHEDULER once per tick until it is stopped. ENGINE-GONE stops it
 with a log line; any other error is logged and the loop goes on; a serious
 condition that is not an error (a STORAGE-CONDITION, an interactive
 interrupt) is logged and stops it, rather than leaving the thread in the
-debugger. However it ends, the notification hook is restored."
+debugger. However it ends, the notification hook is restored. On macOS it
+first raises its thread's quality of service (RAISE-THREAD-PRIORITY)."
   (let ((log (scheduler-log scheduler)))
+    (raise-thread-priority)
     (unwind-protect
          (loop until (with-scheduler-lock (scheduler) (scheduler-stopping scheduler))
                do (handler-case (scheduler-step scheduler)
