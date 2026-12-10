@@ -323,12 +323,13 @@ that the thread ends by itself, cleanly. Returns the log's keys."
 
 ;;; On macOS the scheduler thread runs at user-interactive quality of service;
 ;;; elsewhere nothing is set. A backend reads its thread's class from inside
-;;; the scheduler thread.
+;;; the scheduler thread (found by its name: the caller's thread reads the
+;;; clock too).
 (defclass qos-backend (recording-backend)
   ((seen :initform nil :accessor seen-qos)))
 
 (defmethod backend-now ((b qos-backend))
-  (unless (eq sb-thread:*current-thread* (sb-thread:main-thread))
+  (when (equal (sb-thread:thread-name sb-thread:*current-thread*) "nami-play scheduler")
     (setf (seen-qos b) (list (nami-play::current-thread-qos-class))))
   (call-next-method))
 

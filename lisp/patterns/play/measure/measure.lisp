@@ -414,15 +414,17 @@ Examples:
 
 (defun note-cost-run (&key (notes 5000) (segment 500) (warm-up 500))
   "Measures what one note costs to send through the engine backend's
-BACKEND-NOTE (the engine client's PLAY at the onset and FREE at the end), as
-the scheduler sends them, on a freshly booted :NULL engine (no audio device).
+BACKEND-NOTE (the engine client's PLAY at the onset and FREE at the end; not
+the scheduler's own checks around it), on a freshly booted :NULL engine (no
+audio device).
 Notes go out in segments of SEGMENT, one a millisecond, onsets as exact
 rationals starting a little ahead of the engine's clock, each freed half a
 millisecond after its onset; after each segment the engine renders past it
 (outside the measurement), so the client forgets the freed nodes, as in live
 playback. WARM-UP notes are sent first and not measured. Each note's send is
 timed on its own; the bytes are those consed by the whole process during each
-segment's sends.
+segment's sends, including about 100 to 150 bytes a note of the measurement's
+own (the timing and the onsets).
 
 Returns, and prints, a plist: :NOTES, :MEAN-MS, :MEDIAN-MS, :P99-MS and
 :WORST-MS (per note, in milliseconds), and :BYTES-PER-NOTE.
@@ -430,11 +432,16 @@ Returns, and prints, a plist: :NOTES, :MEAN-MS, :MEDIAN-MS, :P99-MS and
 Examples (engine):
   (getf (note-cost-run :notes 10 :segment 5 :warm-up 0) :notes)
   => 10"
-  (let ((server (engine:boot :driver :null))
-        (wav (uiop:tmpize-pathname (merge-pathnames "nami-note-cost.wav"
-                                                    (uiop:temporary-directory)))))
+  (check-type notes (integer 1))
+  (check-type segment (integer 1))
+  (check-type warm-up (integer 0))
+  (let ((server nil) (wav nil))
     (unwind-protect
-         (let* ((rate (rational (engine:server-sample-rate server)))
+         (let* ((server (setf server (engine:boot :driver :null)))
+                (wav (setf wav (uiop:tmpize-pathname
+                                (merge-pathnames "nami-note-cost.wav"
+                                                 (uiop:temporary-directory)))))
+                (rate (rational (engine:server-sample-rate server)))
                 (block-size (engine:server-block-size server))
                 (backend (make-engine-backend server))
                 (times (make-array notes :element-type 'double-float))
@@ -481,8 +488,8 @@ p99 ~,4F ms, worst ~,2F ms, ~:D bytes a note (limit: below ~:D).~%"
                      (getf report :median-ms) (getf report :p99-ms) (getf report :worst-ms)
                      (getf report :bytes-per-note) +note-cost-limit-bytes+)
              report))
-      (engine:quit server)
-      (uiop:delete-file-if-exists wav))))
+      (when server (engine:quit server))
+      (when wav (uiop:delete-file-if-exists wav)))))
 
 (defun check-note-cost-report (report)
   "Returns REPORT, a plist from NOTE-COST-RUN, when its :MEAN-MS is below

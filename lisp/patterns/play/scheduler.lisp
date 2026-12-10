@@ -383,21 +383,28 @@ with a log line; any other error is logged and the loop goes on; a serious
 condition that is not an error (a STORAGE-CONDITION, an interactive
 interrupt) is logged and stops it, rather than leaving the thread in the
 debugger. However it ends, the notification hook is restored. On macOS it
-first raises its thread's quality of service (RAISE-THREAD-PRIORITY)."
+first raises its thread's quality of service (RAISE-THREAD-PRIORITY),
+logging a warning if that fails."
   (let ((log (scheduler-log scheduler)))
-    (raise-thread-priority)
     (unwind-protect
-         (loop until (with-scheduler-lock (scheduler) (scheduler-stopping scheduler))
-               do (handler-case (scheduler-step scheduler)
-                    (engine:engine-gone (c)
-                      (safe-log log (list :scheduler 'engine:engine-gone) c :scheduler)
-                      (return))
-                    (error (c)
-                      (safe-log log (condition-key c) c :scheduler))
-                    (serious-condition (c)
-                      (safe-log log (condition-key c) c :scheduler)
-                      (return)))
-                  (sleep (scheduler-tick scheduler)))
+         (progn
+           #+darwin
+           (unless (ignore-errors (raise-thread-priority))
+             (safe-log log (list :scheduler :qos)
+                       (make-condition 'simple-warning
+                                       :format-control "could not raise the scheduler thread's quality of service")
+                       :scheduler))
+           (loop until (with-scheduler-lock (scheduler) (scheduler-stopping scheduler))
+                 do (handler-case (scheduler-step scheduler)
+                      (engine:engine-gone (c)
+                        (safe-log log (list :scheduler 'engine:engine-gone) c :scheduler)
+                        (return))
+                      (error (c)
+                        (safe-log log (condition-key c) c :scheduler))
+                      (serious-condition (c)
+                        (safe-log log (condition-key c) c :scheduler)
+                        (return)))
+                    (sleep (scheduler-tick scheduler))))
       (finish-scheduler scheduler))))
 
 (defun launch-scheduler (scheduler)
