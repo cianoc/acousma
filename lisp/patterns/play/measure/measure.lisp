@@ -4,7 +4,10 @@
 ;;;; late, dropped or engine-late note (by the player's count or the engine's
 ;;;; own, from ENGINE-STATUS), with fewer than 90% of the expected
 ;;;; notes sent (except on the :null driver), or with a worst GC pause of half
-;;;; the lookahead or more (approved by the user, 2026-12-06).
+;;;; the lookahead or more (approved by the user, 2026-12-06). NOTE-COST-RUN
+;;;; measures what one note costs the engine backend to send, and
+;;;; CHECK-NOTE-COST-REPORT fails it at a mean of 0.05 ms or 16 KB a note or
+;;;; more (approved by the user, 2026-12-09; outside CI).
 
 (defpackage #:nami-play/measure
   (:use #:cl #:nami-patterns)
@@ -12,8 +15,9 @@
   ;; second file naming the client.
   (:local-nicknames (#:engine #.(package-name (nami-play::engine-package))))
   (:import-from #:nami-play #:backend-now #:backend-build #:backend-note
-                #:engine-backend)
-  (:export #:gc-pause-run #:check-gc-report #:memory-run))
+                #:engine-backend #:make-engine-backend)
+  (:export #:gc-pause-run #:check-gc-report #:note-cost-run #:check-note-cost-report
+           #:memory-run))
 (in-package #:nami-play/measure)
 
 (engine:defsynth nami-measure-tone ((freq 440) (amp 1/10))
@@ -399,6 +403,118 @@ Examples:
                    failures))))
     (when failures
       (error "the GC pause run failed: ~{~A~^; ~}" (nreverse failures)))
+    report))
+
+;;; Note cost
+
+(defconstant +note-cost-limit-seconds+ 1/20000
+  "The mean time a note's send may take: below 0.05 ms.")
+(defconstant +note-cost-limit-bytes+ 16384
+  "The bytes a note's send may cons: below 16 KB.")
+
+(defun note-cost-run (&key (notes 5000) (segment 500) (warm-up 500))
+  "Measures what one note costs to send through the engine backend's
+BACKEND-NOTE (the engine client's PLAY at the onset and FREE at the end), as
+the scheduler sends them, on a freshly booted :NULL engine (no audio device).
+Notes go out in segments of SEGMENT, one a millisecond, onsets as exact
+rationals starting a little ahead of the engine's clock, each freed half a
+millisecond after its onset; after each segment the engine renders past it
+(outside the measurement), so the client forgets the freed nodes, as in live
+playback. WARM-UP notes are sent first and not measured. Each note's send is
+timed on its own; the bytes are those consed by the whole process during each
+segment's sends.
+
+Returns, and prints, a plist: :NOTES, :MEAN-MS, :MEDIAN-MS, :P99-MS and
+:WORST-MS (per note, in milliseconds), and :BYTES-PER-NOTE.
+
+Examples (engine):
+  (getf (note-cost-run :notes 10 :segment 5 :warm-up 0) :notes)
+  => 10"
+  (let ((server (engine:boot :driver :null))
+        (wav (uiop:tmpize-pathname (merge-pathnames "nami-note-cost.wav"
+                                                    (uiop:temporary-directory)))))
+    (unwind-protect
+         (let* ((rate (rational (engine:server-sample-rate server)))
+                (block-size (engine:server-block-size server))
+                (backend (make-engine-backend server))
+                (times (make-array notes :element-type 'double-float))
+                (args (list :freq 440 :amp 1/10))
+                (bytes 0)
+                (measured 0))
+           (engine:build-synthdef 'nami-measure-tone :block-size block-size)
+           (flet ((send-segment (n measure)
+                    (let* ((base (+ (rational (backend-now backend)) 1/100))
+                           (before (sb-ext:get-bytes-consed)))
+                      (dotimes (k n)
+                        (let* ((onset (+ base (/ k 1000)))
+                               (start (real-seconds)))
+                          (backend-note backend 'nami-measure-tone args onset (+ onset 1/2000))
+                          (when measure
+                            (setf (aref times measured) (- (real-seconds) start))
+                            (incf measured))))
+                      (when measure
+                        (incf bytes (- (sb-ext:get-bytes-consed) before)))
+                      (engine:await (engine:send-command
+                                     server :render
+                                     (+ (ceiling (* (+ base (/ n 1000) 1/100) rate))
+                                        (* 2 block-size))
+                                     (uiop:native-namestring wav) :f64)
+                                    :timeout 30))))
+             (loop for left = warm-up then (- left n)
+                   for n = (min segment left)
+                   while (plusp n) do (send-segment n nil))
+             (loop for left = notes then (- left n)
+                   for n = (min segment left)
+                   while (plusp n) do (send-segment n t)))
+           (let* ((sorted (sort (copy-seq times) #'<))
+                  (ms (lambda (seconds) (* 1000 seconds)))
+                  (report
+                    (list :notes notes
+                          :mean-ms (funcall ms (/ (reduce #'+ times) notes))
+                          :median-ms (funcall ms (aref sorted (floor notes 2)))
+                          :p99-ms (funcall ms (aref sorted (min (1- notes) (floor (* 99 notes) 100))))
+                          :worst-ms (funcall ms (aref sorted (1- notes)))
+                          :bytes-per-note (round bytes notes))))
+             (format t "~&Note cost: ~D notes, mean ~,4F ms (limit: below ~,2F ms), median ~,4F ms, ~
+p99 ~,4F ms, worst ~,2F ms, ~:D bytes a note (limit: below ~:D).~%"
+                     notes (getf report :mean-ms) (* 1000 +note-cost-limit-seconds+)
+                     (getf report :median-ms) (getf report :p99-ms) (getf report :worst-ms)
+                     (getf report :bytes-per-note) +note-cost-limit-bytes+)
+             report))
+      (engine:quit server)
+      (uiop:delete-file-if-exists wav))))
+
+(defun check-note-cost-report (report)
+  "Returns REPORT, a plist from NOTE-COST-RUN, when its :MEAN-MS is below
+0.05 ms and its :BYTES-PER-NOTE below 16384 (16 KB); otherwise signals an
+ERROR naming each limit missed. A missing field fails. lisp/patterns/test.sh
+measure-note-cost calls it.
+
+Examples:
+  (getf (check-note-cost-report '(:mean-ms 0.01 :bytes-per-note 4000)) :mean-ms)
+  => 0.01
+  (handler-case (check-note-cost-report '(:mean-ms 0.05 :bytes-per-note 16384))
+    (error (c) (princ-to-string c)))
+  => \"the note cost run failed: mean (0.0500 ms is not below 0.05 ms); bytes (16384 a note is not below 16384)\"
+  (handler-case (check-note-cost-report '(:mean-ms 0.01))
+    (error (c) (princ-to-string c)))
+  => \"the note cost run failed: bytes (the report has no :BYTES-PER-NOTE)\""
+  (let ((failures '())
+        (mean (getf report :mean-ms))
+        (bytes (getf report :bytes-per-note)))
+    (cond ((not (realp mean))
+           (push "mean (the report has no :MEAN-MS)" failures))
+          ((not (< (rational mean) (* 1000 +note-cost-limit-seconds+)))
+           (push (format nil "mean (~,4F ms is not below ~,2F ms)"
+                         mean (* 1000 +note-cost-limit-seconds+))
+                 failures)))
+    (cond ((not (realp bytes))
+           (push "bytes (the report has no :BYTES-PER-NOTE)" failures))
+          ((not (< bytes +note-cost-limit-bytes+))
+           (push (format nil "bytes (~D a note is not below ~D)" bytes +note-cost-limit-bytes+)
+                 failures)))
+    (when failures
+      (error "the note cost run failed: ~{~A~^; ~}" (nreverse failures)))
     report))
 
 ;;; Memory over a simulated long run

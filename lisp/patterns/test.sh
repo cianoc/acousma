@@ -7,9 +7,11 @@
 # miniaudio, which needs an audio device; it exits 1 if any note was late,
 # dropped or reported late by the engine, if a run on a driver other than null
 # sent fewer than 90% of the expected notes, or if the worst GC pause was not
-# below half the lookahead); with `measure-memory`, the memory
-# measurement over a simulated hour (Lisp only).
-# Usage: lisp/patterns/test.sh [engine|bench|docs|measure-gc [driver]|measure-memory]
+# below half the lookahead); with `measure-note-cost`, what a note costs the
+# engine backend to send (on the null driver, no audio device; it exits 1 at a
+# mean of 0.05 ms or 16 KB a note or more; not run on CI); with
+# `measure-memory`, the memory measurement over a simulated hour (Lisp only).
+# Usage: lisp/patterns/test.sh [engine|bench|docs|measure-gc [driver]|measure-note-cost|measure-memory]
 #   (from anywhere; SBCL overrides sbcl)
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +50,9 @@ elif [ "${1:-}" = measure-gc ]; then
   # fewer than 90% of the expected notes on a driver other than null, or a worst
   # GC pause of half the lookahead or more, is an error, so the script exits 1.
   form="(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :check-gc-report (uiop:symbol-call :nami-play/measure :gc-pause-run$args)))"
+elif [ "${1:-}" = measure-note-cost ]; then
+  need_engine
+  form='(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :check-note-cost-report (uiop:symbol-call :nami-play/measure :note-cost-run)))'
 elif [ "${1:-}" = measure-memory ]; then
   form='(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :memory-run))'
 elif [ "${1:-}" = docs ]; then

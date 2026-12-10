@@ -498,6 +498,40 @@ they override its values)."
   (fail (nami-play/measure:check-gc-report (list :events 10 :late 0 :dropped 0 :engine-late 0 :engine-late-events 0))
         'error))
 
+;;; CHECK-NOTE-COST-REPORT, which test.sh measure-note-cost applies: below
+;;; 0.05 ms mean and below 16384 bytes a note, both strict.
+(define-test check-note-cost-report
+  :parent nami-play/engine-tests
+  (flet ((check (&rest report) (nami-play/measure:check-note-cost-report report))
+         (message (&rest report)
+           (handler-case (progn (nami-play/measure:check-note-cost-report report) nil)
+             (error (c) (princ-to-string c)))))
+    (true (check :mean-ms 0.049d0 :bytes-per-note 16383))
+    (true (check :mean-ms 0.0091d0 :bytes-per-note 1467))
+    (fail (check :mean-ms 0.05d0 :bytes-per-note 1000) 'error)
+    (fail (check :mean-ms 1/20 :bytes-per-note 1000) 'error)
+    (fail (check :mean-ms 0.01d0 :bytes-per-note 16384) 'error)
+    (is equal "the note cost run failed: mean (0.0600 ms is not below 0.05 ms)"
+        (message :mean-ms 0.06d0 :bytes-per-note 1000))
+    (is equal "the note cost run failed: bytes (20000 a note is not below 16384)"
+        (message :mean-ms 0.01d0 :bytes-per-note 20000))
+    (is equal "the note cost run failed: mean (the report has no :MEAN-MS); bytes (the report has no :BYTES-PER-NOTE)"
+        (message))))
+
+;;; A short note cost run on the :null engine: every field is there, and as
+;;; many notes as asked were measured.
+(define-test note-cost-smoke
+  :parent nami-play/engine-tests
+  (let ((report (nami-play::call-without-global-server
+                 (lambda ()
+                   (let ((*standard-output* (make-broadcast-stream)))
+                     (nami-play/measure:note-cost-run :notes 200 :segment 50 :warm-up 50))))))
+    (is equal '(:notes :mean-ms :median-ms :p99-ms :worst-ms :bytes-per-note) (keys-of report))
+    (is = 200 (getf report :notes))
+    (true (<= 0 (getf report :median-ms) (getf report :p99-ms) (getf report :worst-ms)))
+    (true (plusp (getf report :bytes-per-note)))
+    (false (nami-play::global-server))))
+
 ;;; The measure package's own doc examples, which boot the engine for
 ;;; GC-PAUSE-RUN (a one-second :null run).
 (define-test measure-doc-examples
