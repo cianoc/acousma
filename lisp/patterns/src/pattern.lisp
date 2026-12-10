@@ -34,9 +34,24 @@ reorder time pass nil unless they can prove the order."
   (ordered nil :read-only t))
 
 (setf (documentation 'pattern-p 'function)
-      "True when the argument is a pattern."
+      "Return true when the argument is a pattern.
+
+Examples:
+(pattern-p (pure 1))
+=> T
+(pattern-p 1)
+=> NIL"
       (documentation 'pattern-meta 'function)
-      "The META plist given when the pattern was made.")
+      "Return the META plist the pattern was made with. A passage keeps its
+length there, under :LENGTH.
+
+Examples:
+(pattern-meta (make-pattern (lambda (start end ctx emit)
+                              (declare (ignore start end ctx emit)))
+                            '(:name \"x\")))
+=> (:NAME \"x\")
+(pattern-meta (passage (pure 1) 4))
+=> (:LENGTH 4)")
 
 (defmethod print-object ((p pattern) stream)
   (print-unreadable-object (p stream :identity t)
@@ -45,11 +60,20 @@ reorder time pass nil unless they can prove the order."
       (format stream " ~S" (pattern-meta p)))))
 
 (defun make-pattern (fn &optional meta)
-  "A pattern from the query function FN, (lambda (start end ctx emit)). FN
-calls EMIT, (lambda (ws we ps pe value)), once per event, with every part
-inside [start, end). A function as a value signals fields-error. META is a
-plist for later use. The pattern is unordered, so do-events buffers and sorts
-its events."
+  "Return a pattern from the query function FN, (lambda (start end ctx emit)).
+FN calls EMIT, (lambda (ws we ps pe value)), once per event, with the whole
+(WS, WE; nil and nil for a continuous event), the part (PS, PE), which lies
+inside [START, END), and the value. A function as a value signals
+FIELDS-ERROR. META is a plist, readable with PATTERN-META. The pattern is
+unordered, so DO-EVENTS buffers and sorts its events.
+
+Examples:
+(query (make-pattern
+        (lambda (start end ctx emit)
+          (declare (ignore ctx))
+          (funcall emit 0 1 start (min end 1) :hit)))
+       0 1/2)
+=> (#<EVENT :HIT whole [0, 1) part [0, 1/2)>)"
   (let ((fn (coerce fn 'function)))
     (%make-pattern
      (lambda (start end ctx emit)
@@ -78,7 +102,12 @@ events. Signals honour this; query and do-events still reject START >= END."
   value)
 
 (defun pure (value)
-  "One event per cycle with VALUE, whole = the cycle."
+  "Return a pattern with one event per cycle, with VALUE as its value and the
+cycle as its whole. A function as VALUE signals FIELDS-ERROR.
+
+Examples:
+(query (pure :x) 0 8)
+=> (#<EVENT :X whole [0, 4) part [0, 4)> #<EVENT :X whole [4, 8) part [4, 8)>)"
   (check-value value)
   (%make-pattern
    (lambda (start end ctx emit)
@@ -94,14 +123,32 @@ events. Signals honour this; query and do-events still reject START >= END."
 
 (define-symbol-macro silence +silence+)
 (setf (documentation 'silence 'variable)
-      "The pattern with no events.")
+      "The pattern with no events. Querying it gives nil.
+
+Examples:
+(query silence 0 4)
+=> NIL
+(mapcar #'event-value (query (seq :a silence :b) 0 4))
+=> (:A :B)")
 
 (defun to-pattern (x)
-  "X when it is a pattern, else (pure X). A function signals fields-error."
+  "Return X when it is a pattern, else (pure X). A function signals
+FIELDS-ERROR.
+
+Examples:
+(mapcar #'event-value (query (to-pattern 5) 0 8))
+=> (5 5)
+(let ((p (pure 1))) (eq p (to-pattern p)))
+=> T"
   (if (pattern-p x) x (pure x)))
 
 (defun cycle-number ()
-  "One event per cycle whose value is the cycle's integer number."
+  "Return a pattern with one event per cycle whose value is the cycle's
+integer number, and whose whole is the cycle.
+
+Examples:
+(mapcar #'event-value (query (cycle-number) 0 12))
+=> (0 1 2)"
   (%make-pattern
    (lambda (start end ctx emit)
      (map-cycles (lambda (n s e)
@@ -110,7 +157,12 @@ events. Signals honour this; query and do-events still reject START >= END."
    nil t))
 
 (defun pass-number ()
-  "One event per cycle whose value is the context's pass."
+  "Return a pattern with one event per cycle whose value is the pass of the
+query context, and whose whole is the cycle.
+
+Examples:
+(mapcar #'event-value (query (pass-number) 0 8 (make-context :pass 3)))
+=> (3 3)"
   (%make-pattern
    (lambda (start end ctx emit)
      (let ((pass (context-pass ctx)))
@@ -122,7 +174,12 @@ events. Signals honour this; query and do-events still reject START >= END."
 ;;; Value combinators
 
 (defun pmap (fn p)
-  "P with each value replaced by (FN value)."
+  "Return P with each value replaced by (FN value). P is made a pattern by
+TO-PATTERN. A function result signals FIELDS-ERROR.
+
+Examples:
+(mapcar #'event-value (query (pmap #'1+ (seq 1 2)) 0 4))
+=> (2 3)"
   (let ((p (to-pattern p)))
     (%make-pattern
      (lambda (start end ctx emit)
@@ -132,7 +189,12 @@ events. Signals honour this; query and do-events still reject START >= END."
      nil (pattern-ordered p))))
 
 (defun pfilter (pred p)
-  "The events of P whose value satisfies PRED."
+  "Return the events of P whose value satisfies the predicate PRED. P is made
+a pattern by TO-PATTERN.
+
+Examples:
+(mapcar #'event-value (query (pfilter #'evenp (seq 1 2 3 4)) 0 4))
+=> (2 4)"
   (let ((p (to-pattern p)))
     (%make-pattern
      (lambda (start end ctx emit)
@@ -143,8 +205,15 @@ events. Signals honour this; query and do-events still reject START >= END."
      nil (pattern-ordered p))))
 
 (defun pfilter-onsets (p)
-  "The events of P that are onsets: they have a whole that starts where the
-part does."
+  "Return the events of P that are onsets: they have a whole that starts where
+the part does. P is made a pattern by TO-PATTERN. Fragments cut off by the
+query span, and continuous events, are dropped.
+
+Examples:
+(length (query (shift 1/4 (seq :a :b)) 0 4))
+=> 3
+(length (query (pfilter-onsets (shift 1/4 (seq :a :b))) 0 4))
+=> 2"
   (let ((p (to-pattern p)))
     (%make-pattern
      (lambda (start end ctx emit)
@@ -203,8 +272,15 @@ silence."
 ;;; Context combinators
 
 (defun with-cycle (p cycle)
-  "P queried with the context's cycle replaced by CYCLE, a positive rational
-or :free."
+  "Return P queried with the context's cycle replaced by CYCLE, a positive
+rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
+CYCLE signals BAD-SPAN.
+
+Examples:
+(mapcar #'event-value (query (cycle-number) 0 8))
+=> (0 1)
+(mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
+=> (0 1 2 3)"
   (let ((p (to-pattern p)))
     (unless (eq cycle :free)
       (check-time cycle)
@@ -217,7 +293,15 @@ or :free."
      nil (pattern-ordered p))))
 
 (defun repeat-each-pass (p)
-  "P queried with pass 0, so every pass repeats the first."
+  "Return P queried with pass 0, so every pass repeats the first. P is made a
+pattern by TO-PATTERN.
+
+Examples:
+(mapcar #'event-value (query (pass-number) 0 8 (make-context :pass 3)))
+=> (3 3)
+(mapcar #'event-value
+        (query (repeat-each-pass (pass-number)) 0 8 (make-context :pass 3)))
+=> (0 0)"
   (let ((p (to-pattern p)))
     (%make-pattern
      (lambda (start end ctx emit)
@@ -264,8 +348,18 @@ do-events body runs, whose errors are the caller's)."
      ,@body))
 
 (defun query (pattern start end &optional (ctx (make-context)))
-  "The events of PATTERN over [START, END) as a list of event structs, sorted
-stably by part start, then whole start (continuous events first)."
+  "Return the events of PATTERN over [START, END) as a list of events, sorted
+stably by part start, then whole start (continuous events first). PATTERN is
+made a pattern by TO-PATTERN. START and END are rationals with START < END,
+else BAD-SPAN or TIME-NOT-RATIONAL is signalled. CTX defaults to
+(make-context). An error that a pattern's function signals is wrapped as a
+PATTERN-FUNCTION-ERROR; a PATTERN-ERROR passes through.
+
+Examples:
+(query (seq :a :b) 0 4)
+=> (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
+(query (pure :a) 1 2)
+=> (#<EVENT :A whole [0, 4) part [1, 2)>)"
   (let ((pattern (to-pattern pattern)))
     (check-span start end)
     (let ((events '())
@@ -363,5 +457,16 @@ event struct passed to FN is reused."
 
 (defmacro do-events (((var) pattern start end &optional ctx) &body body)
   "Run BODY with VAR bound to each event of PATTERN over [START, END), in
-query order. The event struct is reused: it is valid only during BODY."
+query order, and return nil. The syntax is
+(do-events ((var) pattern start end [ctx]) body...); CTX defaults to
+(make-context). The event is reused: it is valid only during BODY, so copy
+what is needed out of it. Errors the pattern's functions signal are wrapped as
+in QUERY; errors BODY signals are not.
+
+Examples:
+(let ((seen '()))
+  (do-events ((e) (seq :a :b) 0 4)
+    (push (list (event-value e) (event-part-start e)) seen))
+  (nreverse seen))
+=> ((:A 0) (:B 2))"
   `(call-with-events (lambda (,var) ,@body) ,pattern ,start ,end ,ctx))

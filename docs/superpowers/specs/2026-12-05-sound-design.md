@@ -1,0 +1,215 @@
+# Nami Sound: Offline Editing and Processing — Design
+
+Status: approved by the user (2026-12-05). The user chose approach B: this library is built in the pattern session's track, after P2.
+
+## Intent
+
+An offline sound-editing and processing library for Nami, written in Common Lisp, for interactive work at the REPL. You load a sound, try things, listen, undo, and save.
+
+It covers three things:
+- the editing and mastering work people do with SoX, Audacity and Snd;
+- CDP-style transformations, in a Nami and Lisp style rather than as an exact port;
+- non-real-time buffer manipulation generally.
+
+Why: these processes either need the whole sound (reverse, normalise, spectral transformations, waveset operations), or are offline by nature (editing, mastering, analysis-driven splitting). The engine's real-time design can't do them, and stream processes don't need reimplementing, because the engine's offline rendering and the test harness already run any synth over a sound.
+
+## Goals
+
+1. **Interactive editing at the REPL.** Every operation returns a new version; undo is going back to an earlier one; any two versions can be compared; nothing is destructive.
+2. **Three kinds of process share one sound model:**
+   - **stream processes** run through the harness or the engine's offline render, using any synthdef;
+   - **whole-buffer processes** are written in Lisp;
+   - **spectral whole-buffer processes** are written in Lisp using the engine's FFT through the harness.
+3. **CDP's ideas, Nami's style.** Functions exist for CDP operations where that makes sense, composable with everything else; it is not a port of CDP's programs or parameters.
+4. **Editing and mastering:**
+   - **editing:** trim, cut, paste, splice with crossfades, join, mix, loops and extension;
+   - **levels and dynamics:** gain, peak and loudness normalisation, fades, silence handling, limiting, dither;
+   - **conversion:** sample-rate and channel conversion;
+   - **analysis:** statistics and clipping detection.
+5. **Regions, marks and labels** as first-class parts of a sound: bdef's splits, Snd's marks, Audacity's labels. They can be created by hand, from onsets, or imported from Audacity label files, and any operation can be limited to one.
+6. **Foundations for a visual editor later:** versions, selections and regions are plain data that announce their changes, and the library computes the analyses a view would draw (peak overviews at several zoom levels, onsets, spectrogram frames).
+
+## Non-goals
+
+- An exact port of CDP, SoX or Snd.
+- A graphical editor now (REPL only, but see goal 6).
+- Real-time processing: that is the engine's job.
+- Reimplementing stream DSP (filters, EQ, compressors, reverbs) in Lisp: synthdefs do that.
+
+## Anti-goals (failure even if it works)
+
+- **An edit that loses the original,** or any earlier version still held.
+- **Silent loss of precision:** reducing bit depth without dither, clipping without reporting it, or resampling with a low-quality algorithm without saying so.
+- **A REPL that freezes during a long render** with no way to see progress or cancel.
+- **Recomputing everything for a small change:** editing the last second of a ten-minute file must not re-render ten minutes.
+
+## Constraints
+
+- **Common Lisp (SBCL, the pinned version).** No new Odin code: numerical kernels the engine already has (the FFT now; the resampler after engine plan 4) are used through the harness.
+- **File I/O through libsndfile,** via CFFI. That is the library the engine spec already uses.
+- **Lives in the pattern track's area,** `lisp/sound/`, with its own `.asd` (`nami-sound`), never editing engine files. It may depend on the engine track's Lisp systems for the harness bindings (read-only use).
+- **Error rules from the pattern design:** offline work signals a condition with restarts and stops; there is no live mode in this library.
+- **Licence:** GPL-3.0-or-later, as for the whole project.
+- **Exact positions:** sample positions are integers. Times can be given in seconds, `(samples n)` or `(beats n)` (when a tempo is known), as in the engine.
+
+## Approaches considered
+
+**Scheduling:**
+
+| Approach | Trade-off | Decision |
+|---|---|---|
+| A. A third parallel session now | Fastest; three sessions to supervise | Rejected |
+| **B. In the pattern session's track, after P2** | Two sessions, as now; arrives after two pattern plans | **Chosen by the user** |
+| C. After engine plan 7 | Cleanest dependency order; waits longest without technical need | Rejected |
+
+**Editing model:**
+
+| Approach | Trade-off | Decision |
+|---|---|---|
+| Functional copies (each operation returns new sample data) | Simple; memory-hungry with long files and long chains | Rejected |
+| **Versions with edit lists** (each operation returns a version that records the operation and its parent; computed lazily, with shared data and caches) | Functional API, cheap undo and long chains, non-destructive | **Chosen** (follows from the user's "interactive") |
+
+## Design
+
+### Sounds and versions
+
+- **A sound is a version.** Each version holds:
+  - its parent version and the operation that made it, with parameters;
+  - metadata: sample rate, channels, length, storage format, and file metadata (loop points, markers, tempo, BWF fields);
+  - its regions, marks and labels;
+  - a cache.
+- **Root versions** come from a file, from an array, or from a render (harness or offline engine).
+- **Versions are immutable.** `(normalize s)` returns a new version; `s` is unchanged.
+- **History.** `(undo s)` returns the parent; `(history s)` lists the chain; any version can be named (`(snapshot s :before-eq)`) and compared with another.
+- **Memory.** Dropping references to versions lets their caches be freed. A cache budget (in MB, adjustable) evicts least-recently-used rendered data.
+- **Named sounds** (as in bdef): `(defsound :kick "kits/kick.wav")` registers a sound by name, loads each file once (by path and modification time), and is re-evaluable without reloading.
+- **Change notifications:** a hook is called when a sound's versions, selections or regions change, for a future view.
+
+### Evaluation
+
+- **Lazy means "computed when first needed", not "computed in small pieces".** Every operation is lazy in that sense: making a version costs nothing until something asks for its audio (listening, saving, an analysis, a later operation). How much it then has to compute depends on the kind of operation:
+  1. **Local operations** (gain, fades, panning, stream processes through a synthdef): each piece of output needs only the matching piece of input, so asking for one second computes one second.
+  2. **Analyse, then local** (peak or loudness normalisation, DC removal, the limiter): one pass over the whole input computes a small result (the peak, the loudness, the gain curve), which is cached for that version. After that the output is computed piece by piece like a local operation.
+  3. **Remapping operations** (reverse, cut, paste, splice, repeat, zigzag): each piece of output comes from a known, different piece of the input (the end of the input, for reverse), so they are still computed piece by piece once the input's length is known.
+  4. **Truly whole-buffer operations** (most spectral transformations that look across the whole sound, waveset reordering, some granular processes): the output depends on all of the input at once. The first request computes the whole result in one go, which is then cached for that version. They are still lazy and non-destructive (nothing happens until it's needed, and earlier versions are untouched), just not piecewise.
+- **Each operation declares its kind,** so the evaluator knows what to compute. Cached whole results count against the cache budget; if evicted, they are recomputed on the next request. Analyses (category 2) are computed once per version and kept.
+- **Pull-based.** A request for a range travels back through the chain, so a later local operation on top of a whole-buffer one only recomputes its own part, using the cached whole result beneath it.
+- **Large files are not loaded whole.** A file root reads on demand through libsndfile's seeking.
+- **Storage** is f32 by default (as the engine stores loaded files); processing is f64. `:format :f64` keeps f64 storage when wanted.
+- **Long operations run in the background** and return a future, with progress reporting and cancellation, so the REPL stays usable. `(await …)` waits as with engine futures.
+
+### Selections, regions, marks and labels
+
+- **A selection** is a span (start and end, in any time unit) and optional channels. Every operation takes `:region`, given as a span or the name of a region. The result is spliced back into the whole sound, with a short crossfade at the edges by default (adjustable; 0 for none).
+- **Regions** are named spans stored with the sound:
+  - made by hand;
+  - from onset detection (spectral flux; parameters exposed);
+  - at silences;
+  - from Audacity label files (import and export);
+  - from file markers (BWF, AIFF, `cue` and `smpl` chunks).
+- **Regions follow edits** where that is defined: a cut before a region shifts it; a cut through a region shortens it.
+- **Marks** are single positions; **labels** are named marks or regions with text.
+
+### The three kinds of process
+
+1. **Stream processes.**
+   - `(apply-synth s 'def :args … :tail seconds)` runs a synthdef over the sound (or a region) through the harness. It handles the synthdef's declared latency (output aligned to input) and a tail (reverb decay) that extends the result.
+   - A whole graph of synths can be rendered offline through the engine and returned as a sound.
+
+   Filters, EQ, compressors, reverbs and mastering chains are written as synthdefs and used this way.
+2. **Whole-buffer processes** in Lisp, operating on typed arrays (see "Families").
+3. **Spectral processes:**
+   - `(analyse s :size :hop :window)` returns a spectral object: frames of magnitudes and phases, using the engine's FFT and windows through the harness. It is a cached analysis of that version.
+   - Spectral operations transform frames freely, including non-causally (looking ahead and behind).
+   - `(resynthesise spec)` returns a sound.
+   - Import and export of SDIF and PVOC-EX follow the engine's spectral buffer formats once they exist.
+
+### Families, in the user's order of priority
+
+**1. Editing, envelopes, mastering basics and I/O (first plan, S1):**
+- **I/O:**
+  - read and write WAV, BWF, RF64, AIFF and FLAC; read Ogg and MP3;
+  - metadata and markers;
+  - bit depth and format chosen on write, with dither on any reduction.
+- **Editing:**
+  - trim, cut, copy, paste and insert;
+  - splice and join, with crossfades;
+  - mix or overlay at an offset;
+  - repeat and loop;
+  - extension: zigzag and iterate, in CDP's sense;
+  - reverse.
+- **Channels:** split, merge, remix (matrix), pan, mono and stereo conversion.
+- **Levels:**
+  - gain;
+  - peak, RMS and loudness normalisation (EBU R128: integrated, short-term and momentary loudness, and true peak);
+  - fades with curve shapes;
+  - silence detection, trimming and truncation;
+  - a true-peak limiter with look-ahead and oversampled peak detection.
+- **Dither:** TPDF and noise-shaped.
+- **Sample-rate conversion:** the engine's resampler once engine plan 4 exports it; until then libsamplerate at its best quality, through CFFI, with the algorithm reported. Deliberately crude conversions are available by name (`:method :drop` or `:zero-order` with no interpolation, `:linear`), for their aliasing and grit.
+- **Changing length and pitch,** independently or together, each with "good" (transparent) and "bad" (characterful) methods, chosen with `:method`:
+  - **Length only** (`time-stretch`), **pitch only** (`pitch-shift`, in semitones, cents or a ratio, optionally `:formants :keep`), or **both together** (`varispeed`, like tape).
+  - **Good:**
+    - `:rubberband`, Rubber Band's offline mode, which studies the whole sound first and gives its best quality;
+    - `:resample`, for varispeed, using the best sample-rate converter.
+  - **Bad, on purpose:**
+    - `:tape` varispeed with cheap interpolation and aliasing;
+    - `:granular`, with audible grains and adjustable grain size and jitter;
+    - `:ola`, plain overlap-add with no phase alignment, which smears and phases;
+    - `:drop-repeat`, which drops or repeats whole samples or small blocks (the crudest digital stretch);
+    - `:zero-order`, pitch changes with no interpolation at all.
+  - The spectral methods (phase vocoder, Paulstretch and NessStretch-style stretching) arrive with S2 and add to the same functions.
+  - Rubber Band is GPL, which fits the project's licence (GPL-3.0-or-later).
+- **Envelopes:**
+  - extract an amplitude envelope (with a choice of follower);
+  - impose an envelope;
+  - warp an envelope (scale, invert, exaggerate, smooth);
+  - envelopes as breakpoint data shared with the engine's envelope format.
+- **Analysis:**
+  - statistics in the style of SoX's `stat` (peak, RMS, DC offset, crest factor, clipping);
+  - peak overviews at several zoom levels;
+  - onsets.
+- **Auditioning:**
+  - `(audition s :region … :loop t)` plays a version, or part of it, through the engine once engine plan 3c provides buffers;
+  - until then, it renders to a temporary file and plays it with an external player (`afplay` on macOS, `paplay` or `aplay` on Linux, or one the user configures).
+
+**2. Spectral (S2):** analysis and resynthesis, blur, freeze, time-stretch (phase vocoder, and Paulstretch and NessStretch-style multi-resolution stretching), morph and cross-synthesis, spectral averaging, tracing (keeping the strongest partials), spectral transposition and pitch manipulation, and spectral filtering and editing. The extra window functions of the ExtraWindows quark are added to the engine's window set when this plan needs them (proposed to the engine track, not done here).
+
+**3. The rest (S3 and later):**
+- wavesets (Wishart): repeat, omit, interleave, reshape and substitute zero-crossing cycles;
+- granular: brassage, wrappage and texture, using engine voice pools through the offline render where that fits, and Lisp otherwise;
+- radical reshaping: shred, scrub, and partial reversal.
+
+### Use elsewhere in Nami
+
+- **In the engine:** a sound becomes an engine buffer (when buffers exist): `(sound->buffer s)` sends the rendered version, and the name in `defsound` refers to it in synths.
+- **In patterns:** named sounds can be values in events and lanes (a sample lane in a timeline holds one).
+- **Wavetables:** engine plan 7's `wavetable-from-sample` accepts a sound.
+
+## Plan sequence (in the pattern session's track, after P2)
+
+| Plan | Contents |
+|---|---|
+| **S1. Editing, envelopes, mastering basics** | Versions and evaluation, named sounds, selections and regions, I/O, editing, channels, levels, loudness, limiter, dither, sample-rate conversion (interim), length and pitch changes (good and bad methods), envelopes, analysis, auditioning (external player; engine when 3c exists), stream processes through the harness |
+| **S2. Spectral** | Spectral analysis objects, the spectral families above |
+| **S3. Wavesets, granular, radical** | As listed |
+| *Later* | The visual editor, building on goal 6 |
+
+## Left to the builder
+
+- Internal representation of versions, chunks and caches, within the constraints above.
+- Default crossfade length at region edges, and the default cache budget.
+- Onset-detection details beyond spectral flux with exposed parameters.
+- Function names, except where given above.
+
+## Decisions made while drafting
+
+All of them have been confirmed by the user.
+
+1. Versions are immutable and computed when first needed: piece by piece where an operation allows (local, analyse-then-local and remapping operations), in one go for truly whole-buffer operations; results cached under an LRU budget. *(Confirmed.)*
+2. Storage is f32 by default, with f64 processing; f64 storage on request. *(Confirmed.)*
+3. Long operations run in the background and return futures with progress and cancellation. *(Confirmed.)*
+4. Until engine plan 4's resampler is exported, sample-rate conversion uses libsamplerate at its best quality, reported in the result's metadata. *(Confirmed.)*
+5. Before engine plan 3c, auditioning plays a temporary file through an external player. *(Confirmed.)*
+6. Loudness follows EBU R128, with true-peak measured by oversampling. *(Confirmed.)*
+7. Operations on a region splice back with a short crossfade by default. *(Confirmed.)*

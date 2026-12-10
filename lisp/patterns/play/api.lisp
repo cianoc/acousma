@@ -1,0 +1,267 @@
+(in-package #:nami-play)
+
+;;; The public API, on the global scheduler (*SCHEDULER*).
+
+(defun engine-scheduler ()
+  "A new scheduler, not yet launched, on the engine client's current server.
+Signals PLAY-ERROR when no engine is running."
+  (let ((server engine:*server*))
+    (unless server
+      (error 'play-error
+             :detail "no engine is running: boot it first (the engine client's *SERVER* is NIL)"))
+    (make-scheduler (make-engine-backend server))))
+
+(defun trial-instruments (events)
+  "The distinct instruments named by EVENTS' fields maps."
+  (let ((out '()))
+    (dolist (e events out)
+      (let ((v (event-value e)))
+        (when (fields-p v)
+          (let ((i (field v :instrument)))
+            (when (and i (symbolp i))
+              (pushnew i out))))))))
+
+(defun build-instruments (scheduler instruments)
+  "Builds each of INSTRUMENTS not yet built, in the caller's thread, and builds
+again each one whose build failed before (a success clears the failure). A
+failed build is logged, and the scheduler does not try it again: its notes are
+logged and not sent until a later PLAY-PATTERN builds it."
+  (dolist (i instruments)
+    (handler-case (ensure-built scheduler i :retry-failed t)
+      (contained-error (c)
+        (log-error (scheduler-log scheduler)
+                   (list nil (type-of c) (princ-to-string c)) c)))))
+
+(defun play-on (scheduler name pattern seed &key launch)
+  "PLAY-PATTERN's work on SCHEDULER. The trial runs outside the scheduler's
+lock, so a slow trial never stalls the loop and a pattern function may call
+the public API. The trial's instruments are built before the player is
+published, so the scheduler thread does not build them at the same time.
+The swap beat is the boundary the trial assumed, or a later one if the
+horizon has passed it meanwhile. When LAUNCH, the scheduler's thread is
+started, but only if the trial succeeded and no scheduler became active
+during the trial (a pattern function may itself call PLAY-PATTERN, which
+starts one): then the player goes to that scheduler instead, and SCHEDULER,
+never launched, is dropped with no hook installed and no thread. Returns
+PLAY-PATTERN's values."
+  (let* ((context (make-context :seed seed))
+         (log (scheduler-log scheduler))
+         (start (with-scheduler-lock (scheduler)
+                  (next-boundary (scheduler-horizon scheduler))))
+         (events (handler-case (trial-player pattern start context)
+                   (contained-error (c)
+                     (log-error log (list name (type-of c) (princ-to-string c)) c
+                                :player name)
+                     (return-from play-on (values :kept nil c))))))
+    (when launch
+      ;; Checked under the API lock, which PLAY-PATTERN holds until the launch,
+      ;; so no other scheduler can start in between.
+      (let ((running (sb-thread:with-recursive-lock (*api-lock*)
+                       (active-scheduler))))
+        (when running
+          (setf scheduler running
+                launch nil))))
+    (build-instruments scheduler (trial-instruments events))
+    (let ((swap (with-scheduler-lock (scheduler)
+                  (publish-player (scheduler-players scheduler) name pattern
+                                  (max start (next-boundary (scheduler-horizon scheduler)))
+                                  context))))
+      (when launch
+        (launch-scheduler scheduler))
+      (values :scheduled swap))))
+
+(defun play-pattern (name pattern &key (seed 0))
+  "Plays PATTERN as player NAME, from the first cycle boundary (a multiple of
++CYCLE+ beats) not yet sent; a player already named NAME is replaced there,
+so no onset is played by both versions. SEED is the integer seed of the
+pattern's random choices. The scheduler starts on the engine client's current
+server if it is not running; with no server, PLAY-ERROR is signalled. A
+scheduler started this way runs the trial and the builds first, and its
+beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*.
+
+First PATTERN is queried over one cycle from the boundary (a trial). If that
+fails, the error is logged, any old player goes on unchanged, and the values
+are :KEPT, NIL and the condition. Otherwise every instrument found in the
+trial is built (in the caller's thread, so the scheduler rarely compiles),
+then the player is published, and the values are :SCHEDULED and the swap
+beat: the boundary the trial assumed, or a later one if the scheduler has
+sent past it meanwhile. A new name starts at the swap beat; a replaced
+player plays the old pattern up to it. The trial runs outside the scheduler's
+lock, so a pattern function may call this API. A failed trial does not start
+the scheduler. An instrument whose build fails is only logged: the status is
+still :SCHEDULED, and the notes that use it are not sent but logged, without
+the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
+the instrument builds it again, so after fixing a synthdef, play the pattern
+again.
+
+Each pattern event's value must be a fields map with an :INSTRUMENT, the
+synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
+that note is skipped.
+
+The engine example boots a :NULL engine (no audio device) and plays a tone;
+a new scheduler's first swap beat is 0. The plain one first stops any
+scheduler, then shows the error with no engine.
+
+Examples (engine):
+  (progn
+    (engine:defsynth play-doc-tone ((freq 440))
+      (out 0 (* 1/4 (sin-osc freq))))
+    (let ((server (engine:boot :driver :null)))
+      (unwind-protect
+           (multiple-value-list
+            (play-pattern 'doc-tone (pure (fields :instrument 'play-doc-tone :freq 440))))
+        (shutdown-scheduler)
+        (engine:quit server))))
+  => (:SCHEDULED 0)
+
+Examples:
+  (let ((engine:*server* nil))
+    (shutdown-scheduler)
+    (handler-case (play-pattern 'lead (fields :instrument 'sine :freq 440))
+      (play-error () :no-engine)))
+  => :NO-ENGINE"
+  (sb-thread:with-recursive-lock (*api-lock*)
+    ;; A new scheduler runs the trial and the builds with horizon 0 before its
+    ;; thread starts, so the first player starts at beat 0.
+    (let ((running (active-scheduler)))
+      (play-on (or running (engine-scheduler)) name pattern seed
+               :launch (not running)))))
+
+(defun stop-pattern (name)
+  "Stops player NAME: it renders nothing from the next window not yet sent.
+Notes already sent end with their own frees. Stopping a name that is not
+playing does nothing. Returns NIL.
+
+Examples:
+  (stop-pattern 'nothing-playing)
+  => NIL"
+  (let ((s (active-scheduler)))
+    (when s
+      (with-scheduler-lock (s)
+        (remhash name (scheduler-players s)))))
+  nil)
+
+(defun stop-all-patterns ()
+  "Stops every player, as STOP-PATTERN does. The scheduler keeps running.
+Returns NIL.
+
+Examples:
+  (stop-all-patterns)
+  => NIL"
+  (let ((s (active-scheduler)))
+    (when s
+      (with-scheduler-lock (s)
+        (clrhash (scheduler-players s)))))
+  nil)
+
+(defun pattern-players ()
+  "Returns a list of the names of the players, in no particular order: NIL
+when the scheduler is not running.
+
+Examples:
+  (pattern-players)
+  => NIL"
+  (let ((s (active-scheduler)))
+    (when s
+      (with-scheduler-lock (s)
+        (loop for name being the hash-keys of (scheduler-players s) collect name)))))
+
+(defun pattern-tempo ()
+  "Returns the tempo in beats per minute: the running scheduler's, or the one
+a scheduler will start at (120 by default). Set it with SETF: the new tempo,
+a positive exact rational, applies from the first window not yet sent, so
+notes already sent keep their times. A float signals TIME-NOT-RATIONAL.
+
+Examples:
+  (pattern-tempo)
+  => 120
+  (handler-case (setf (pattern-tempo) 140.0)
+    (time-not-rational () :not-rational))
+  => :NOT-RATIONAL"
+  (let ((s (active-scheduler)))
+    (if s
+        (with-scheduler-lock (s)
+          (transport-bpm (scheduler-transport s)))
+        *tempo*)))
+
+(defun (setf pattern-tempo) (bpm)
+  "Sets the tempo to BPM beats per minute, a positive exact rational, and
+returns BPM. A running scheduler applies it from the first window not yet
+sent; notes already sent keep their times. A scheduler started later begins at
+this tempo. A float signals TIME-NOT-RATIONAL and a non-positive BPM signals
+PATTERN-ERROR, with the tempo unchanged.
+
+Examples:
+  (let ((nami-play::*scheduler* nil) (nami-play::*tempo* 120))
+    (list (setf (pattern-tempo) 90) (pattern-tempo)))
+  => (90 90)
+  (handler-case (setf (pattern-tempo) 0) (pattern-error () :rejected))
+  => :REJECTED"
+  (check-bpm bpm)
+  (let ((s (active-scheduler)))
+    (when s
+      (set-scheduler-tempo s bpm)))
+  (setf *tempo* bpm))
+
+(defun late-count ()
+  "Returns four values from the scheduler (zeros and NIL when none has run):
+LATE, notes sent less than the backend's lead before their onset, or reported
+late by the engine although sent in time; each note counts once. DROPPED,
+notes more than *LOOKAHEAD* past their onset when their window rendered,
+which were not sent. ENGINE-LATE, the engine's :LATE notifications while the
+scheduler ran (a note's play and its free may each send one); each is also
+logged to *LOG*, rate-limited, as an ENGINE-LATE-NOTE, instead of being
+printed by the engine client. MIN-MARGIN, the
+smallest margin of the notes sent, in seconds: onset minus the backend's lead
+minus the time it was sent, negative for a late note; NIL when none was sent.
+The engine backend's lead is the engine's required lead (its device latency
+plus one callback period). A note exactly one
+*LOOKAHEAD* late counts as LATE, not DROPPED. The values of a stopped
+scheduler stay readable until a new one starts.
+
+Examples:
+  (multiple-value-list (late-count))
+  => (0 0 0 NIL)"
+  (let ((s *scheduler*))
+    (if s
+        (with-scheduler-lock (s)
+          (values (scheduler-late s) (scheduler-dropped s) (scheduler-engine-late s)
+                  (scheduler-min-margin s)))
+        (values 0 0 0 nil))))
+
+(defun reset-late-count ()
+  "Sets the three counts of LATE-COUNT to zero and its MIN-MARGIN to NIL.
+Notes sent on time before the reset are still counted late if the engine
+reports them late afterwards. Returns NIL.
+
+Examples:
+  (reset-late-count)
+  => NIL
+  (progn (reset-late-count) (multiple-value-list (late-count)))
+  => (0 0 0 NIL)"
+  (let ((s *scheduler*))
+    (when s
+      (with-scheduler-lock (s)
+        (setf (scheduler-late s) 0
+              (scheduler-dropped s) 0
+              (scheduler-engine-late s) 0
+              (scheduler-min-margin s) nil))))
+  nil)
+
+(defun shutdown-scheduler ()
+  "Stops the scheduler: its thread finishes its step and is joined, the
+players are dropped, and the engine client's notification hook is restored.
+The join waits at most a set time (by default 5 seconds); a thread still busy
+after that (a note or a build that hangs) is logged with a warning and left to
+finish its step, and the scheduler is stopped all the same.
+Notes already sent end with their own frees. Doing it again, or with no
+scheduler, does nothing. Returns NIL.
+
+Examples:
+  (shutdown-scheduler)
+  => NIL"
+  (sb-thread:with-recursive-lock (*api-lock*)
+    (let ((s *scheduler*))
+      (when s
+        (stop-scheduler s))))
+  nil)

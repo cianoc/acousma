@@ -32,7 +32,8 @@
 (defsystem "nami-patterns/tests"
   :description "Parachute tests for nami-patterns."
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-patterns" "nami-patterns/bench" "parachute")
+  :depends-on ("nami-patterns" "nami-patterns/bench" "nami-patterns/doc-tools"
+               "parachute")
   :pathname "tests/"
   :serial t
   :components ((:file "package")
@@ -48,10 +49,31 @@
                (:file "transform-tests")
                (:file "rhythm-tests")
                (:file "generator-tests")
-               (:file "bench-tests"))
+               (:file "bench-tests")
+               (:file "doc-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
   ;; test.sh, which exits nonzero on an error) sees the failure.
   :perform (test-op (o c)
              (let ((report (uiop:symbol-call :parachute :test :nami-patterns/tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
                  (error "nami-patterns/tests failed")))))
+
+(defsystem "nami-patterns/doc-tools"
+  :description "Documentation tooling for nami-patterns: examples as tests, generated reference."
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-patterns")
+  :pathname "tools/"
+  :serial t
+  :components ((:file "doc-tools")
+               (:file "reference")))
+
+(defsystem "nami-patterns/doc-tests"
+  :description "Parachute tests for the nami-patterns documentation tooling."
+  :license "GPL-3.0-or-later"
+  :depends-on ("nami-patterns/doc-tools" "parachute")
+  :pathname "tools/tests/"
+  :components ((:file "doc-tools-tests"))
+  :perform (test-op (o c)
+             (let ((report (uiop:symbol-call :parachute :test :nami-patterns/doc-tests)))
+               (unless (eq (uiop:symbol-call :parachute :status report) :passed)
+                 (error "nami-patterns/doc-tests failed")))))

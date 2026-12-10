@@ -1,0 +1,191 @@
+(in-package #:nami-play/tests)
+
+(defun quiet-log ()
+  (make-rate-limited-log :stream (make-broadcast-stream)))
+
+(defun tone (freq)
+  (nami-patterns:fields :instrument 'sine :freq freq))
+
+(defun boom ()
+  (nami-patterns:pmap (lambda (x) (declare (ignore x)) (error "boom")) (tone 1)))
+
+(defun freqs (backend)
+  (mapcar (lambda (n) (getf (second n) :freq)) (recording-notes backend)))
+
+(defun render-in-windows (table from to step transport backend log &key live)
+  "Renders [FROM, TO) in windows of STEP beats, the last one clipped."
+  (loop for a = from then b
+        for b = (min to (+ a step))
+        while (< a to)
+        sum (nami-play::render-window table a b transport backend log :live live)))
+
+(defun table-with (&rest names-and-patterns)
+  (let ((table (nami-play::make-player-table)))
+    (loop for (name pattern) on names-and-patterns by #'cddr
+          do (nami-play::replace-player table name pattern 0 :log (quiet-log)))
+    table))
+
+(defun install (table name current)
+  "Installs a player directly, for patterns that would fail their trial."
+  (setf (gethash name table)
+        (nami-play::make-player name current nil 0 (nami-patterns:make-context))))
+
+(defun onsets (backend)
+  (mapcar #'third (recording-notes backend)))
+
+(define-test window-seams
+  :parent nami-play/tests
+  (flet ((seams (pattern expected)
+           (let ((whole (make-recording-backend))
+                 (split (make-recording-backend))
+                 (tr (make-transport)))
+             (is = expected
+                 (nami-play::render-window (table-with 'a pattern) 0 8 tr whole (quiet-log)))
+             (is = expected
+                 (render-in-windows (table-with 'a pattern) 0 8 5/7 tr split (quiet-log)))
+             (is = expected (length (recording-notes split)))
+             (is equal (sort (copy-list (recording-notes whole)) #'< :key #'third)
+                 (sort (copy-list (recording-notes split)) #'< :key #'third))
+             (is = expected (length (remove-duplicates (onsets split)))))))
+    (seams (nami-patterns:fast 3 (tone 1)) 6)
+    (seams (nami-patterns:fast 12 (tone 1)) 24)))
+
+(define-test crossing-note-once
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend))
+        (table (table-with 'a (tone 1))))
+    ;; Whole [0, 4) at 120 bpm: one note, from 0 s to 2 s.
+    (is = 1 (render-in-windows table 0 4 1/2 (make-transport) backend (quiet-log)))
+    (is equal '((sine (:freq 1) 0 2)) (recording-notes backend))))
+
+(define-test swap
+  :parent nami-play/tests
+  (let* ((table (nami-play::make-player-table))
+         (log (quiet-log))
+         (tr (make-transport))
+         (backend (make-recording-backend))
+         (a (nami-patterns:fast 2 (tone 1)))
+         (b (nami-patterns:fast 8 (tone 2))))
+    (nami-play::replace-player table 'p a 0 :log log)
+    ;; Seven windows of 3/4 reach 21/4: the horizon is the first beat not sent.
+    (render-in-windows table 0 21/4 3/4 tr backend log)
+    (let ((sent (recording-notes backend)))
+      (is equal '(0 1 2) (onsets backend))
+      (multiple-value-bind (state at) (nami-play::replace-player table 'p b 21/4 :log log)
+        (is eq :scheduled state)
+        (is = 8 at))
+      (render-in-windows table 21/4 12 3/4 tr backend log)
+      (let ((notes (recording-notes backend)))
+        ;; Everything already sent remains.
+        (is equal sent (subseq notes 0 (length sent)))
+        ;; A plays at beats 0 2 4 6 (0 1 2 3 s); B, with onsets every half
+        ;; beat, plays from beat 8 (4 s), though the window [15/2, 33/4) holds
+        ;; both the seam and onsets of B at 15/2, which must not sound.
+        (is equal '(0 1 2 3 4 17/4 9/2 19/4 5 21/4 11/2 23/4) (onsets backend))
+        (is equal '(1 1 1 1 2 2 2 2 2 2 2 2) (freqs backend))
+        (is = 0 (count-if (lambda (n) (and (>= (third n) 4) (= 1 (getf (second n) :freq))))
+                          notes))))))
+
+(define-test trial-fails
+  :parent nami-play/tests
+  (let* ((table (nami-play::make-player-table))
+         (log (quiet-log))
+         (backend (make-recording-backend)))
+    (nami-play::replace-player table 'p (nami-patterns:fast 2 (tone 1)) 0 :log log)
+    (multiple-value-bind (state condition)
+        (nami-play::replace-player table 'p (boom) 4 :log log)
+      (is eq :kept state)
+      (true (typep condition 'error)))
+    (is = 1 (length (log-counts log)))
+    (is = 1 (cdr (first (log-counts log))))
+    (is eq 'p (first (car (first (log-counts log)))))
+    (is = 4 (render-in-windows table 0 8 1 (make-transport) backend log))
+    (is equal '(1 1 1 1) (freqs backend))
+    ;; A new name whose trial fails is not added.
+    (nami-play::replace-player table 'q (boom) 0 :log log)
+    (is = 1 (hash-table-count table))))
+
+(define-test tempo-seam
+  :parent nami-play/tests
+  (let* ((table (table-with 'a (nami-patterns:fast 2 (tone 1))))
+         (tr (make-transport :bpm 120))
+         (backend (make-recording-backend))
+         (log (quiet-log)))
+    (nami-play::render-window table 0 4 tr backend log)
+    (set-transport-bpm tr 60 4)
+    (nami-play::render-window table 4 8 tr backend log)
+    ;; Beats 0-2, 2-4, 4-6, 6-8: contiguous in beats, in seconds at both tempos.
+    (is equal '((sine (:freq 1) 0 1) (sine (:freq 1) 1 2)
+                (sine (:freq 1) 2 4) (sine (:freq 1) 4 6))
+        (recording-notes backend))))
+
+(define-test live-errors-contained
+  :parent nami-play/tests
+  (let ((log (quiet-log))
+        (table (nami-play::make-player-table))
+        (backend (make-recording-backend)))
+    (install table 'q (boom))
+    (install table 'n (nami-patterns:seq (nami-patterns:fields :instrument 'sine :cutoff 1)
+                                         (tone 2)))
+    (install table 'g (tone 3))
+    (is = 2 (nami-play::render-window table 0 4 (make-transport) backend log :live t))
+    (is equal '(2 3) (sort (freqs backend) #'<))
+    (let ((keys (mapcar #'car (log-counts log))))
+      (is = 2 (length keys))
+      (true (member 'q keys :key #'first))
+      (true (member 'n keys :key #'first)))))
+
+(define-test offline-restarts
+  :parent nami-play/tests
+  (let* ((log (quiet-log))
+         (table (table-with 'p (nami-patterns:seq
+                                (nami-patterns:fields :freq 5)
+                                (nami-patterns:fields :instrument 'sine :cutoff 1)
+                                (tone 2))))
+         (backend (make-recording-backend))
+         (seen '()))
+    (fail (nami-play::render-window table 0 4 (make-transport) (make-recording-backend) log)
+          'bad-event)
+    ;; Parachute's IS catches errors itself, so the handler wraps a plain call.
+    (is = 1 (handler-bind ((nami-play:play-error (lambda (c) (push c seen) (skip-event))))
+              (nami-play::render-window table 0 4 (make-transport) backend log)))
+    (is equal '(2) (freqs backend))
+    (is = 2 (length seen))
+    (true (typep (second seen) 'bad-event))
+    (is eq 'p (bad-event-player (second seen)))
+    (true (typep (first seen) 'nami-play:unknown-parameter))
+    (is = 0 (length (log-counts log)))
+    ;; ABORT abandons the window.
+    (is = 0 (handler-bind ((nami-play:play-error (lambda (c) (declare (ignore c)) (abort))))
+              (nami-play::render-window table 0 4 (make-transport)
+                                        (make-recording-backend) log)))
+    ;; A query error is signalled, not logged.
+    (let ((bad (nami-play::make-player-table)))
+      (install bad 'q (boom))
+      (fail (nami-play::render-window bad 0 4 (make-transport) backend log)
+            'nami-patterns:pattern-function-error))))
+
+(define-test bad-event-key-stable
+  :parent nami-play/tests
+  (let ((log (quiet-log))
+        (table (nami-play::make-player-table)))
+    (install table 'p (nami-patterns:fields :freq 5))
+    (is = 0 (render-in-windows table 0 16 4 (make-transport) (make-recording-backend)
+                               log :live t))
+    (is = 1 (length (log-counts log)))
+    (is = 4 (cdr (first (log-counts log))))))
+
+(define-test empty-and-reversed-windows
+  :parent nami-play/tests
+  (let ((log (quiet-log))
+        (backend (make-recording-backend))
+        (table (table-with 'a (tone 1))))
+    (is = 0 (nami-play::render-window table 2 2 (make-transport) backend log))
+    (is = 0 (nami-play::render-window table 2 2 (make-transport) backend log :live t))
+    (is = 0 (length (log-counts log)))
+    (fail (nami-play::render-window table 3 2 (make-transport) backend log)
+          'nami-patterns:bad-span)
+    (fail (nami-play::render-window table 3 2 (make-transport) backend log :live t)
+          'nami-patterns:bad-span)
+    (is = 0 (length (log-counts log)))
+    (is = 0 (length (recording-notes backend)))))
