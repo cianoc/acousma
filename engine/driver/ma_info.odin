@@ -14,7 +14,7 @@ import ma "vendor:miniaudio"
 //   which ma_check_storage checks against the real C sizes and alignments
 //   before anything is opened;
 // - every field access goes through engine/driver/ma_info.c, compiled against
-//   the same miniaudio.h as the library (build/libacousma_ma_info.a, built by
+//   the same miniaudio.h as the library (build/libnami_ma_info.a, built by
 //   `make`).
 // The other miniaudio types Odin names (ma_device_id, ma_device_info) contain
 // no pthread types and have the same sizes in Odin and C on macOS arm64 and
@@ -43,35 +43,35 @@ Ma_Device_Side :: struct {
 	internal_periods:       u32,
 }
 
-foreign import ma_info "../../build/libacousma_ma_info.a"
+foreign import ma_info "../../build/libnami_ma_info.a"
 
 @(default_calling_convention = "c")
 foreign ma_info {
-	@(link_name = "acousma_ma_context_size")
+	@(link_name = "nami_ma_context_size")
 	ma_info_context_size :: proc() -> c.size_t ---
-	@(link_name = "acousma_ma_context_align")
+	@(link_name = "nami_ma_context_align")
 	ma_info_context_align :: proc() -> c.size_t ---
-	@(link_name = "acousma_ma_device_size")
+	@(link_name = "nami_ma_device_size")
 	ma_info_device_size :: proc() -> c.size_t ---
-	@(link_name = "acousma_ma_device_align")
+	@(link_name = "nami_ma_device_align")
 	ma_info_device_align :: proc() -> c.size_t ---
-	@(link_name = "acousma_ma_context_backend")
+	@(link_name = "nami_ma_context_backend")
 	ma_info_context_backend :: proc(ctx: ^ma.context_type) -> ma.backend ---
 	// Opens (does not start) a device: f32, `channels` (0: the device's own),
 	// noFixedSizedCallback; playback also noPreSilencedOutputBuffer and
 	// clipping to [-1, 1]. id nil: the default device. See ma_info.c.
-	@(link_name = "acousma_ma_device_init")
+	@(link_name = "nami_ma_device_init")
 	ma_info_device_init :: proc(ctx: ^ma.context_type, type: ma.device_type, id: ^ma.device_id, channels, sample_rate, period_frames: u32, callback: ma.device_data_proc, user_data: rawptr, device: ^ma.device) -> ma.result ---
 	// A plain field read: safe on the RT thread.
-	@(link_name = "acousma_ma_device_user_data")
+	@(link_name = "nami_ma_device_user_data")
 	ma_info_device_user_data :: proc(device: ^ma.device) -> rawptr ---
-	@(link_name = "acousma_ma_device_set_user_data")
+	@(link_name = "nami_ma_device_set_user_data")
 	ma_info_device_set_user_data :: proc(device: ^ma.device, user_data: rawptr) ---
-	@(link_name = "acousma_ma_device_get_side")
+	@(link_name = "nami_ma_device_get_side")
 	ma_info_device_get_side :: proc(device: ^ma.device, type: ma.device_type, out: ^Ma_Device_Side) ---
-	@(link_name = "acousma_ma_device_info_name")
+	@(link_name = "nami_ma_device_info_name")
 	ma_info_device_info_name :: proc(infos: [^]ma.device_info, i: u32) -> cstring ---
-	@(link_name = "acousma_ma_device_info_id")
+	@(link_name = "nami_ma_device_info_id")
 	ma_info_device_info_id :: proc(infos: [^]ma.device_info, i: u32) -> ^ma.device_id ---
 }
 

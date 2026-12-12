@@ -75,7 +75,7 @@ test_engine_threads_ftz :: proc(t: ^testing.T) {
 	if !aok {return}
 	defer client_close(&api)
 
-	name := fmt.tprintf("/acm-ftz-%d", posix.getpid())
+	name := fmt.tprintf("/nmi-ftz-%d", posix.getpid())
 	core.shm_remove(name)
 	e, ok := engine_start(t, "--shm", name, "--driver", "null")
 	if !ok {return}
@@ -91,7 +91,7 @@ test_engine_threads_ftz :: proc(t: ^testing.T) {
 		}
 		core.shm_remove(name)
 		if sock != "" {os.remove(sock)}
-		os.remove(fmt.tprintf("/tmp/acm-%d.sock", e.p.pid))
+		os.remove(fmt.tprintf("/tmp/nmi-%d.sock", e.p.pid))
 		os.remove(wav)
 	}
 	fields := strings.fields(read_line(e.stdout_r), context.temp_allocator)

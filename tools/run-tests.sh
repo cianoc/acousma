@@ -13,15 +13,15 @@ cd "$(dirname "$0")/.." || exit 1
 ODIN_DEPS='engine client harness fixtures fpenv'
 LISP_DEPS='check-sbcl engine client harness fixtures'
 
-# Runs the Lisp suite NAME (ACOUSMA/TEST-RUN:RUN-NAMED-SUITES, as the
+# Runs the Lisp suite NAME (NAMI-ENGINE/TEST-RUN:RUN-NAMED-SUITES, as the
 # systems' test-op do) after loading SYSTEM; fails if it or the check run
 # after it did not pass, or on any error.
 lisp_suite() {
 	# $SBCL unquoted on purpose: split into the command and its arguments.
 	$SBCL --noinform --non-interactive \
-	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
+	  --eval '(asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))' \
 	  --eval "(handler-case (asdf:load-system \"$1\") (error (e) (format *error-output* \"~&run-tests: ~A~%\" e) (uiop:quit 1)))" \
-	  --eval "(uiop:quit (handler-case (if (uiop:symbol-call :acousma/test-run :run-named-suites \"$2\") 1 0) (error (e) (format *error-output* \"~&run-tests: ~A~%\" e) 1)))"
+	  --eval "(uiop:quit (handler-case (if (uiop:symbol-call :nami-engine/test-run :run-named-suites \"$2\") 1 0) (error (e) (format *error-output* \"~&run-tests: ~A~%\" e) 1)))"
 }
 
 run_suite test-sbcl-guard '' tools/test-sbcl-guard.sh
@@ -37,8 +37,8 @@ for p in $TEST_PKGS; do
 	run_suite "odin $p" "$ODIN_DEPS" $ODIN test "$p" $COLLECTION
 done
 
-run_suite 'lisp acousma/tests' "$LISP_DEPS" lisp_suite acousma/tests acousma/tests
-run_suite 'lisp acousma/measure-tests' "$LISP_DEPS" lisp_suite acousma/measure-tests acousma/measure-tests
-run_suite 'lisp acousma/contract-tests' "$LISP_DEPS" lisp_suite acousma/measure-tests acousma/contract-tests
+run_suite 'lisp nami-engine/tests' "$LISP_DEPS" lisp_suite nami-engine/tests nami-engine/tests
+run_suite 'lisp nami-engine/measure-tests' "$LISP_DEPS" lisp_suite nami-engine/measure-tests nami-engine/measure-tests
+run_suite 'lisp nami-engine/contract-tests' "$LISP_DEPS" lisp_suite nami-engine/measure-tests nami-engine/contract-tests
 
 suite_summary

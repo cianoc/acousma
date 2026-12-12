@@ -1,9 +1,9 @@
-(in-package #:acousma/measure)
+(in-package #:nami-engine/measure)
 
 ;;;; DEFTEST-UGEN, and contract tests generated from ugen metadata
 ;;;; (docs/spec.md, "Contract tests for every ugen"). Both expand into
 ;;;; Parachute tests. Wrappers are built on demand by UGEN-WRAPPER-PATH, into
-;;;; the current synthdef cache (ACOUSMA:*SYNTHDEF-CACHE-DIRECTORY*).
+;;;; the current synthdef cache (NAMI:*SYNTHDEF-CACHE-DIRECTORY*).
 
 ;;; deftest-ugen
 
@@ -15,7 +15,7 @@ ugen and can be bound by MACROLET (not in a locked package)."
                (when (consp form)
                  (let ((head (car form)))
                    (when (and (symbolp head) head (not (keywordp head))
-                              (ac::find-ugen head)
+                              (nami::find-ugen head)
                               (not (special-operator-p head))
                               (not (and (symbol-package head)
                                         (sb-ext:package-locked-p (symbol-package head)))))
@@ -45,18 +45,18 @@ that name within BODY. Wrappers are built on demand."
 
 (defun ugen-param-inputs (ugen)
   "The inputs of UGEN that are parameters of its test wrapper (each input
-with a range; see ACOUSMA::UGEN-TEST-SYNTHDEF), in declaration order."
-  (remove-if-not #'ac::input-range (ac::ugen-inputs (ac::find-ugen ugen))))
+with a range; see NAMI::UGEN-TEST-SYNTHDEF), in declaration order."
+  (remove-if-not #'nami::input-range (nami::ugen-inputs (nami::find-ugen ugen))))
 
 (defun ugen-audio-input-count (ugen)
-  (- (length (ac::ugen-inputs (ac::find-ugen ugen))) (length (ugen-param-inputs ugen))))
+  (- (length (nami::ugen-inputs (nami::find-ugen ugen))) (length (ugen-param-inputs ugen))))
 
 (defun input-keyword (input)
-  (intern (symbol-name (ac::input-name input)) :keyword))
+  (intern (symbol-name (nami::input-name input)) :keyword))
 
 (defun log-uniform-p (input)
   "Frequency-like inputs (units Hz, range above 0) are drawn log-uniformly."
-  (let ((range (ac::input-range input)))
+  (let ((range (nami::input-range input)))
     (and range (equal (getf (rest input) :units) "Hz")
          (plusp (first range)) (< (first range) (second range)))))
 
@@ -70,7 +70,7 @@ log-uniform for frequency-like inputs (LOG-UNIFORM-P), else uniform."
     (loop repeat count
           collect (loop for input in inputs
                         for x = (/ (+ (aref u k) 1d0) 2d0) ; [0, 1)
-                        for range = (ac::input-range input)
+                        for range = (nami::input-range input)
                         do (incf k)
                         append (list (input-keyword input)
                                      (cond ((log-uniform-p input)
@@ -83,12 +83,12 @@ log-uniform for frequency-like inputs (LOG-UNIFORM-P), else uniform."
 parameter moves to a quarter of the way through its range (three quarters
 if that is its default)."
   (loop for input in (ugen-param-inputs ugen)
-        for range = (ac::input-range input)
+        for range = (nami::input-range input)
         when range
           collect (let* ((lo (first range)) (hi (second range))
                          (v (+ lo (* 0.25d0 (- hi lo)))))
                     (list (input-keyword input)
-                          (if (= v (ac::ugen-input-default input))
+                          (if (= v (nami::ugen-input-default input))
                               (+ lo (* 0.75d0 (- hi lo)))
                               v)))))
 
@@ -159,7 +159,7 @@ and the formatted message."
   "Not on an FFT bin at any of the tested rates (the standing rule for spectral checks).")
 
 (defun check-latency (ugen)
-  (let ((latency (ac::ugen-latency (ac::find-ugen ugen)))
+  (let ((latency (nami::ugen-latency (nami::find-ugen ugen)))
         (n (ugen-audio-input-count ugen)))
     (if (zerop n)
         (record-skip 1 ugen "no audio input")
@@ -174,7 +174,7 @@ and the formatted message."
                   onset latency)))))
 
 (defun check-bounded (ugen seed)
-  (let* ((max-output (ac::ugen-max-output (ac::find-ugen ugen)))
+  (let* ((max-output (nami::ugen-max-output (nami::find-ugen ugen)))
          (n (ugen-audio-input-count ugen))
          (frames +bounded-frames+)
          (noise (white-noise frames :seed seed))
@@ -285,7 +285,7 @@ default params, and every ranged parameter moved at sample EVENT-AT."
                                 collect (list event-at param value))))))
 
 (defun check-block-size (ugen seed)
-  (let* ((min (ac::ugen-min-block-size (ac::find-ugen ugen)))
+  (let* ((min (nami::ugen-min-block-size (nami::find-ugen ugen)))
          (a (reference-run ugen seed 64))
          (b (reference-run ugen seed min))
          (i (first-difference a b)))
@@ -294,7 +294,7 @@ default params, and every ranged parameter moved at sample EVENT-AT."
             seed (format-params (reduce #'append (event-params ugen))) min i (and i (aref a i)) (and i (aref b i)))))
 
 (defun check-sample-rate (ugen)
-  (let ((characteristic (ac::ugen-characteristic (ac::find-ugen ugen))))
+  (let ((characteristic (nami::ugen-characteristic (nami::find-ugen ugen))))
     (if (null characteristic)
         (record-skip 4 ugen "no :characteristic")
         (destructuring-bind (kind input) characteristic
@@ -330,11 +330,11 @@ SEED + LANE (an :expand nil input's, SEED)."
         (args '()) (events '()) (inputs '())
         (narrow-args '()) (narrow-events '()) (narrow-inputs '())
         (lane-params '()))
-    (dolist (input (ac::ugen-inputs (ac::find-ugen ugen)))
-      (let ((expands (ac::input-expands-p input)))
-        (if (ac::input-range input)
+    (dolist (input (nami::ugen-inputs (nami::find-ugen ugen)))
+      (let ((expands (nami::input-expands-p input)))
+        (if (nami::input-range input)
             (let* ((key (input-keyword input))
-                   (wide-key (intern (symbol-name (ac::ugen-test-param-name input lane width)) :keyword))
+                   (wide-key (intern (symbol-name (nami::ugen-test-param-name input lane width)) :keyword))
                    (value (getf (if expands params (first draws)) key)))
               (setf lane-params (append lane-params (list key value))
                     narrow-args (append narrow-args (list key value)))
@@ -354,15 +354,15 @@ SEED + LANE (an :expand nil input's, SEED)."
   "The audio inputs of UGEN's wrapper of (LENGTH LANES) lanes, from LANES (SIMD-LANE-RUN
 plists): input by input, lane by lane."
   (let ((k 0))
-    (loop for input in (ac::ugen-inputs (ac::find-ugen ugen))
-          unless (ac::input-range input)
-            append (prog1 (if (ac::input-expands-p input)
+    (loop for input in (nami::ugen-inputs (nami::find-ugen ugen))
+          unless (nami::input-range input)
+            append (prog1 (if (nami::input-expands-p input)
                               (loop for lane in lanes collect (nth k (getf lane :inputs)))
                               (list (nth k (getf (first lanes) :inputs))))
                      (incf k)))))
 
 (defun check-simd (ugen seed)
-  (if (notany #'ac::input-expands-p (ac::ugen-inputs (ac::find-ugen ugen)))
+  (if (notany #'nami::input-expands-p (nami::ugen-inputs (nami::find-ugen ugen)))
       (record-skip 5 ugen "no input expands, so the wrapper is one channel at any width")
       (let ((frames +simd-frames+))
         (dolist (width +simd-widths+)
@@ -407,7 +407,7 @@ plists): input by input, lane by lane."
 (defun run-contract-checks (ugen seed)
   "Runs the contract checks of UGEN (a symbol, matched by name) in order,
 recording results in the current Parachute test."
-  (unless (ac::find-ugen ugen)
+  (unless (nami::find-ugen ugen)
     (error "No ugen named ~S is defined." ugen))
   (let ((*sample-rate* 48000)
         (*block-size* 64))
@@ -420,7 +420,7 @@ recording results in the current Parachute test."
     (check-determinism ugen seed)))
 
 (defun registered-ugen-names ()
-  (sort (loop for u being the hash-values of ac::*ugens* collect (ac::ugen-name u))
+  (sort (loop for u being the hash-values of nami::*ugens* collect (nami::ugen-name u))
         #'string< :key #'symbol-name))
 
 (defmacro define-contract-tests (&key (ugens :all) (seed 1))
@@ -437,7 +437,7 @@ parameters and the seed."
   (check-type seed integer)
   (let ((names (if (eq ugens :all) (registered-ugen-names) ugens)))
     (dolist (name names)
-      (unless (ac::find-ugen name)
+      (unless (nami::find-ugen name)
         (error "define-contract-tests: no ugen named ~S." name)))
     `(progn
        ,@(loop for name in names

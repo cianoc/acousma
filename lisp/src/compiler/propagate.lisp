@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Propagation: redefining a ugen rebuilds everything that uses it (spec,
 ;;;; "Updating ugens and synthdefs while running").

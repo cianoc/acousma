@@ -6,12 +6,12 @@
 ;;;; the output latency L is right. It opens audio devices, so it is not part
 ;;;; of `make test`; run it with `make test-loopback` (macOS only for now).
 
-(defpackage #:acousma/loopback-tests
+(defpackage #:nami-engine/loopback-tests
   (:use #:cl #:parachute)
-  (:local-nicknames (#:ac #:acousma) (#:bt2 #:bordeaux-threads-2)
-                    (#:at #:acousma/tests)))
+  (:local-nicknames (#:bt2 #:bordeaux-threads-2)
+                    (#:at #:nami-engine/tests)))
 
-(in-package #:acousma/loopback-tests)
+(in-package #:nami-engine/loopback-tests)
 
 (defparameter *loopback-device* "BlackHole 2ch"
   "The --device name for both the engine (playback) and the probe (capture).")
@@ -27,14 +27,14 @@
 (defmacro with-scratch-synthdef-cache ((var) &body body)
   `(let* ((,var (merge-pathnames (format nil "build/test-loopback-synthdefs-~D/"
                                          (cffi:foreign-funcall "getpid" :int))
-                                 (ac:repository-root)))
-          (ac:*synthdef-cache-directory* ,var))
+                                 (nami:repository-root)))
+          (nami:*synthdef-cache-directory* ,var))
      (unwind-protect (progn ,@body)
        (uiop:delete-directory-tree ,var :validate t :if-does-not-exist :ignore))))
 
 (defun define-click ()
   ;; One sample of 1.0 when started at sample n and freed at n + 1.
-  (ac:defsynth click () (out 0 1)))
+  (nami:defsynth click () (out 0 1)))
 
 ;;; The arithmetic (pure)
 
@@ -95,10 +95,10 @@ WINDOW-NS, or NIL. Each onset matches at most one prediction."
     (let ((wav (at::scratch-wav "loopback-click")))
       (unwind-protect
            (progn
-             (ac:render-offline (lambda ()
-                                  (let ((node (ac:play 'click :at (/ 1000 48000))))
-                                    (ac:free node :at (/ 1001 48000))))
-                                wav :duration (ac:samples 2048))
+             (nami:render-offline (lambda ()
+                                  (let ((node (nami:play 'click :at (/ 1000 48000))))
+                                    (nami:free node :at (/ 1001 48000))))
+                                wav :duration (nami:samples 2048))
              (let* ((ch0 (first (at::read-wav wav)))
                     (nonzero (loop for i below (length ch0)
                                    unless (zerop (aref ch0 i)) collect i)))
@@ -111,7 +111,7 @@ WINDOW-NS, or NIL. Each onset matches at most one prediction."
 (defstruct probe process thread (lock (bt2:make-lock :name "loopback probe")) ready onsets)
 
 (defun probe-path ()
-  (merge-pathnames "build/loopback-probe" (ac:repository-root)))
+  (merge-pathnames "build/loopback-probe" (nami:repository-root)))
 
 (defun start-probe (device)
   "Starts build/loopback-probe on DEVICE and waits (up to 5 s) for READY.
@@ -164,8 +164,8 @@ Its stderr goes to ours."
 
 (defun read-timing (server)
   "The engine's timing record, read as NOW reads it."
-  (bt2:with-lock-held ((ac::server-timing-lock server))
-    (ac::%ac-timing (ac::server-handle server))))
+  (bt2:with-lock-held ((nami::server-timing-lock server))
+    (nami::%ac-timing (nami::server-handle server))))
 
 (define-test loopback-latency
   (define-click)
@@ -173,36 +173,36 @@ Its stderr goes to ours."
     (let ((probe nil)
           (lock (bt2:make-lock :name "loopback test"))
           (late '())
-          (old-hook ac:*notification-hook*))
+          (old-hook nami:*notification-hook*))
       (unwind-protect
            (progn
-             (ac:boot :driver :miniaudio :device *loopback-device*)
-             (setf ac:*notification-hook*
+             (nami:boot :driver :miniaudio :device *loopback-device*)
+             (setf nami:*notification-hook*
                    (lambda (n)
                      (when (eq (first n) :late)
                        (bt2:with-lock-held (lock) (push n late)))))
              (setf probe (start-probe *loopback-device*))
              (sleep 0.3)                ; the engine rendering, the probe capturing
              ;; Build and load the synthdef first, so no PLAY waits for a build.
-             (let ((server ac::*server*))
-               (bt2:with-lock-held ((ac::server-load-lock server))
-                 (ac::ensure-synthdef-loaded server (ac::find-synthdef 'click))))
-             (let* ((server ac::*server*)
+             (let ((server nami::*server*))
+               (bt2:with-lock-held ((nami::server-load-lock server))
+                 (nami::ensure-synthdef-loaded server (nami::find-synthdef 'click))))
+             (let* ((server nami::*server*)
                     ;; Rational, so T = n / sr is exactly sample n (the wire
                     ;; time is floor(T × sr)).
-                    (sr (rational (ac::server-sample-rate server)))
-                    (block-size (ac::server-block-size server))
-                    (n0 (ceiling (* (+ (ac:now) *lead*) sr)))
+                    (sr (rational (nami::server-sample-rate server)))
+                    (block-size (nami::server-block-size server))
+                    (n0 (ceiling (* (+ (nami:now) *lead*) sr)))
                     (step (round (* *click-spacing* sr)))
                     (ns (loop for i below *clicks* collect (+ n0 (* i step))))
                     (predictions '()))
                ;; Schedule every click (sample-exact: T = n / sr, a rational).
                (dolist (n ns)
-                 (let ((node (ac:play 'click :at (/ n sr))))
-                   (ac:free node :at (/ (1+ n) sr))))
+                 (let ((node (nami:play 'click :at (/ n sr))))
+                   (nami:free node :at (/ (1+ n) sr))))
                ;; Predict each click from a timing record read shortly before it.
                (dolist (n ns)
-                 (loop while (< (ac:now) (- (/ n sr) 0.15)) do (sleep 0.01))
+                 (loop while (< (nami:now) (- (/ n sr) 0.15)) do (sleep 0.01))
                  (push (predicted-arrival-ns (read-timing server) n sr) predictions))
                (setf predictions (nreverse predictions))
                (sleep (+ *click-spacing* 0.2)) ; the last click arrives and is reported
@@ -239,6 +239,6 @@ Its stderr goes to ours."
                  (force-output)
                  (is = *clicks* (length errors) "clicks captured")
                  (false (bt2:with-lock-held (lock) late) "late notifications"))))
-        (setf ac:*notification-hook* old-hook)
+        (setf nami:*notification-hook* old-hook)
         (when probe (stop-probe probe))
-        (ac:quit)))))
+        (nami:quit)))))

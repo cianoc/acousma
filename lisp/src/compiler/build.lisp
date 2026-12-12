@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Content hash, Odin build and the library cache.
 ;;;;
@@ -20,7 +20,7 @@
 
 (defvar *synthdef-cache-directory* nil
   "Where built synthdef libraries are cached, one subdirectory per hash.
-NIL means (uiop:xdg-cache-home \"acousma\" \"synthdefs\").")
+NIL means (uiop:xdg-cache-home \"nami\" \"synthdefs\").")
 
 (defvar *extra-odin-flags* '()
   "Flags appended to the odin build command line; not part of the hash (for tests).")
@@ -256,7 +256,7 @@ binding only and the global values' snapshot is untouched. At most
 *BUILD-ENVIRONMENTS-LOCK*, by READ-BUILD-ENVIRONMENT, and an entry only when
 something in it changed, so a memoized hash computed under it stays valid.")
 
-(defvar *build-environments-lock* (bt2:make-lock :name "acousma build environments"))
+(defvar *build-environments-lock* (bt2:make-lock :name "nami build environments"))
 
 (defvar *build-environment-read-hook* nil
   "Test only: NIL, or a function of no arguments called at the start of every
@@ -310,7 +310,7 @@ builds, by BOOT and by REFRESH-BUILD-ENVIRONMENT."
                :flags-text (uiop:read-file-string flags-file :external-format :utf-8)
                :odin-path path
                :odin-version (odin-version :path path :recheck recheck-odin)
-               :cache-home (uiop:xdg-cache-home "acousma" "synthdefs"))))
+               :cache-home (uiop:xdg-cache-home "nami" "synthdefs"))))
     (bt2:with-lock-held (*build-environments-lock*)
       (setf *build-environment-warned* '())
       (let ((old (find-build-environment)))
@@ -331,7 +331,7 @@ is not repeated); a build signals the error. Returns the current snapshot,
 or NIL.
 
 Example, with no Odin on the PATH, two definitions warn once:
-  (defsynth a () (out 0 0d0))   ; WARNING: Acousma could not read ...
+  (defsynth a () (out 0 0d0))   ; WARNING: Nami could not read ...
   (defsynth b () (out 0 0d0))   ; no further warning"
   (handler-case (read-build-environment)
     (error (e)
@@ -340,7 +340,7 @@ Example, with no Odin on the PATH, two definitions warn once:
           (when (bt2:with-lock-held (*build-environments-lock*)
                   (unless (member message *build-environment-warned* :test #'string=)
                     (push message *build-environment-warned*)))
-            (warn "Acousma could not read the build environment, so it keeps the one read before ~
+            (warn "Nami could not read the build environment, so it keeps the one read before ~
 (builds will signal if it is still unreadable then): ~A" message))))
       (find-build-environment))))
 
@@ -378,7 +378,7 @@ Example, after editing tools/odin-flags-darwin:
   (refresh-build-environment)
   => (:FLAGS-FILE #P\"/.../tools/odin-flags-darwin\" :FLAGS \"-o:speed...\"
       :ODIN-PATH \"odin\" :ODIN-VERSION \"dev-2026-12:709b1cf51\"
-      :CACHE-DIRECTORY #P\"/Users/me/.cache/acousma/synthdefs/\")
+      :CACHE-DIRECTORY #P\"/Users/me/.cache/nami/synthdefs/\")
   (play 'test-tone)   ; built with the new flags, then played"
   (build-environment-plist (read-build-environment :recheck-odin t)))
 
@@ -494,7 +494,7 @@ the hash and the snapshot it was computed under."
 
 (defun synthdef-cache-directory (&optional (env (current-build-environment)))
   "The cache directory: *SYNTHDEF-CACHE-DIRECTORY*, else the default one of the
-build environment ENV (the XDG cache home's acousma/synthdefs/)."
+build environment ENV (the XDG cache home's nami/synthdefs/)."
   (uiop:ensure-directory-pathname
    (or *synthdef-cache-directory* (build-environment-cache-home env))))
 
@@ -544,11 +544,11 @@ the pid keeps it apart from other processes sharing the cache."
 
 ;;; Concurrency statistics: how many `odin build` runs are in flight.
 
-(defvar *build-running-lock* (bt2:make-lock :name "acousma build statistics"))
+(defvar *build-running-lock* (bt2:make-lock :name "nami build statistics"))
 (defvar *build-running* 0)
 (defvar *build-max-running* 0)
 
-(defvar *build-running-cv* (bt2:make-condition-variable :name "acousma build slots"))
+(defvar *build-running-cv* (bt2:make-condition-variable :name "nami build slots"))
 
 (defun note-build-started (limit)
   "Waits until fewer than LIMIT `odin build` runs are in flight in this

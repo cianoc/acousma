@@ -1,4 +1,4 @@
-(in-package #:acousma/measure)
+(in-package #:nami-engine/measure)
 
 ;;; Export: NumPy .npy and WAV. Planar vectors in.
 

@@ -19,11 +19,11 @@ jobs:
       # The Odin and SBCL downloads and Quicklisp, by version.
       - uses: actions/cache@v6
         with:
-          path: ~/acousma-tools
+          path: ~/nami-tools
           key: tools-${{ runner.os }}-odin-${{ steps.versions.outputs.odin }}-sbcl-${{ steps.versions.outputs.sbcl }}-${{ hashFiles('tools/ci-setup.sh') }}
       - name: Install toolchain
         run: |
-          tools/ci-setup.sh "$HOME/acousma-tools"
-          cat "$HOME/acousma-tools/path" >> "$GITHUB_PATH"
+          tools/ci-setup.sh "$HOME/nami-tools"
+          cat "$HOME/nami-tools/path" >> "$GITHUB_PATH"
       - run: make
       - run: make test

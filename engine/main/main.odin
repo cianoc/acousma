@@ -12,11 +12,11 @@ import "engine:core"
 import "engine:driver"
 import "engine:fpenv"
 
-// acousma-engine: the engine process. A client (the Lisp library through the C
+// nami-engine: the engine process. A client (the Lisp library through the C
 // client library) starts it, reads one line from its stdout, and talks to it
 // through the shared region (see core/shm.odin):
 //
-//   acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64]
+//   nami-engine [--shm NAME] [--sample-rate 48000] [--block-size 64]
 //                  [--outputs 2] [--driver null|miniaudio] [--device NAME]
 //                  [--report-latency FRAMES] [--report-period FRAMES|none]
 //
@@ -33,8 +33,8 @@ import "engine:fpenv"
 // reads the adapter's health counters (one Device_Counters, owned by run, which
 // the adapter writes and the Control reads); the null driver's stay zero.
 //
-// On start it creates the shm object NAME (default /acm-<pid>; never reuses an
-// existing one), binds a Unix datagram socket at /tmp/acm-<pid>.sock and prints
+// On start it creates the shm object NAME (default /nmi-<pid>; never reuses an
+// existing one), binds a Unix datagram socket at /tmp/nmi-<pid>.sock and prints
 // exactly one line to stdout, `READY <shm-name> <socket-path>`. All
 // diagnostics go to stderr. It serves until QUIT (replies OK, exits 0), until
 // stdin closes (the parent died or let go; exits 0) or until SIGTERM/SIGINT
@@ -80,7 +80,7 @@ MAX_OUTPUTS :: 1024
 POLL_TIMEOUT_MS :: 10
 
 Options :: struct {
-	shm_name:    string, // "" = /acm-<pid>
+	shm_name:    string, // "" = /nmi-<pid>
 	sample_rate: f64,
 	block_size:  int,
 	outputs:     int,
@@ -105,10 +105,10 @@ Server :: struct {
 g_server: ^Server
 g_signal: i32 // atomic; the signal that asked us to stop, or 0
 
-USAGE :: "usage: acousma-engine [--shm NAME] [--sample-rate 48000] [--block-size 64] [--outputs 2] [--driver null|miniaudio] [--device NAME] [--report-latency FRAMES] [--report-period FRAMES|none]\n"
+USAGE :: "usage: nami-engine [--shm NAME] [--sample-rate 48000] [--block-size 64] [--outputs 2] [--driver null|miniaudio] [--device NAME] [--report-latency FRAMES] [--report-period FRAMES|none]\n"
 
 eprintf :: proc(format: string, args: ..any) {
-	fmt.eprintf("acousma-engine: ")
+	fmt.eprintf("nami-engine: ")
 	fmt.eprintf(format, ..args)
 	fmt.eprintln()
 }
@@ -219,8 +219,8 @@ run :: proc() -> int {
 	if !ok {return 1}
 
 	pid := int(posix.getpid())
-	name := opts.shm_name if opts.shm_name != "" else fmt.aprintf("/acm-%d", pid)
-	sock_path := fmt.aprintf("/tmp/acm-%d.sock", pid)
+	name := opts.shm_name if opts.shm_name != "" else fmt.aprintf("/nmi-%d", pid)
+	sock_path := fmt.aprintf("/tmp/nmi-%d.sock", pid)
 
 	// 1. Shared region. Created exclusively: an existing name is an error.
 	layout := core.shm_layout()

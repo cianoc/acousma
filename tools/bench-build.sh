@@ -18,22 +18,22 @@ SBCL="${SBCL:-sbcl}"
 OUT="$CACHE.log"
 status=0
 "$SBCL" --noinform --non-interactive \
-  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
-  --eval '(asdf:load-system :acousma)' \
+  --eval '(asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))' \
+  --eval '(asdf:load-system :nami-engine)' \
   --eval "(defparameter cl-user::*cache* \"$CACHE/\")" \
   --eval '
-(let ((ac:*synthdef-cache-directory* (pathname cl-user::*cache*)))
-  (handler-bind ((ac:single-float-literal (function muffle-warning)))
-    (ac:defsynth bench-empty ()
+(let ((nami:*synthdef-cache-directory* (pathname cl-user::*cache*)))
+  (handler-bind ((nami:single-float-literal (function muffle-warning)))
+    (nami:defsynth bench-empty ()
       (out 0 0d0))
-    (ac:defsynth test-tone ((freq 220) (cutoff 1000) (q 0.707) (amp 0.25))
+    (nami:defsynth test-tone ((freq 220) (cutoff 1000) (q 0.707) (amp 0.25))
       (out 0 (list (* amp (lpf (saw freq) cutoff q))
                    (* amp (lpf (saw freq) cutoff q))))))
-  (flet ((best (name label &optional (fn (function ac:build-synthdef)))
+  (flet ((best (name label &optional (fn (function nami:build-synthdef)))
            (let ((best nil))
              (dotimes (i 5)
-               (uiop:delete-directory-tree ac:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
-               (ensure-directories-exist ac:*synthdef-cache-directory*)
+               (uiop:delete-directory-tree nami:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
+               (ensure-directories-exist nami:*synthdef-cache-directory*)
                (let ((start (get-internal-real-time)))
                  (funcall fn name)
                  (let ((ms (round (* 1000 (- (get-internal-real-time) start))
@@ -44,23 +44,23 @@ status=0
     (best (quote bench-empty) "empty")
     (let ((plain (best (quote test-tone) "test-tone"))
           (batched (best (quote test-tone) nil
-                         (lambda (name) (ac::%build-batch (list name) :block-size 64)))))
+                         (lambda (name) (nami::%build-batch (list name) :block-size 64)))))
       (format t "single evaluation: plain ~D ms, batched ~D ms~%" plain batched)))
   ;; 20 distinct synthdefs: test-tone scaled by 20 different constants.
   (let ((names (loop for i from 1 to 20
                      for name = (intern (format nil "BENCH-TONE-~D" i) :cl-user)
-                     do (eval `(ac:defsynth ,name ((freq 220d0) (cutoff 1000d0) (q 0.707d0) (amp 0.25d0))
+                     do (eval `(nami:defsynth ,name ((freq 220d0) (cutoff 1000d0) (q 0.707d0) (amp 0.25d0))
                                  (out 0 (list (* ,(* 0.05d0 i) amp (lpf (saw freq) cutoff q))
                                               (* ,(* 0.05d0 i) amp (lpf (saw freq) cutoff q))))))
                      collect name))
-        (auto (ac:resolve-compile-jobs (ac:profile-setting :compile-jobs))))
+        (auto (nami:resolve-compile-jobs (nami:profile-setting :compile-jobs))))
     (flet ((run (jobs label)
              (let ((best nil))
                (dotimes (i 3)
-                 (uiop:delete-directory-tree ac:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
-                 (ensure-directories-exist ac:*synthdef-cache-directory*)
+                 (uiop:delete-directory-tree nami:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
+                 (ensure-directories-exist nami:*synthdef-cache-directory*)
                  (let ((start (get-internal-real-time)))
-                   (ac::build-synthdefs-separately names :jobs jobs)
+                   (nami::build-synthdefs-separately names :jobs jobs)
                    (let ((ms (round (* 1000 (- (get-internal-real-time) start))
                                     internal-time-units-per-second)))
                      (setf best (if best (min best ms) ms)))))
@@ -68,10 +68,10 @@ status=0
       (run 1 "20 synthdefs, 1 job")
       (let ((best nil))
         (dotimes (i 3)
-          (uiop:delete-directory-tree ac:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
-          (ensure-directories-exist ac:*synthdef-cache-directory*)
+          (uiop:delete-directory-tree nami:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
+          (ensure-directories-exist nami:*synthdef-cache-directory*)
           (let ((start (get-internal-real-time)))
-            (ac::%build-batch names :block-size 64)
+            (nami::%build-batch names :block-size 64)
             (let ((ms (round (* 1000 (- (get-internal-real-time) start))
                              internal-time-units-per-second)))
               (setf best (if best (min best ms) ms)))))
@@ -79,18 +79,18 @@ status=0
       ;; The 20 split into AUTO batches, built at once (BUILD-SYNTHDEFS :SPLIT T).
       (let ((best nil))
         (dotimes (i 3)
-          (uiop:delete-directory-tree ac:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
-          (ensure-directories-exist ac:*synthdef-cache-directory*)
+          (uiop:delete-directory-tree nami:*synthdef-cache-directory* :validate t :if-does-not-exist :ignore)
+          (ensure-directories-exist nami:*synthdef-cache-directory*)
           (let ((start (get-internal-real-time)))
-            (ac:build-synthdefs names :block-size 64 :jobs auto :split t)
+            (nami:build-synthdefs names :block-size 64 :jobs auto :split t)
             (let ((ms (round (* 1000 (- (get-internal-real-time) start))
                              internal-time-units-per-second)))
               (setf best (if best (min best ms) ms)))))
         (format t "rebuild 20, batched in ~D parallel batches: ~D ms~%" (min auto 20) best))
-      (let ((ac::*build-qos* :utility))
+      (let ((nami::*build-qos* :utility))
         (run auto (format nil "20 synthdefs, ~D jobs~A" auto #+darwin " (utility)" #-darwin "")))
       #+darwin
-      (let ((ac::*build-qos* :background))
+      (let ((nami::*build-qos* :background))
         (run auto (format nil "20 synthdefs, ~D jobs (background)" auto))))))' \
   --eval '(uiop:quit 0)' > "$OUT" 2>&1 || status=$?
 if [ "$status" -ne 0 ]; then

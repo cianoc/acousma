@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Times, and playing nodes: PLAY, SET-PARAM, FREE and NOW.
 ;;;;
@@ -109,7 +109,7 @@ is the speaker time WIRE-TIME sends), and NIL as CURRENT (see CLIENT-TIME)."
 
 (defun current-server (server)
   (unless server
-    (error "No Acousma server is running (call ~S first)." 'boot))
+    (error "No Nami server is running (call ~S first)." 'boot))
   (unless (server-alive-p server)
     (error 'engine-gone :pid (server-pid server)))
   server)
@@ -164,7 +164,7 @@ SERVER-SEND-LOCK)."
                      (unless handle (error 'engine-gone :pid (server-pid server)))
                      (%ac-timing handle)))))
     (unless timing
-      (error "Cannot read the Acousma engine's timing record."))
+      (error "Cannot read the Nami engine's timing record."))
     (now-at server timing (%ac-host-now-ns))))
 
 (defun client-time-at (server timing host-now)
@@ -200,7 +200,7 @@ the SCHEDULE-SECONDS of (SAMPLES position); on a device it is a double."
                     (unless handle (error 'engine-gone :pid (server-pid server)))
                     (%ac-timing handle)))))
     (unless timing
-      (error "Cannot read the Acousma engine's timing record."))
+      (error "Cannot read the Nami engine's timing record."))
     (client-time-at server timing (%ac-host-now-ns))))
 
 ;;; Parameters

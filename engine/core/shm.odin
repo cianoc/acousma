@@ -21,11 +21,11 @@ import "core:sys/posix"
 // every other field: a client that sees SHM_MAGIC (acquire) sees a complete
 // region. Offsets are stored in the header so a client never computes them.
 //
-// Names: "/acm-<pid>" by default. macOS limits POSIX shm names to 31
+// Names: "/nmi-<pid>" by default. macOS limits POSIX shm names to 31
 // characters (PSHMNAMLEN), leading slash included; shm_name_valid enforces
 // that and a single leading slash on every platform.
 
-SHM_MAGIC :: u32(0x314D4341) // "ACM1" little-endian
+SHM_MAGIC :: u32(0x31494D4E) // "NMI1" little-endian
 SHM_RING_BYTES :: u64(1 << 20) // data bytes per ring
 SHM_NAME_MAX :: 31
 SHM_ALIGN :: 64

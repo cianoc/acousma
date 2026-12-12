@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; The built-in ugens, written with DEFUGEN (defugen.lisp). Each comment
 ;;;; states the equations in the operation order that both the body and the

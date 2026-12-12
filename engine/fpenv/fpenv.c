@@ -12,14 +12,14 @@
 
 #if defined(__aarch64__)
 
-#define ACOUSMA_FTZ_BITS (UINT64_C(1) << 24)
+#define NAMI_FTZ_BITS (UINT64_C(1) << 24)
 
-static inline uint64_t acousma_read_env(void) {
+static inline uint64_t nami_read_env(void) {
 	uint64_t v;
 	__asm__ volatile("mrs %0, fpcr" : "=r"(v));
 	return v;
 }
-static inline void acousma_write_env(uint64_t v) {
+static inline void nami_write_env(uint64_t v) {
 	__asm__ volatile("msr fpcr, %0\n\tisb" : : "r"(v));
 }
 
@@ -27,37 +27,37 @@ static inline void acousma_write_env(uint64_t v) {
 
 #include <xmmintrin.h>
 
-#define ACOUSMA_FTZ_BITS ((UINT64_C(1) << 15) | (UINT64_C(1) << 6))
+#define NAMI_FTZ_BITS ((UINT64_C(1) << 15) | (UINT64_C(1) << 6))
 
-static inline uint64_t acousma_read_env(void) { return _mm_getcsr(); }
-static inline void acousma_write_env(uint64_t v) { _mm_setcsr((unsigned int)v); }
+static inline uint64_t nami_read_env(void) { return _mm_getcsr(); }
+static inline void nami_write_env(uint64_t v) { _mm_setcsr((unsigned int)v); }
 
 #else
-#error "acousma fpenv: unsupported architecture (arm64 and x86-64 only)"
+#error "nami fpenv: unsupported architecture (arm64 and x86-64 only)"
 #endif
 
 // Sets flush-to-zero (and denormals-are-zero on x86-64); returns the previous
-// mode for acousma_fp_restore.
-uint64_t acousma_fp_enable_ftz(void) {
-	uint64_t old = acousma_read_env();
-	if ((old & ACOUSMA_FTZ_BITS) != ACOUSMA_FTZ_BITS) acousma_write_env(old | ACOUSMA_FTZ_BITS);
+// mode for nami_fp_restore.
+uint64_t nami_fp_enable_ftz(void) {
+	uint64_t old = nami_read_env();
+	if ((old & NAMI_FTZ_BITS) != NAMI_FTZ_BITS) nami_write_env(old | NAMI_FTZ_BITS);
 	return old;
 }
 
 // Clears flush-to-zero (and denormals-are-zero on x86-64); returns the previous
-// mode for acousma_fp_restore. Everything else in the environment is kept.
-uint64_t acousma_fp_disable_ftz(void) {
-	uint64_t old = acousma_read_env();
-	if ((old & ACOUSMA_FTZ_BITS) != 0) acousma_write_env(old & ~ACOUSMA_FTZ_BITS);
+// mode for nami_fp_restore. Everything else in the environment is kept.
+uint64_t nami_fp_disable_ftz(void) {
+	uint64_t old = nami_read_env();
+	if ((old & NAMI_FTZ_BITS) != 0) nami_write_env(old & ~NAMI_FTZ_BITS);
 	return old;
 }
 
-// Restores a mode returned by acousma_fp_enable_ftz.
-void acousma_fp_restore(uint64_t old) {
-	if (acousma_read_env() != old) acousma_write_env(old);
+// Restores a mode returned by nami_fp_enable_ftz.
+void nami_fp_restore(uint64_t old) {
+	if (nami_read_env() != old) nami_write_env(old);
 }
 
 // 1 if the calling thread flushes subnormals to zero (all of the mode's bits set).
-int acousma_fp_ftz_enabled(void) {
-	return (acousma_read_env() & ACOUSMA_FTZ_BITS) == ACOUSMA_FTZ_BITS;
+int nami_fp_ftz_enabled(void) {
+	return (nami_read_env() & NAMI_FTZ_BITS) == NAMI_FTZ_BITS;
 }

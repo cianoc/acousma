@@ -9,7 +9,7 @@ import "core:thread"
 
 @(private = "file")
 test_shm_name :: proc(tag: string) -> string {
-	return fmt.tprintf("/acm-t%s%d", tag, posix.getpid())
+	return fmt.tprintf("/nmi-t%s%d", tag, posix.getpid())
 }
 
 @(test)
@@ -56,9 +56,9 @@ test_shm_remove_and_attach_missing :: proc(t: ^testing.T) {
 
 @(test)
 test_shm_name_validation :: proc(t: ^testing.T) {
-	ok, _ := shm_name_valid("/acm-123")
+	ok, _ := shm_name_valid("/nmi-123")
 	testing.expect(t, ok)
-	ok, _ = shm_name_valid("acm-123")
+	ok, _ = shm_name_valid("nmi-123")
 	testing.expect(t, !ok, "leading slash required")
 	ok, _ = shm_name_valid("/")
 	testing.expect(t, !ok, "empty name after the slash")

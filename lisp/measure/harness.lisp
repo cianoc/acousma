@@ -1,7 +1,7 @@
-(in-package #:acousma/measure)
+(in-package #:nami-engine/measure)
 
 ;;;; Bindings to the offline synthdef harness (harness/harness.odin,
-;;;; build/libacousma_harness.<ext>): it loads a synthdef library and runs it
+;;;; build/libnami_harness.<ext>): it loads a synthdef library and runs it
 ;;;; directly, block by block, as the engine would, with no engine process
 ;;;; and no audio device.
 ;;;;
@@ -12,12 +12,12 @@
 ;;;; foreign functions are called through pointers looked up at load.
 
 (defvar *harness-library-path* nil
-  "The harness library. NIL means build/libacousma_harness.<ext> under the repository.")
+  "The harness library. NIL means build/libnami_harness.<ext> under the repository.")
 
 (defun harness-library-path ()
   (or *harness-library-path*
-      (merge-pathnames (format nil "build/libacousma_harness.~A" (ac:shared-library-extension))
-                       (ac:repository-root))))
+      (merge-pathnames (format nil "build/libnami_harness.~A" (nami:shared-library-extension))
+                       (nami:repository-root))))
 
 (define-condition harness-error (error)
   ((message :initarg :message :reader harness-error-message))
@@ -45,7 +45,7 @@ Every function here calls it, so calling it directly is never required."
   (let ((path (uiop:native-namestring (harness-library-path))))
     (unless (equal path *harness-library*)
       (unless (probe-file path)
-        (harness-error "Acousma harness library ~A not found (run `make harness`, or set ~S)."
+        (harness-error "Nami harness library ~A not found (run `make harness`, or set ~S)."
                        path '*harness-library-path*))
       (unload-harness-library)
       (sb-alien:load-shared-object path :dont-save t)
@@ -54,7 +54,7 @@ Every function here calls it, so calling it directly is never required."
         (let ((p (cffi:foreign-symbol-pointer name)))
           (when (or (null p) (cffi:null-pointer-p p))
             (unload-harness-library)
-            (harness-error "Acousma harness library ~A has no symbol ~A." path name))
+            (harness-error "Nami harness library ~A has no symbol ~A." path name))
           (setf (gethash name *harness-symbols*) p))))
     path))
 
@@ -223,11 +223,11 @@ foreign pointer ARRAY."
 
 (defun arg-double (value param)
   "VALUE, a parameter value, as a double by the path PLAY uses
-(ACOUSMA::REAL-TO-DOUBLE): a single float becomes the double of its printed
+(NAMI::REAL-TO-DOUBLE): a single float becomes the double of its printed
 decimal, so 0.707 gives 0.707d0."
   (unless (realp value)
     (harness-error "run-synthdef: ~S ~S is not a real." param value))
-  (handler-case (ac::real-to-double value)
+  (handler-case (nami::real-to-double value)
     (arithmetic-error ()
       (harness-error "run-synthdef: ~S ~S does not fit in a double-float." param value))))
 
@@ -535,7 +535,7 @@ are still the ones `load` computed, flushing, into the initial state image.)"
              (opened (progn
                        (unless (and lib (symbolp lib))
                          (harness-error "run-synthdef: ~S is not a harness library or a synthdef name." lib))
-                       (open-synthdef-library (ac:build-synthdef lib :block-size block-size :simd simd)
+                       (open-synthdef-library (nami:build-synthdef lib :block-size block-size :simd simd)
                                               :sample-rate sample-rate :block-size block-size))))
         (unwind-protect
              (apply #'%run-synthdef opened (remove-keys keys '(:simd :sample-rate)))

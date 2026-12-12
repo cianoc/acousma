@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Graphviz export of the graph IR, for debugging (spec, "Other compiler
 ;;;; outputs"). It reads the same loop IR the emitter does: the live nodes

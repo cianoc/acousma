@@ -1,4 +1,4 @@
-# Acousma roadmap
+# Nami roadmap
 
 Each plan is written with superpowers:writing-plans only after the previous plan is merged, so it builds on what implementation found. Each plan is finished on macOS, then checked on Linux.
 

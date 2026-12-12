@@ -1,4 +1,4 @@
-# Acousma build. Compatible with GNU make 3.81.
+# Nami build. Compatible with GNU make 3.81.
 ODIN ?= $(or $(ODIN_PATH),odin)
 
 UNAME_S := $(shell uname -s)
@@ -29,7 +29,7 @@ all: engine client harness
 
 engine: miniaudio-lib ma-info fpenv
 	@mkdir -p build
-	$(ODIN) build engine/main $(COLLECTION) -out:build/acousma-engine
+	$(ODIN) build engine/main $(COLLECTION) -out:build/nami-engine
 
 # vendor:miniaudio ships a prebuilt static library for macOS but not for Linux,
 # where importing it without the library is a compile-time #panic. On Linux
@@ -51,38 +51,38 @@ endif
 # engine/driver/ma_info.c: the only code that reads miniaudio's struct fields,
 # compiled against Odin's miniaudio.h (the Odin declarations of ma_context and
 # ma_device are wrong on linux-arm64; see engine/driver/ma_info.odin). Every
-# platform; engine/driver imports build/libacousma_ma_info.a.
+# platform; engine/driver imports build/libnami_ma_info.a.
 # Both rebuild when ma_info.c or Odin's miniaudio.h changes (an Odin upgrade).
 CC ?= cc
 AR ?= ar
 MINIAUDIO_H = $(ODIN_ROOT)vendor/miniaudio/src/miniaudio.h
-ma-info: build/libacousma_ma_info.a
+ma-info: build/libnami_ma_info.a
 build/ma_info.o: engine/driver/ma_info.c $(MINIAUDIO_H)
 	@mkdir -p build
 	$(CC) -c -O2 -fPIC -I'$(ODIN_ROOT)vendor/miniaudio/src' engine/driver/ma_info.c -o $@
-build/libacousma_ma_info.a: build/ma_info.o
+build/libnami_ma_info.a: build/ma_info.o
 	rm -f $@
 	$(AR) rcs $@ build/ma_info.o
 
 # engine/fpenv/fpenv.c: flush-to-zero for the calling thread (arm64 FPCR.FZ,
 # x86-64 MXCSR FTZ and DAZ). Linked by the engine and the harness through
-# engine/fpenv/fpenv.odin (build/libacousma_fpenv.a).
-fpenv: build/libacousma_fpenv.a
+# engine/fpenv/fpenv.odin (build/libnami_fpenv.a).
+fpenv: build/libnami_fpenv.a
 build/fpenv.o: engine/fpenv/fpenv.c
 	@mkdir -p build
 	$(CC) -c -O2 -fPIC engine/fpenv/fpenv.c -o $@
-build/libacousma_fpenv.a: build/fpenv.o
+build/libnami_fpenv.a: build/fpenv.o
 	rm -f $@
 	$(AR) rcs $@ build/fpenv.o
 
 client:
 	@mkdir -p build
-	$(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libacousma_client.$(EXT)
+	$(ODIN) build client -build-mode:dll $(COLLECTION) -out:build/libnami_client.$(EXT)
 
-# Offline synthdef harness (harness/harness.odin), loaded by the Lisp system acousma/measure.
+# Offline synthdef harness (harness/harness.odin), loaded by the Lisp system nami-engine/measure.
 harness: fpenv
 	@mkdir -p build
-	$(ODIN) build harness -build-mode:dll $(COLLECTION) -out:build/libacousma_harness.$(EXT)
+	$(ODIN) build harness -build-mode:dll $(COLLECTION) -out:build/libnami_harness.$(EXT)
 
 fixtures: $(FIXTURE_LIBS)
 
@@ -106,17 +106,17 @@ build/fixtures/$(1).$(EXT): $$(wildcard engine/testdata/$(1)/*.odin) $$(ENGINE_S
 endef
 $(foreach d,$(FIXTURE_DIRS),$(eval $(call FIXTURE_RULE,$(d))))
 
-# engine/tests launches build/acousma-engine and loads build/libacousma_client.<ext>.
+# engine/tests launches build/nami-engine and loads build/libnami_client.<ext>.
 test-odin: engine client harness fixtures fpenv
 	@for p in $(TEST_PKGS); do \
 	  echo "== odin test $$p"; \
 	  $(ODIN) test $$p $(COLLECTION) || exit 1; \
 	done
 
-# Loads lisp/acousma.asd and runs (asdf:test-system :acousma) and
-# (asdf:test-system :acousma/measure), which includes the ugen contract tests
+# Loads lisp/nami-engine.asd and runs (asdf:test-system :nami-engine) and
+# (asdf:test-system :nami-engine/measure), which includes the ugen contract tests
 # (lisp/tests/contract-tests.lisp); any failure or error exits nonzero. The
-# tests launch build/acousma-engine and load the client and harness libraries.
+# tests launch build/nami-engine and load the client and harness libraries.
 SBCL ?= sbcl
 # SBCL is pinned like Odin (tools/sbcl-version): the bit-exact references
 # depend on how SBCL compiles floating point (SBCL 2.2.9 fuses (- x (* k v))
@@ -140,17 +140,17 @@ test-suite-runner:
 
 test-lisp: check-sbcl engine client harness fixtures
 	$(SBCL) --noinform --non-interactive \
-	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
-	  --eval '(handler-case (asdf:test-system :acousma) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
-	  --eval '(handler-case (asdf:test-system :acousma/measure) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))' \
+	  --eval '(handler-case (asdf:test-system :nami-engine) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(handler-case (asdf:test-system :nami-engine/measure) (error (e) (format *error-output* "~&test-lisp: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
 # Opens the audio device and plays a tone; not part of `make test`. On Linux,
 # tools/linux-check.sh runs it against a PulseAudio null sink.
 test-realtime: check-sbcl engine client fixtures
 	$(SBCL) --noinform --non-interactive \
-	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
-	  --eval '(handler-case (asdf:test-system :acousma/realtime-tests) (error (e) (format *error-output* "~&test-realtime: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))' \
+	  --eval '(handler-case (asdf:test-system :nami-engine/realtime-tests) (error (e) (format *error-output* "~&test-realtime: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
 # Plays clicks through a loopback device (BlackHole 2ch: `brew install
@@ -158,8 +158,8 @@ test-realtime: check-sbcl engine client fixtures
 # prediction (macOS only for now); not part of `make test`.
 test-loopback: check-sbcl engine client fixtures loopback-probe
 	$(SBCL) --noinform --non-interactive \
-	  --eval '(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))' \
-	  --eval '(handler-case (asdf:test-system :acousma/loopback-tests) (error (e) (format *error-output* "~&test-loopback: ~A~%" e) (uiop:quit 1)))' \
+	  --eval '(asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))' \
+	  --eval '(handler-case (asdf:test-system :nami-engine/loopback-tests) (error (e) (format *error-output* "~&test-loopback: ~A~%" e) (uiop:quit 1)))' \
 	  --eval '(uiop:quit 0)'
 
 # Best-of-5 clean build times of an empty library and test-tone, and best-of-3
@@ -168,7 +168,7 @@ bench-build: check-sbcl engine client
 	tools/bench-build.sh build/bench-synthdefs
 
 # Every suite of test-sbcl-guard, test-suite-runner, test-odin (one per
-# package) and test-lisp (acousma/tests, measure, contract), each run even if
+# package) and test-lisp (nami-engine/tests, measure, contract), each run even if
 # an earlier one failed, then a summary listing each as passed, failed or
 # skipped (its build step failed). Each build step runs once; exits nonzero
 # if any suite failed or was skipped (tools/run-tests.sh). The recipe names

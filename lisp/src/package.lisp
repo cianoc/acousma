@@ -1,6 +1,5 @@
-(defpackage #:acousma
+(defpackage #:nami
   (:use #:cl)
-  (:nicknames #:ac)
   (:export
    ;; Paths and the client library (ffi.lisp)
    #:*odin-path*

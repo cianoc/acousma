@@ -1,7 +1,7 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Test wrappers: a generated synthdef around one ugen, for the harness
-;;;; (acousma/measure) and the contract tests.
+;;;; (nami-engine/measure) and the contract tests.
 ;;;;
 ;;;; The wrapper of ugen U has a parameter for each input of U that has a
 ;;;; range (in declaration order), with the input's default and its range as
@@ -29,7 +29,7 @@
   (intern (if (= width 1)
               (format nil "UGEN-TEST/~A" (symbol-name (ugen-name ugen)))
               (format nil "UGEN-TEST/~A/~D" (symbol-name (ugen-name ugen)) width))
-          '#:acousma))
+          '#:nami))
 
 (defun ugen-test-param-name (input lane width)
   "The name (a symbol) of the parameter of the ranged INPUT for LANE in a
@@ -37,7 +37,7 @@ test wrapper of WIDTH lanes: the input's name at width 1 and for an input
 declared :expand nil, else NAME/LANE."
   (if (or (= width 1) (not (input-expands-p input)))
       (input-name input)
-      (intern (format nil "~A/~D" (symbol-name (input-name input)) lane) '#:acousma)))
+      (intern (format nil "~A/~D" (symbol-name (input-name input)) lane) '#:nami)))
 
 (defun ugen-test-synthdef (ugen-name &key (block-size 64) (width 1) (simd *simd*))
   "Defines and builds (for BLOCK-SIZE, with BUILD-SYNTHDEF's SIMD) the test

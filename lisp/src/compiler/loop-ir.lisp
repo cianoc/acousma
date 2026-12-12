@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Rate classes (spec, compiler stage 2) and the loop IR (stage 7) that
 ;;;; EMIT-SYNTHDEF prints.

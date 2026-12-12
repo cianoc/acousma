@@ -8,13 +8,13 @@ import "core:testing"
 import "core:time"
 import "engine:core"
 
-// Tests of build/libacousma_client.<ext> through dlopen and its C ABI, the way
+// Tests of build/libnami_client.<ext> through dlopen and its C ABI, the way
 // Lisp uses it (run `make engine client fixtures` first; `make test-odin` does).
 
 when ODIN_OS == .Darwin {
-	CLIENT_PATH :: "build/libacousma_client.dylib"
+	CLIENT_PATH :: "build/libnami_client.dylib"
 } else {
-	CLIENT_PATH :: "build/libacousma_client.so"
+	CLIENT_PATH :: "build/libnami_client.so"
 }
 
 Client_Api :: struct {
@@ -101,7 +101,7 @@ test_engine_process_render :: proc(t: ^testing.T) {
 	os.remove(wav)
 	if !testing.expectf(t, os.exists(fixture), "fixture %s missing (run `make fixtures`)", fixture) {return}
 
-	name := fmt.tprintf("/acm-e2e-%d", posix.getpid())
+	name := fmt.tprintf("/nmi-e2e-%d", posix.getpid())
 	core.shm_remove(name) // a stale leftover
 	e, ok := engine_start(t, "--shm", name, "--driver", "null")
 	if !ok {return}
@@ -118,7 +118,7 @@ test_engine_process_render :: proc(t: ^testing.T) {
 		// Never leave names behind, whatever failed.
 		core.shm_remove(name)
 		if sock != "" {os.remove(sock)}
-		os.remove(fmt.tprintf("/tmp/acm-%d.sock", e.p.pid))
+		os.remove(fmt.tprintf("/tmp/nmi-%d.sock", e.p.pid))
 	}
 
 	fields := strings.fields(read_line(e.stdout_r), context.temp_allocator)
@@ -195,8 +195,8 @@ test_client_attach_missing :: proc(t: ^testing.T) {
 	api, ok := client_open(t)
 	if !ok {return}
 	defer client_close(&api)
-	name := fmt.ctprintf("/acm-missing-%d", posix.getpid())
-	testing.expect(t, api.attach(name, "/tmp/acm-nonexistent.sock") == nil)
+	name := fmt.ctprintf("/nmi-missing-%d", posix.getpid())
+	testing.expect(t, api.attach(name, "/tmp/nmi-nonexistent.sock") == nil)
 	testing.expect(t, api.attach(nil, nil) == nil)
 	api.detach(nil) // safe on nil
 }
@@ -212,7 +212,7 @@ Own_Region :: struct {
 }
 
 own_region :: proc(t: ^testing.T, suffix: string) -> (r: Own_Region, ok: bool) {
-	r.name = fmt.aprintf("/acm-c%s%d", suffix, posix.getpid())
+	r.name = fmt.aprintf("/nmi-c%s%d", suffix, posix.getpid())
 	core.shm_remove(r.name)
 	l := core.shm_layout()
 	r.size = l.total_size
@@ -246,7 +246,7 @@ test_client_recv_timeout_and_small_cap :: proc(t: ^testing.T) {
 	reg, rok := own_region(t, "r")
 	if !rok {return}
 	defer own_region_destroy(&reg)
-	h := api.attach(strings.clone_to_cstring(reg.name, context.temp_allocator), "/tmp/acm-nonexistent.sock")
+	h := api.attach(strings.clone_to_cstring(reg.name, context.temp_allocator), "/tmp/nmi-nonexistent.sock")
 	if !testing.expect(t, h != nil, "ac_attach failed") {return}
 	defer api.detach(h)
 
@@ -278,7 +278,7 @@ test_client_send_full_and_oversize :: proc(t: ^testing.T) {
 	if !rok {return}
 	defer own_region_destroy(&reg)
 	// No engine behind the socket path: the wake send fails and is ignored.
-	h := api.attach(strings.clone_to_cstring(reg.name, context.temp_allocator), "/tmp/acm-nonexistent.sock")
+	h := api.attach(strings.clone_to_cstring(reg.name, context.temp_allocator), "/tmp/nmi-nonexistent.sock")
 	if !testing.expect(t, h != nil, "ac_attach failed") {return}
 	defer api.detach(h)
 
@@ -323,7 +323,7 @@ test_client_timing :: proc(t: ^testing.T) {
 	reg, rok := own_region(t, "t")
 	if !rok {return}
 	defer own_region_destroy(&reg)
-	h := api.attach(strings.clone_to_cstring(reg.name, context.temp_allocator), "/tmp/acm-nonexistent.sock")
+	h := api.attach(strings.clone_to_cstring(reg.name, context.temp_allocator), "/tmp/nmi-nonexistent.sock")
 	if !testing.expect(t, h != nil, "ac_attach failed") {return}
 	defer api.detach(h)
 
