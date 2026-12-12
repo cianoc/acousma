@@ -147,12 +147,13 @@ The notes of `euclid` and `rhythm-tree` are empty fields maps by default (their 
 
 ### Pitch and scales
 
-The `music-scales` model is ported into `nami-scales` and extended:
+The `music-scales` model is ported into `nami-scales` and extended: *(Spec note, P2a: until timelines exist (P2b), `play-pattern` and `render` take `:pitch-env`, an explicit scale, mode, harmony and transposition, and resolve pitches against it. P2b replaces it with the timeline.)*
 - **Layers.** A **tuning** (ratios as exact rationals where given, cents, EDO, Scala `.scl`/`.kbm`, any period) underlies a **scale** (a tuning plus a root frequency, note names with alternative spellings and offsets), which underlies a **mode** (a subset of degrees with a root).
 - **Fractional degrees** interpolate in cents, as in the sketch.
 - **To add:** scale subsets, frequency → nearest note, and Scala import. The Scala parser is shared with the engine's tuning loader, or matches it.
 - **Symbolic pitch types:**
   - note name with spelling (`:c4`, `:c+4`, `:d-4`, microtonal accidentals);
+    Accidentals are `+` (sharp) and `-` (flat), doubled for double sharp and flat; in an equal division other than 12 they move by its apotome (seven fifths less four octaves), as in ups and downs notation. `^` and `v` raise or lower by one step of the current equal division, so a quarter-tone is `:c^4` in 24-EDO. In 12-EDO a step is just a sharp or flat, so `^` and `v` there are an error naming the tuning, as they are in a tuning that is not an equal division. Octave digits are 0 or more, with C4 the octave of MIDI note 60; lower notes are written `(note :c -1)` or as MIDI numbers. In chord symbols the root uses the same accidentals, so minor is written `m`, never `-`. *(Approved 2026-12-12.)*
   - degree of a mode, given or "the current one from the timeline";
   - chord tone: a note of the current harmony, chosen by
     - **position,** counting the chord's notes upwards from the root, starting at 1. So 2 in C minor is E♭. Positions beyond the chord's size continue into the next octave (4 in a C minor triad is the C an octave above the root), and positions below 1 go down.
@@ -220,7 +221,7 @@ The `music-scales` model is ported into `nami-scales` and extended:
     Any of these can also scale the level above it rather than replace it (`:swing (:scale 0.5)`, half the timeline's swing), so one swing change in the timeline still moves every part.
   - **Per-entry subdivision.** Each setting carries its own subdivision (eighths, sixteenths), so the hats can swing sixteenths while the bass swings eighths.
   - **Engine-side swing matches.** The step sequencer's per-track swing (spec) and `beat-trig :swing` take the same amounts, so a part played by an engine sequencer swings the same as the same part played by a pattern.
-- **Defaults**: a fresh timeline is 4/4 at 120 bpm, with no swing and no loop. This is DAW-like and required for "no need to be explicit". Musical content has **no** default: asking for the harmony or scale where none is set is an error naming the position and timeline, not C major.
+- **Defaults**: a fresh timeline is 4/4 at 120 bpm, with no swing and no loop. This is DAW-like and required for "no need to be explicit". Musical content has **no** default: asking for the harmony or scale where none is set is an error naming the position and timeline, not C major. Note names and MIDI numbers resolve against 12-tone equal temperament at A = 440 Hz when no scale or tuning is set, as the engine's default tuning does; degrees, chord tones and chord roots have no default. *(Approved 2026-12-12.)*
 
 ### Live use
 
