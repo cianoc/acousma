@@ -224,9 +224,9 @@ alphabetical order. Return a list of failures (symbol form expected
 actual-or-condition). Examples (engine): run only with ENGINE. SYMBOLS, when
 given, restricts the run to those symbols (or names). READTABLE, a readtable or
 a named-readtables name, is the one the examples are read under (default the
-current one). Examples share global
-state and run in order: alphabetically by symbol, then in the symbol's function,
-variable and type docstrings, in that order."
+current one). Examples share global state and run in order: alphabetically by
+symbol, then in the symbol's function, variable and type docstrings, in that
+order."
   (let* ((pkg (system-package system-name))
          (user (ensure-user-package pkg))
          (failures '()))

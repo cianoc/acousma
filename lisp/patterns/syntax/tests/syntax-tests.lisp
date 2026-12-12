@@ -44,6 +44,24 @@
   (is equal `(,(np "SEQ") (cl:list ,(find-symbol "_" "CL-USER")))
       (rd "{[_]}")))
 
+(define-test keyword-underscore
+  :parent nami-syntax/tests
+  ;; a keyword :_ is not silence
+  (is equal `(,(np "SEQ") :_ 1) (rd "{:_ 1}"))
+  (is eq :_ (second (rd "{:_ 1}")))
+  (is equal `(,(np "CAT") :_ ,(np "SILENCE")) (rd "#{:_ _}")))
+
+(define-test symbols-split-at-closers
+  :parent nami-syntax/tests
+  (is equal `(,(np "SEQ") ,(intern "A" "CL-USER") ,(intern "B" "CL-USER"))
+      (rd "{a b}"))
+  (is equal `(cl:list ,(intern "X" "CL-USER")) (rd "[x]"))
+  (is equal `(,(np "SEQ") ,(intern "A" "CL-USER")) (rd "{a}")))
+
+(define-test hash-brace-argument
+  :parent nami-syntax/tests
+  (fail (rd "#2{a b}") 'reader-error))
+
 (define-test evaluation
   :parent nami-syntax/tests
   (let ((p (eval (rd "{60 [64 67]}"))))

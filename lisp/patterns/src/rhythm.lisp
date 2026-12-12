@@ -286,9 +286,10 @@ Examples:
   "Return a pattern of K notes spread as evenly as possible over N equal
 steps per cycle (Tidal's Bjorklund), each note one step long with the value
 VALUE, by default the empty fields map, so merge fields into them, as in
-(!> (euclid 3 8) (fields :freq 48)). ROTATE r starts the sequence at step r. A negative K gives the
-complement of (euclid |K| N). K = 0 is silence. K, N and ROTATE must be
-integers with N positive and |K| <= N, else PATTERN-ERROR is signalled.
+(!> (euclid 3 8) (fields :freq 48)). ROTATE r starts the sequence at step r.
+A negative K gives the complement of (euclid |K| N). K = 0 is silence. K, N
+and ROTATE must be integers with N positive and |K| <= N, else PATTERN-ERROR
+is signalled.
 
 Examples:
 (mapcar #'event-whole-start (query (euclid 3 8) 0 4))

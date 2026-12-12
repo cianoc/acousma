@@ -29,7 +29,9 @@ is not loaded."
   "The elements up to the closing brace, each top-level symbol named _ replaced
 by nami-patterns:silence. A _ nested in a sub-form is left alone."
   (mapcar (lambda (x)
-            (if (and (symbolp x) (string= (symbol-name x) "_"))
+            (if (and (symbolp x)
+                     (not (keywordp x))
+                     (string= (symbol-name x) "_"))
                 (nami-symbol "SILENCE" stream)
                 x))
           (read-delimited-list #\} stream t)))
