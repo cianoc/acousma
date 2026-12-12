@@ -101,8 +101,17 @@ Examples:
 
 `(log key condition &key player)`
 
-Logs CONDITION for PLAYER under KEY, which is (player condition-type
-report-string). The first occurrence prints a line with the player, the
+Logs CONDITION for PLAYER under KEY, any list (compared with EQUAL) that
+names the kind of error: occurrences under one key share one rate limit, so a
+key should not hold what changes from one occurrence to the next. The player
+uses these shapes: (player condition-type report) for most errors; (player
+BAD-EVENT reason field) for a bad event; (player condition-type) for an error
+sending a note that is not a PLAY-ERROR; (player PLAY-ERROR
+:IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
+(:SCHEDULER condition-type report), (:SCHEDULER ENGINE-GONE), (:SCHEDULER
+:QOS) and (:SCHEDULER :JOIN-TIMEOUT) for the scheduler thread; and (NIL
+ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind) for the engine's
+notifications. The first occurrence prints a line with the player, the
 condition's type and its report. Later ones within the log's interval are
 only counted; the next one after it prints "(repeated N times)" for the
 suppressed ones, then starts a new interval. It is safe to call from several
