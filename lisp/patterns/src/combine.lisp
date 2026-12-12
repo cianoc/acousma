@@ -186,7 +186,7 @@ Examples:
 
 (defun value-op-error (va vb)
   (error 'fields-error :value (list va vb)
-                       :detail (format nil "cannot do arithmetic on ~S and ~S" va vb)))
+                       :detail "cannot do arithmetic on these values (see the condition's value)"))
 
 (defmacro define-arithmetic (name fn doc)
   `(defun ,name (a b &key (structure :both))

@@ -685,8 +685,7 @@ Examples:
                 (error 'pattern-error
                        :value state :context *step-context*
                        :start *step-onset* :end *step-onset*
-                       :detail (format nil "markov: state ~S at onset ~A is missing from the table"
-                                       state *step-onset*)))
+                       :detail "markov: a state is missing from the table (see the condition's value)"))
               (values state (nth (floor (* r (length choices))) choices))))
           :region-start region-start :salt salt
           :repeat-each-pass repeat-each-pass))

@@ -206,6 +206,14 @@ PLAY-ON's values."
              (list 'p 'nami-patterns:fields-error
                    (nami-patterns:pattern-error-detail
                     (handler-case (nami-patterns:query (nami-patterns:!> (tone 1) 5) 0 1)
+                      (nami-patterns:fields-error (c) c)))))
+    ;; Arithmetic on values that differ in each cycle.
+    (one-key (nami-patterns:!+ (nami-patterns:pure "x")
+                               (nami-patterns:pmap #'1+ (nami-patterns:cycle-number)))
+             16
+             (list 'p 'nami-patterns:fields-error
+                   (nami-patterns:pattern-error-detail
+                    (handler-case (nami-patterns:query (nami-patterns:!+ "x" 5) 0 1)
                       (nami-patterns:fields-error (c) c))))))
   ;; The value stays in the condition and in its report.
   (let ((c (handler-case (nami-patterns:query (nami-patterns:!> (tone 1) 5) 0 1)
