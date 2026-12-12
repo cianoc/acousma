@@ -13,4 +13,10 @@
    ;; Scala files
    #:read-scl #:write-scl #:read-kbm
    #:kbm #:kbm-p #:kbm-size #:kbm-first-key #:kbm-last-key #:kbm-middle-key
-   #:kbm-reference-key #:kbm-reference-freq #:kbm-period-degree #:kbm-mapping))
+   #:kbm-reference-key #:kbm-reference-freq #:kbm-period-degree #:kbm-mapping
+   ;; scales and note names
+   #:parse-note
+   #:scale #:scale-p #:make-scale #:scale-name #:scale-tuning
+   #:scale-reference-step #:scale-reference-freq
+   #:step-freq #:note-step #:step-names #:kbm-key-step #:scale-from-kbm
+   #:find-scale #:register-scale))
