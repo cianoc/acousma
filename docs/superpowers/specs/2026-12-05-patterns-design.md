@@ -215,8 +215,7 @@ The `music-scales` model is ported into `nami-scales` and extended:
 ### Live use
 
 - **Named players.** `(play-pattern :name pattern :timeline tl :quant :bar)` starts or replaces a pattern. A replacement takes effect at the next quantisation boundary, not mid-note, and only once it has passed its trial query (see "Errors").
-
-`play-pattern` takes `:from-start`. With `:from-start t`, the pattern's beat 0 is placed at the swap beat. A passage, or anything that begins at beat 0, then plays from its beginning whenever it is played, and its cycle and pass numbers (and so its seeded random choices) count from there. With `:from-start nil`, the pattern keeps absolute beats from the scheduler's start, so players stay in phase with each other. The default is `t` for a passage (a pattern with a length) and `nil` otherwise: a passage plays once from the swap and ends, and a cyclic pattern keeps its phase.
+- **From start.** `play-pattern` takes `:from-start`. With `:from-start t`, the pattern's beat 0 is placed at the swap beat. A passage, or anything that begins at beat 0, then plays from its beginning whenever it is played, and its cycle and pass numbers (and so its seeded random choices) count from there. With `:from-start nil`, the pattern keeps absolute beats from the scheduler's start, so players stay in phase with each other. The default is `t` for a passage (a pattern with a length) and `nil` otherwise: a passage plays once from the swap and ends, and a cyclic pattern keeps its phase.
 - **Changes to a timeline** (harmony, tempo, loop) take effect for everything not yet rendered.
 - **Query window.** The live renderer queries a short window ahead of the clock (the scheduler lookahead) and sends events. Redefinitions therefore become audible within one window.
 
