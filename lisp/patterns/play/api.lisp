@@ -77,7 +77,10 @@ so no onset is played by both versions. SEED is the integer seed of the
 pattern's random choices. The scheduler starts on the engine client's current
 server if it is not running; with no server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
-beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*.
+beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. Called
+by a pattern function in the scheduler's own thread, it never starts a
+scheduler: with none running (it is shutting down), the call is logged as a
+PLAY-ERROR and the values are :KEPT, NIL and the condition.
 
 First PATTERN is queried over one cycle from the boundary (a trial). If that
 fails, the error is logged, any old player goes on unchanged, and the values
@@ -124,8 +127,20 @@ Examples:
     ;; A new scheduler runs the trial and the builds with horizon 0 before its
     ;; thread starts, so the first player starts at beat 0.
     (let ((running (active-scheduler)))
-      (play-on (or running (engine-scheduler)) name pattern seed
-               :launch (not running)))))
+      (cond (running
+             (play-on running name pattern seed))
+            (*in-scheduler-thread*
+             ;; A pattern function in a scheduler thread that is stopping:
+             ;; starting a scheduler here would outlive the shutdown.
+             (let ((c (make-condition
+                       'play-error
+                       :value name
+                       :detail "PLAY-PATTERN was called in the scheduler thread with no scheduler running; the player is not started")))
+               (safe-log (scheduler-log *in-scheduler-thread*)
+                         (list name 'play-error :in-scheduler-thread) c name)
+               (values :kept nil c)))
+            (t
+             (play-on (engine-scheduler) name pattern seed :launch t))))))
 
 (defun stop-pattern (name)
   "Stops player NAME: it renders nothing from the next window not yet sent.
@@ -260,8 +275,15 @@ scheduler, does nothing. Returns NIL.
 Examples:
   (shutdown-scheduler)
   => NIL"
-  (sb-thread:with-recursive-lock (*api-lock*)
-    (let ((s *scheduler*))
-      (when s
-        (stop-scheduler s))))
+  ;; Marked stopped under the API lock, so no PLAY-PATTERN can still pick it
+  ;; as the running scheduler; joined after the lock is released, so a
+  ;; pattern function in the scheduler thread that calls PLAY-PATTERN does not
+  ;; wait on the lock until the join times out.
+  (let ((s (sb-thread:with-recursive-lock (*api-lock*)
+             (let ((s *scheduler*))
+               (when s
+                 (mark-stopping s))
+               s))))
+    (when s
+      (stop-scheduler s)))
   nil)

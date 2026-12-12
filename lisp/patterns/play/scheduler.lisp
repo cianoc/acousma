@@ -46,6 +46,10 @@ its late counts can still be read.")
 recursively, so a pattern function run by PLAY-PATTERN's trial may call the
 public API.")
 
+(defvar *in-scheduler-thread* nil
+  "The scheduler whose thread is running, bound in that thread, or NIL. A
+PLAY-PATTERN called there (by a pattern function) never starts a scheduler.")
+
 (defvar *join-timeout* 5
   "How long SHUTDOWN-SCHEDULER waits for the scheduler's thread to finish, in
 seconds. A thread still busy after that (a note or build that hangs) is left
@@ -382,10 +386,13 @@ is user-interactive); elsewhere NIL."
 with a log line; any other error is logged and the loop goes on; a serious
 condition that is not an error (a STORAGE-CONDITION, an interactive
 interrupt) is logged and stops it, rather than leaving the thread in the
-debugger. However it ends, the notification hook is restored. On macOS it
+debugger. However it ends, the notification hook is restored. It binds
+*IN-SCHEDULER-THREAD* to SCHEDULER, so a pattern function's PLAY-PATTERN never
+starts a scheduler from this thread. On macOS it
 first raises its thread's quality of service (RAISE-THREAD-PRIORITY),
 logging a warning if that fails."
-  (let ((log (scheduler-log scheduler)))
+  (let ((log (scheduler-log scheduler))
+        (*in-scheduler-thread* scheduler))
     (unwind-protect
          (progn
            #+darwin
@@ -432,13 +439,23 @@ notes late. Returns SCHEDULER."
   (declare (ignore lookahead tick log bpm))
   (launch-scheduler (apply #'make-scheduler backend args)))
 
+(defun mark-stopping (scheduler)
+  "Restores the notification hook, then marks SCHEDULER stopped, without
+waiting for its thread. Idempotent. The hook goes first, as in
+FINISH-SCHEDULER: once the scheduler is marked stopped, PLAY-PATTERN may start
+a new one."
+  (uninstall-hook scheduler)
+  (with-scheduler-lock (scheduler)
+    (setf (scheduler-stopping scheduler) t)))
+
 (defun stop-scheduler (scheduler)
   "Stops SCHEDULER, joins its thread (unless called from it) and restores the
 notification hook. Idempotent. The join waits at most *JOIN-TIMEOUT* seconds;
 on a timeout a warning is logged and the thread is left to finish its step,
-after which it sees that it is stopped and exits."
-  (with-scheduler-lock (scheduler)
-    (setf (scheduler-stopping scheduler) t))
+after which it sees that it is stopped and exits. Hold no lock the thread may
+wait for (the API lock: a pattern function may call PLAY-PATTERN) while
+calling it."
+  (mark-stopping scheduler)
   (let ((thread (scheduler-thread scheduler)))
     (when (and thread (not (eq thread sb-thread:*current-thread*)))
       (sb-thread:join-thread thread :default nil :timeout *join-timeout*)

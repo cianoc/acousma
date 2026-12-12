@@ -388,6 +388,78 @@ that the thread ends by itself, cleanly. Returns the log's keys."
       (setf (symbol-value hook-symbol) original))
     (false (sb-thread:thread-alive-p thread))))
 
+(defun live-scheduler-threads ()
+  (remove-if-not (lambda (thread)
+                   (and (equal (sb-thread:thread-name thread) "nami-play scheduler")
+                        (sb-thread:thread-alive-p thread)))
+                 (sb-thread:list-all-threads)))
+
+;;; A pattern function that calls PLAY-PATTERN in the scheduler thread, caught
+;;; by a shutdown: the shutdown must not hold the API lock while it joins (the
+;;; thread would wait for it until the join timed out), and the thread must
+;;; not start a new scheduler once this one is stopped.
+(define-test shutdown-with-play-pattern-in-thread
+  :parent nami-play/tests
+  (let* ((hook-symbol (find-symbol "*NOTIFICATION-HOOK*" (nami-play::engine-package)))
+         (original (symbol-value hook-symbol))
+         (backend (make-instance 'wall-backend))
+         (log (quiet-log))
+         (nami-play::*scheduler* nil)
+         (nami-play::*tempo* 120)
+         (inside nil)
+         (results '())
+         (thread nil))
+    (unwind-protect
+         (let ((s (nami-play::make-scheduler backend :log log)))
+           (setf nami-play::*scheduler* s)
+           (play-pattern 'a (dense 1))
+           (nami-play::launch-scheduler s)
+           (setf thread (nami-play::scheduler-thread s))
+           ;; Installed directly, so only the scheduler thread queries it. The
+           ;; thread does not see this test's bindings: it binds the global
+           ;; scheduler to S itself, as a user's global would be.
+           (setf (gethash 'conductor (nami-play::scheduler-players s))
+                 (nami-play::make-player
+                  'conductor
+                  (nami-patterns:pmap
+                   (lambda (x)
+                     (let ((nami-play::*scheduler* s))
+                       (setf inside t)
+                       ;; Long enough for the shutdown to begin meanwhile.
+                       (sleep 1/10)
+                       (push (handler-case
+                                 (nami-play:play-pattern 'inner (tone 2))
+                               (error (c) (type-of c)))
+                             results))
+                     x)
+                   (nami-patterns:fast 16 (tone 1)))
+                  nil 0 (nami-patterns:make-context)))
+           (let ((give-up (+ (get-internal-real-time)
+                             (* 5 internal-time-units-per-second))))
+             (loop until (or inside (> (get-internal-real-time) give-up))
+                   do (sleep 1/1000)))
+           (true inside)
+           (let ((start (get-internal-real-time)))
+             (is eq nil (shutdown-scheduler))
+             ;; A bound on a timeout, for correctness: the join did not wait
+             ;; for the thread to give up on the API lock.
+             (true (< (/ (- (get-internal-real-time) start) internal-time-units-per-second)
+                      (/ nami-play::*join-timeout* 2))))
+           (sleep 3/10)
+           (false (sb-thread:thread-alive-p thread))
+           (is equal '() (live-scheduler-threads))
+           (is eq nil (nami-play::active-scheduler))
+           (is eq s nami-play::*scheduler*)
+           (is eq original (symbol-value hook-symbol))
+           ;; The call made after the stop was kept, not a new scheduler.
+           (true results)
+           (is eq :kept (first results))
+           (true (find 'play-error (mapcar #'car (log-counts log)) :key #'second)))
+      (shutdown-scheduler)
+      (when thread
+        (sb-thread:join-thread thread :default nil :timeout 10))
+      (setf (symbol-value hook-symbol) original))))
+
 (defclass slow-build-backend (recording-backend)
   ((delay :initarg :delay :reader build-delay))
   (:documentation "A recording backend whose build advances its manual clock

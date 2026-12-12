@@ -239,7 +239,10 @@ so no onset is played by both versions. SEED is the integer seed of the
 pattern's random choices. The scheduler starts on the engine client's current
 server if it is not running; with no server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
-beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*.
+beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. Called
+by a pattern function in the scheduler's own thread, it never starts a
+scheduler: with none running (it is shutting down), the call is logged as a
+PLAY-ERROR and the values are :KEPT, NIL and the condition.
 
 First PATTERN is queried over one cycle from the boundary (a trial). If that
 fails, the error is logged, any old player goes on unchanged, and the values
