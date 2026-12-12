@@ -62,6 +62,23 @@
   :parent nami-syntax/tests
   (fail (rd "#2{a b}") 'reader-error))
 
+(define-test read-suppress
+  :parent nami-syntax/tests
+  ;; A form skipped by #+(or) is read with *READ-SUPPRESS*: nothing signals.
+  (is eql 7 (rd "#+(or) {1 _ 2} 7"))
+  (is eql 7 (rd "#+(or) #{1 2} 7"))
+  (is eql 7 (rd "#+(or) #2{1 2} 7"))
+  (is eql 7 (rd "#+(or) [1 {2 #{3}}] 7"))
+  ;; Nor when nami-patterns is not loaded (hidden here by a rename).
+  (let ((package (find-package "NAMI-PATTERNS")))
+    (unwind-protect
+         (progn
+           (rename-package package "NAMI-PATTERNS-HIDDEN-FOR-A-TEST")
+           (is eql 7 (rd "#+(or) {1 _ 2} 7"))
+           (is eql 7 (rd "#+(or) #{1 2} 7"))
+           (fail (rd "{1 2}") 'reader-error))
+      (rename-package package "NAMI-PATTERNS"))))
+
 (define-test evaluation
   :parent nami-syntax/tests
   (let ((p (eval (rd "{60 [64 67]}"))))

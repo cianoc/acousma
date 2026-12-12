@@ -22,7 +22,8 @@ first; see the top-level `README.md` for the Odin and C toolchain it needs.
 
 - SBCL 2.6.11 exactly. `lisp/patterns/test.sh` refuses any other version, and
   the version is pinned in `lisp/patterns/sbcl-version`.
-- Quicklisp, with `cffi`, `bordeaux-threads` and `parachute` available.
+- Quicklisp, with `cffi`, `bordeaux-threads`, `named-readtables` and
+  `parachute` available.
 - From the repository root, build the engine and the client library:
 
       make engine client
@@ -63,9 +64,11 @@ empty `fields` maps, so a rhythm takes its values by merging:
 => (#<FIELDS :FREQ 48> #<FIELDS :FREQ 48> #<FIELDS :FREQ 48>)
 ```
 
-A list in a value position is a tuple, which plays as a chord, and a list that
-holds patterns is a stack. A vector stays one value; `nami-play` rejects a
-vector field until the engine takes array parameters.
+A list in a value position is a tuple, which plays as a chord. Where a
+function takes a pattern, a list that holds patterns is a stack. Inside
+`fields` a list is always a tuple of values: to give a field a patterned
+value, make it with `as-field` and merge it in. A vector stays one value;
+`nami-play` rejects a vector field until the engine takes array parameters.
 
 ```lisp
 (mapcar #'event-value (query (seq (list 60 64 67) 72) 0 4))
@@ -90,7 +93,10 @@ equivalent.
 => (60 #<TUPLE 64 67>)
 ```
 
-- `[a b]` reads as `(list a b)`: a chord, or a stack if it holds patterns.
+- `[a b]` reads as `(list a b)`: a chord, or, where a function takes a
+  pattern, a stack if it holds patterns. Inside `fields` it is always a
+  chord; use `as-field` for a patterned field.
+- `[]` reads as `(list)`, which is nil: the empty `fields` map, not silence.
 - `{a b}` reads as `(seq a b)`, and `#{a b}` as `(cat a b)`.
 - `_` at the top level of braces is silence. `{}` is silence too.
 

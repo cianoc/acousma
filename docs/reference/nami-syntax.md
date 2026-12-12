@@ -16,6 +16,8 @@ nami-patterns first, because the reader finds its symbols at read time.
 as nami-patterns:silence; a _ inside a nested form such as (f _) is left alone,
 and a nested { } is read by the same rule. {} and #{} read as silence.
 ] and } are terminating characters that signal a reader-error when unmatched.
+In a form skipped by #+ or #- (read with *READ-SUPPRESS*), braces signal
+nothing, even with nami-patterns not loaded or a numeric argument to #{.
 
 Examples:
 

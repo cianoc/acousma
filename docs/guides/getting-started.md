@@ -93,8 +93,7 @@ between two beats:
 ## Shorter syntax
 
 The `nami-syntax` system adds brackets for the common forms. It is optional;
-every form has a plain equivalent. Load it, then opt in with `in-readtable`
-(the guide's runner loads it for you):
+every form has a plain equivalent. Load it, then opt in with `in-readtable`:
 
 ```lisp no-run
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-syntax.asd" (uiop:getcwd)))
@@ -107,8 +106,10 @@ every form has a plain equivalent. Load it, then opt in with `in-readtable`
 
 From here on the blocks use it: `{a b c}` reads as `(seq a b c)`, `#{a b}` as
 `(cat a b)`, and `[a b]` as `(list a b)`. A list in a value position is a
-tuple, which plays as a chord, and a list that holds patterns is a stack. A
-`_` at the top level of braces is silence. Here is the tune again:
+tuple, which plays as a chord. Where a function takes a pattern, a list that
+holds patterns is a stack; inside `fields` a list is always a tuple, so a field
+that changes over time is made with `as-field` and merged in, as the tune does.
+A `_` at the top level of braces is silence. Here is the tune again:
 
 ```lisp
 (defparameter *tune*

@@ -234,14 +234,14 @@
 (define-test bang-fold
   :parent nami-patterns/tests
   (is equal
-      (evs (!+ (!+ 1 (seq 10 20)) 100) 0 1)
-      (evs (!+ 1 (seq 10 20) 100) 0 1))
+      (evs (!+ (!+ 1 (seq 10 20)) 100) 0 4)
+      (evs (!+ 1 (seq 10 20) 100) 0 4))
   (is equal
-      (evs (+! (+! 1 (seq 10 20)) 100) 0 1)
-      (evs (+! 1 (seq 10 20) 100) 0 1))
+      (evs (+! (+! 1 (seq 10 20)) 100) 0 4)
+      (evs (+! 1 (seq 10 20) 100) 0 4))
   (is equal
-      (evs (!+! (!+! 1 (seq 10 20)) 100) 0 1)
-      (evs (!+! 1 (seq 10 20) 100) 0 1))
+      (evs (!+! (!+! 1 (seq 10 20)) 100) 0 4)
+      (evs (!+! 1 (seq 10 20) 100) 0 4))
   (is equal '(111 121) (values-of (!+ 1 (seq 10 20) 100)))
   (true (value= (fields :a 1 :b 2 :c 3)
                 (first (values-of (!> (fields :a 1) (fields :b 2) (fields :c 3)))))))

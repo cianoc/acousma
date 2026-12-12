@@ -37,6 +37,12 @@ by nami-patterns:silence. A _ nested in a sub-form is left alone."
           (read-delimited-list #\} stream t)))
 
 (defun read-brace-form (stream operator)
+  "The form for braces whose head is the nami-patterns symbol OPERATOR. Under
+*READ-SUPPRESS* (a form skipped by #+ or #-) the elements are read and
+skipped, and nil is returned, with no symbol looked up."
+  (when *read-suppress*
+    (read-delimited-list #\} stream t)
+    (return-from read-brace-form nil))
   (let* ((head (nami-symbol operator stream))
          (elements (read-brace-elements stream)))
     (if elements
@@ -49,7 +55,7 @@ by nami-patterns:silence. A _ nested in a sub-form is left alone."
 
 (defun read-hash-brace (stream char arg)
   (declare (ignore char))
-  (when arg
+  (when (and arg (not *read-suppress*))
     (reader-fail stream "#{ takes no numeric argument."))
   (read-brace-form stream "CAT"))
 
@@ -75,6 +81,8 @@ nami-patterns first, because the reader finds its symbols at read time.
 as nami-patterns:silence; a _ inside a nested form such as (f _) is left alone,
 and a nested { } is read by the same rule. {} and #{} read as silence.
 ] and } are terminating characters that signal a reader-error when unmatched.
+In a form skipped by #+ or #- (read with *READ-SUPPRESS*), braces signal
+nothing, even with nami-patterns not loaded or a numeric argument to #{.
 
 Examples:
 [1 2 3]
