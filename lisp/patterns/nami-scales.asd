@@ -13,7 +13,9 @@
                (:file "tuning")
                (:file "scala")
                (:file "names")
-               (:file "scale"))
+               (:file "scale")
+               (:file "mode")
+               (:file "nearest"))
   :in-order-to ((test-op (test-op "nami-scales/tests"))))
 
 (defsystem "nami-scales/tests"
@@ -26,7 +28,8 @@
                (:file "condition-tests")
                (:file "tuning-tests")
                (:file "scala-tests")
-               (:file "scale-tests"))
+               (:file "scale-tests")
+               (:file "mode-tests"))
   :perform (test-op (o c)
              (let ((report (uiop:symbol-call :parachute :test :nami-scales/tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)

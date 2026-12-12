@@ -19,4 +19,8 @@
    #:scale #:scale-p #:make-scale #:scale-name #:scale-tuning
    #:scale-reference-step #:scale-reference-freq
    #:step-freq #:note-step #:step-names #:kbm-key-step #:scale-from-kbm
-   #:find-scale #:register-scale))
+   #:find-scale #:register-scale
+   ;; modes
+   #:mode #:mode-p #:make-mode #:mode-name #:mode-scale #:mode-root-step
+   #:mode-degrees #:mode-size #:degree-step #:mode-subset #:mode-rotate
+   #:nearest-note #:nearest-degree))
