@@ -1,6 +1,6 @@
 # nami-play
 
-Nami play: plays nami-patterns patterns on the Acousma engine.
+Nami play: plays nami-patterns patterns on the Nami engine.
 
 ## Functions
 

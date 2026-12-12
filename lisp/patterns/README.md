@@ -3,7 +3,7 @@
 Two Common Lisp systems for writing music as patterns. `nami-patterns` is a
 library of patterns in the style of TidalCycles: a pattern is a function from a
 span of time to the events in it, and time is exact (rationals, counted in
-beats). `nami-play` plays those patterns on the Acousma audio engine, live or
+beats). `nami-play` plays those patterns on the Nami audio engine, live or
 offline to a WAV file.
 
 ```lisp
@@ -31,14 +31,14 @@ first; see the top-level `README.md` for the Odin and C toolchain it needs.
 Then, in SBCL from the repository root:
 
 ```lisp no-run
-(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))
+(asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-patterns.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-play.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-syntax.asd" (uiop:getcwd)))
 (ql:quickload '(:nami-play :nami-syntax))
 ```
 
-`nami-play` depends on `nami-patterns` and on `acousma`, the engine's Lisp
+`nami-play` depends on `nami-patterns` and on `nami-engine`, the engine's Lisp
 client. `nami-syntax` is optional and needs only `named-readtables`. To use
 the patterns alone, load only `nami-patterns.asd` and
 `(asdf:load-system :nami-patterns)`.

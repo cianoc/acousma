@@ -1,6 +1,6 @@
 (defpackage #:nami-play
   (:use #:cl #:nami-patterns)
-  (:local-nicknames (#:engine #:acousma)) ; engine client name
+  (:local-nicknames (#:engine #:nami)) ; engine client name
   (:export #:make-rate-limited-log #:log-error #:log-counts #:*log*
            #:backend-now #:backend-build #:backend-note #:backend-lead
            #:recording-backend #:make-recording-backend #:recording-notes

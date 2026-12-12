@@ -16,11 +16,11 @@ Build the engine and the client library once, from the repository root:
     make engine client
 
 Start SBCL from the repository root, with Quicklisp loaded, and load the
-systems. `nami-play` depends on `nami-patterns` and on `acousma`, the engine's
+systems. `nami-play` depends on `nami-patterns` and on `nami-engine`, the engine's
 Lisp client:
 
 ```lisp no-run
-(asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))
+(asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-patterns.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-play.asd" (uiop:getcwd)))
 (ql:quickload :nami-play)
@@ -33,7 +33,7 @@ does not depend on the client's own package name:
 ```lisp
 (defpackage #:tutorial
   (:use #:cl #:nami-patterns #:nami-play)
-  (:local-nicknames (#:engine #:acousma))) ; engine client name
+  (:local-nicknames (#:engine #:nami))) ; engine client name
 ```
 
 ```lisp
