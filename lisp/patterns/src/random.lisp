@@ -163,7 +163,7 @@ Examples:
   (let ((v (coerce list 'simple-vector)))
     (when (zerop (length v))
       (error 'pattern-error :value list :detail "choose needs a non-empty list"))
-    (map nil #'check-value v)
+    (map-into v #'check-value v)
     (pmap (lambda (r) (svref v (floor (* r (length v)))))
           (rand :salt salt :repeat-each-pass repeat-each-pass))))
 

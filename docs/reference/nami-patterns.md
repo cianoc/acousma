@@ -974,13 +974,16 @@ Examples:
 
 Return a fields map from alternating keyword keys and values. An odd
 number of arguments, a key that is not a keyword or a repeated key signals
-FIELDS-ERROR.
+FIELDS-ERROR. A non-empty list as a value becomes a tuple, as for
+CHECK-VALUE, so (fields :note '(60 64)) plays as a chord.
 
 Examples:
 
 ```lisp
 (fields :note 60 :amp 1/2)
 => #<FIELDS :NOTE 60 :AMP 1/2>
+(fields :note '(60 64))
+=> #<FIELDS :NOTE #<TUPLE 60 64>>
 (handler-case (fields :a 1 :a 2) (fields-error () :signalled))
 => :SIGNALLED
 ```
@@ -1208,7 +1211,7 @@ Examples:
 `(fn f)`
 
 Return a fields map with the keys of the fields map F and, for each, the
-value (FN key value).
+value (FN key value), a list becoming a tuple as for CHECK-VALUE.
 
 Examples:
 
@@ -1564,7 +1567,8 @@ Examples:
 `(value)`
 
 Return a pattern with one event per cycle, with VALUE as its value and the
-cycle as its whole. A function as VALUE signals FIELDS-ERROR.
+cycle as its whole. A function as VALUE signals FIELDS-ERROR. A non-empty
+list VALUE becomes a tuple, as for CHECK-VALUE.
 
 Examples:
 
@@ -2013,7 +2017,11 @@ Examples:
 `(x)`
 
 Return X when it is a pattern, else (pure X). A function signals
-FIELDS-ERROR.
+FIELDS-ERROR. A non-empty list becomes a tuple, so it plays as a chord; nil
+stays nil, the empty fields map; a vector stays one array value. A list with
+a pattern among its elements is instead the STACK of its elements made
+patterns, so [60 (seq 62 64)] holds 60 for the cycle while the sequence plays
+over it.
 
 Examples:
 
@@ -2022,6 +2030,14 @@ Examples:
 => (5 5)
 (let ((p (pure 1))) (eq p (to-pattern p)))
 => T
+(event-value (first (query (to-pattern '(60 64 67)) 0 4)))
+=> #<TUPLE 60 64 67>
+(mapcar #'event-value (query (expand-tuples (to-pattern '(60 64 67))) 0 4))
+=> (60 64 67)
+(length (query (to-pattern (list (seq 1 2) 3)) 0 4))
+=> 3
+(event-value (first (query (to-pattern #(400 800)) 0 4)))
+=> #(400 800)
 ```
 
 ### tuple

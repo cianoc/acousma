@@ -253,6 +253,12 @@ narrower type to catch."
       (dolist (key (fields-keys v))
         (unless (member key *reserved-fields*)
           (let ((x (field v key)))
+            (when (vectorp x)
+              (signal-bad-event
+               event
+               (format nil "~S is a vector, which is one array value, and synth parameters can't take arrays yet: array parameters arrive with engine plan 3b (write a list for a chord)"
+                       key)
+               key x))
             (unless (realp x)
               (signal-bad-event event (format nil "~S must be a number" key) key x))
             (unless (member (string-downcase (symbol-name key)) known :test #'string=)

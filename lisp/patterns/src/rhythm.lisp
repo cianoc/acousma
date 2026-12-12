@@ -298,7 +298,7 @@ Examples:
   (unless (and (plusp n) (<= (abs k) n))
     (error 'pattern-error :value (list k n)
                           :detail "euclid needs n > 0 and |k| <= n"))
-  (check-value value)
+  (setf value (check-value value))
   (if (zerop k)
       silence
       (let* ((base (bjorklund (abs k) n))

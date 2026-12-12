@@ -94,21 +94,15 @@ events. Signals honour this; query and do-events still reject START >= END."
 
 ;;; Constructors
 
-(defun check-value (value)
-  "Return VALUE, or signal fields-error when it is a function."
-  (when (functionp value)
-    (error 'fields-error :value value
-                         :detail "events never contain functions"))
-  value)
-
 (defun pure (value)
   "Return a pattern with one event per cycle, with VALUE as its value and the
-cycle as its whole. A function as VALUE signals FIELDS-ERROR.
+cycle as its whole. A function as VALUE signals FIELDS-ERROR. A non-empty
+list VALUE becomes a tuple, as for CHECK-VALUE.
 
 Examples:
 (query (pure :x) 0 8)
 => (#<EVENT :X whole [0, 4) part [0, 4)> #<EVENT :X whole [4, 8) part [4, 8)>)"
-  (check-value value)
+  (setf value (check-value value))
   (%make-pattern
    (lambda (start end ctx emit)
      (map-cycles (lambda (n s e)
@@ -133,14 +127,30 @@ Examples:
 
 (defun to-pattern (x)
   "Return X when it is a pattern, else (pure X). A function signals
-FIELDS-ERROR.
+FIELDS-ERROR. A non-empty list becomes a tuple, so it plays as a chord; nil
+stays nil, the empty fields map; a vector stays one array value. A list with
+a pattern among its elements is instead the STACK of its elements made
+patterns, so [60 (seq 62 64)] holds 60 for the cycle while the sequence plays
+over it.
 
 Examples:
 (mapcar #'event-value (query (to-pattern 5) 0 8))
 => (5 5)
 (let ((p (pure 1))) (eq p (to-pattern p)))
-=> T"
-  (if (pattern-p x) x (pure x)))
+=> T
+(event-value (first (query (to-pattern '(60 64 67)) 0 4)))
+=> #<TUPLE 60 64 67>
+(mapcar #'event-value (query (expand-tuples (to-pattern '(60 64 67))) 0 4))
+=> (60 64 67)
+(length (query (to-pattern (list (seq 1 2) 3)) 0 4))
+=> 3
+(event-value (first (query (to-pattern #(400 800)) 0 4)))
+=> #(400 800)"
+  (cond ((pattern-p x) x)
+        ((and (consp x) (null (cdr (last x))) (some #'pattern-p x))
+         ;; STACK is defined in sequence.lisp, which loads after this file.
+         (apply (symbol-function 'stack) (mapcar #'to-pattern x)))
+        (t (pure x))))
 
 (defun cycle-number ()
   "Return a pattern with one event per cycle whose value is the cycle's

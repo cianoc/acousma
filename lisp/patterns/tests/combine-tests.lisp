@@ -10,15 +10,16 @@
 
 (define-test left-structure
   :parent nami-patterns/tests
-  (is equal '((0 1/2 0 1/3 (1 10)) (0 1/2 1/3 1/2 (1 20))
-              (1/2 1 1/2 2/3 (2 20)) (1/2 1 2/3 1 (2 30)))
-      (evs (combine #'list (seq 1 2) (seq 10 20 30) :structure :left) 0 1)))
+  ;; A combiner's list result is a tuple (P1c Task 3).
+  (true (evs= (list (list 0 1/2 0 1/3 (tuple 1 10)) (list 0 1/2 1/3 1/2 (tuple 1 20))
+                    (list 1/2 1 1/2 2/3 (tuple 2 20)) (list 1/2 1 2/3 1 (tuple 2 30)))
+              (evs (combine #'list (seq 1 2) (seq 10 20 30) :structure :left) 0 1))))
 
 (define-test right-structure
   :parent nami-patterns/tests
-  (is equal '((0 1/3 0 1/3 (1 10)) (1/3 2/3 1/3 1/2 (1 20))
-              (1/3 2/3 1/2 2/3 (2 20)) (2/3 1 2/3 1 (2 30)))
-      (evs (combine #'list (seq 1 2) (seq 10 20 30) :structure :right) 0 1)))
+  (true (evs= (list (list 0 1/3 0 1/3 (tuple 1 10)) (list 1/3 2/3 1/3 1/2 (tuple 1 20))
+                    (list 1/3 2/3 1/2 2/3 (tuple 2 20)) (list 2/3 1 2/3 1 (tuple 2 30)))
+              (evs (combine #'list (seq 1 2) (seq 10 20 30) :structure :right) 0 1))))
 
 (define-test both-structure
   :parent nami-patterns/tests
