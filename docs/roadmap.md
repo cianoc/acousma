@@ -2,6 +2,8 @@
 
 Each plan is written with superpowers:writing-plans only after the previous plan is merged, so it builds on what implementation found. Each plan is finished on macOS, then checked on Linux.
 
+Plans are listed in the order they are built. That order, interleaved with the pattern and sound plans, is the timeline in `roadmap.md` at the repo root; when the two disagree on order, the timeline wins.
+
 Every feature in `docs/spec.md` is assigned to a plan below, or listed under "Later" at the end. A plan may still move a feature when implementation shows a dependency the roadmap missed; the move is recorded here in the plan's PR.
 
 | # | Plan | Ends with |
@@ -14,11 +16,15 @@ Every feature in `docs/spec.md` is assigned to a plan below, or listed under "La
 | 3d | Crossfade replacement | Proxies: a redefined synthdef's running nodes crossfade to the new version, carrying parameter values by name; quantised swaps once plan 5's clocks exist |
 | 4 | Multi-rate and delay compensation | Oversample, undersample, frame domain and stft (windows, per-bin code, spectral `z1`), `fft`/`ifft`, spectral buses and spectral buffers (SDIF, PVOC-EX), latency inside synths, then the bus graph and latency budget between nodes (pre-roll, `:pdc`, `:align`, `(latency-report)`); `:hop-phase :stagger`; transfer functions and `shape` (Chebyshev, Clenshaw); resampling exported from the harness |
 | 5 | Time | Clocks, tempo and meter maps, the clock mirror with the DLL filter, transport, quantised actions, the far-future event horizon on the control thread, the scheduler raising its latency to the engine's minimum, SBCL GC pause reporting, demand streams, sub-sample timing, beat triggers, event buses, spawning with the TLSF allocator and instance pools (benchmarked against each other), voice management, stacks and voice pools, tuning (Scala files, MTS); trigger and note sequences as test signals; the engine changes the patterns design needs (`docs/superpowers/specs/2026-12-05-patterns-design.md`, "Engine changes"): loop regions on clocks (elapsed beats plus a wrapping position; tempo and meter maps in positions; synth-side bar position following the position), bar positions as a time value meaning the next occurrence in a loop, and one shared swing definition. Their spec wording is proposed before the plan is written |
-| 6 | Sequencing | step-seq node and sequence buffers, event buffers (`record-events`, `play-events`, Standard MIDI Files and MIDI 2.0 clip files). The Lisp pattern library moved to the patterns track (`docs/roadmap-patterns.md`) |
+| 5b | MIDI input | MIDI in (libremidi, UMP, MPE), timestamped on the engine clocks |
 | 7 | Samples and wavetables | Loaders and the loader pool, storage formats, deduplication and file watching, audio file formats (WAV/BWF/RF64, AIFF, FLAC, MP3, Vorbis), streaming, sample maps (SFZ, SoundFont 2), band-limited playback, buffer locking budget beyond 64 MB, data imports (CSV, PNG, OpenEXR) and 2D interpolation, wavetables with mipmaps |
 | 8 | Parallel groups | Task DAG, per-worker accumulation, cost-aware packing, per-node cost measurement, macOS workgroups, adaptive worker spin; benchmarks tracked over time; synthdef build threads kept off the RT and worker cores on Linux (from 3a) |
+| 8b | Native ugens and Faust | Native ugens with background jobs, Faust import |
 | 9a | Clients and resilience | Multiple clients, heartbeat client liveness (`:keep`/`:free`, reconnect snapshot), per-client namespaces, crash recovery, the watchdog, device-loss fallback to the null driver with reconnection, generated line tables and crash reports for `:debug` synthdefs, schema-generated bindings, the OSC gateway, the standalone compiler service and serialisable graph format, the periodic stats stream, a background option for `defugen` and propagation (return at once, build in the background); batched rebuilds at a new block size and on project restore (boot-time rebuild, from 3a) |
-| 9b | MIDI and native code | MIDI (libremidi, UMP, MPE, MIDI clock output), MIDI and OSC ugens, native ugens with background jobs, Faust import, Rubber Band |
+| 8c | Ugen library | Ugens from SuperCollider extensions, Csound, Pd, Max and Faust, each tested against the original. Its design is written and approved before the plan starts |
+| 9b2 | Real-time Rubber Band | Rubber Band as a real-time native ugen, sharing the offline binding the sound library's S1 adds |
+| 6 | Sequencing | step-seq node and sequence buffers, event buffers (`record-events`, `play-events`, Standard MIDI Files and MIDI 2.0 clip files). The Lisp pattern library moved to the patterns track (`docs/roadmap-patterns.md`) |
+| 9b | MIDI output | MIDI out (libremidi, UMP, MPE), MIDI clock output, MIDI and OSC ugens |
 | 10 | Plugin hosting | CLAP, then VST3 |
 | 11 | Windows and release | WASAPI, then ASIO; MMCSS for workers; the release image per platform bundling the engine, client library and Odin toolchain |
 

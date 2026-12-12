@@ -33,6 +33,7 @@
 
 (defsystem "nami-engine/tests"
   :description "Parachute tests for Nami."
+  :license "GPL-3.0-or-later"
   :depends-on ("nami-engine" "parachute")
   :pathname "tests/"
   :serial t
@@ -56,6 +57,7 @@
 (defsystem "nami-engine/realtime-tests"
   :description "Real-time smoke tests for Nami. They open the audio device
 and play a tone; run them with `make test-realtime`, not `make test`."
+  :license "GPL-3.0-or-later"
   :depends-on ("nami-engine" "parachute")
   :pathname "tests/"
   :components ((:file "realtime-tests"))
@@ -68,6 +70,7 @@ and play a tone; run them with `make test-realtime`, not `make test`."
   :description "The loopback latency test: plays clicks on a loopback device
 (BlackHole) and captures them with build/loopback-probe. It opens audio
 devices; run it with `make test-loopback`, not `make test`."
+  :license "GPL-3.0-or-later"
   :depends-on ("nami-engine" "nami-engine/tests" "parachute")
   :pathname "tests/"
   :components ((:file "loopback-tests"))
@@ -79,6 +82,7 @@ devices; run it with `make test-loopback`, not `make test`."
 (defsystem "nami-engine/measure"
   :description "Measurement tools for Nami: the offline synthdef harness
 (harness/harness.odin) and, built on it, test signals and measurements."
+  :license "GPL-3.0-or-later"
   :depends-on ("nami-engine" "cffi" "parachute")
   :pathname "measure/"
   :serial t
@@ -93,6 +97,7 @@ devices; run it with `make test-loopback`, not `make test`."
 (defsystem "nami-engine/measure-tests"
   :description "Parachute tests for nami-engine/measure, and the contract tests
 generated from ugen metadata (run with one scratch synthdef cache)."
+  :license "GPL-3.0-or-later"
   :depends-on ("nami-engine/measure" "nami-engine/tests" "parachute")
   :pathname "tests/"
   :serial t
