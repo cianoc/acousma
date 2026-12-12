@@ -73,7 +73,7 @@ Within the core, three pattern models were considered:
 - **Time** is measured in beats, as exact rationals. A **span** is a half-open interval `[start, end)` of beats.
 - **Querying.** A pattern is queried with a span and a **context**: the timeline, the loop pass, the seed and anything else a pattern may consult. The query returns events.
 - **Events.** An event has a **whole** (its full extent in beats) and a **part** (the fragment inside the queried span), as in Tidal. A query that cuts a note still knows where it really starts and ends. An event carries a **value**: an immutable map of typed fields. Events contain data only, never functions.
-- **Partial events merge with `<>`** (carried over from `sc-sequencers`). A rhythm contributes timing, a pitch pattern contributes pitch, an instrument pattern contributes the instrument. When keys collide, the later one wins.
+- **Partial events merge with `!>`** (carried over from `sc-sequencers`). A rhythm contributes timing, a pitch pattern contributes pitch, an instrument pattern contributes the instrument. When keys collide, the later one wins.
 - **Purity.** A query is a pure function of `(pattern, span, context)`. Asking twice gives the same events.
 
 ### Beats, bars and cycles
@@ -106,7 +106,7 @@ Within the core, three pattern models were considered:
   - from the right;
   - from both: events where both overlap.
 
-  This replaces `pat-with-beats`. The operator names are the builder's choice, but all three must exist for `<>` and for arithmetic.
+  This replaces `pat-with-beats`. The `!` operators of the syntax design (`docs/superpowers/specs/2026-12-11-nami-syntax-design.md`) are these three forms, for merging and for arithmetic.
 - **Time combinators:**
   - `cat` (sequence one pattern per cycle or bar);
   - `fastcat`/`seq` (fit into one span);
@@ -126,6 +126,8 @@ Rhythm inputs, all producing patterns:
 - Tidal's mini-notation, as a string syntax for quick live coding.
 
 The mini-notation covers Tidal's core syntax: sequences, `~` rests, `[ ]` subdivision, `.` grouping, `< >` alternation per cycle, `{ }` polymetric sequences (including `{ }%n`), `*` and `/`, `!` repeat, `@` and `_` elongation, `?` chance, `|` random choice, `,` stacking, `(k,n,r)` Euclidean, and `:` for indexed values (such as sample variants). The test suite includes examples taken from Tidal's own documentation, with their expected events.
+
+The notes of `euclid` and `rhythm-tree` are empty fields maps by default (their `:value` key overrides it), so a rhythm takes its values from a merge: `(!> (euclid 3 8) (fields :freq 48))`. `steps` keeps its values (numbers and keywords), because a step string also writes values; `(structure-only (steps …))` makes it a pure rhythm. A merge given a value that is not a fields map signals `fields-error`, whose message suggests `structure-only` or `as-field`.
 
 ### Generators (stateful, sequence-style)
 
@@ -213,6 +215,8 @@ The `music-scales` model is ported into `nami-scales` and extended:
 ### Live use
 
 - **Named players.** `(play-pattern :name pattern :timeline tl :quant :bar)` starts or replaces a pattern. A replacement takes effect at the next quantisation boundary, not mid-note, and only once it has passed its trial query (see "Errors").
+
+`play-pattern` takes `:from-start`. With `:from-start t`, the pattern's beat 0 is placed at the swap beat. A passage, or anything that begins at beat 0, then plays from its beginning whenever it is played, and its cycle and pass numbers (and so its seeded random choices) count from there. With `:from-start nil`, the pattern keeps absolute beats from the scheduler's start, so players stay in phase with each other. The default is `t` for a passage (a pattern with a length) and `nil` otherwise: a passage plays once from the swap and ends, and a cyclic pattern keeps its phase.
 - **Changes to a timeline** (harmony, tempo, loop) take effect for everything not yet rendered.
 - **Query window.** The live renderer queries a short window ahead of the clock (the scheduler lookahead) and sends events. Redefinitions therefore become audible within one window.
 
@@ -278,7 +282,7 @@ These go into `docs/spec.md` (Time, scheduling and clocks; Transport) when the u
 
 | Plan | Contents | Needs the engine? |
 |---|---|---|
-| **P1. Core** | Rational time, spans, events with whole/part, `<>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
+| **P1. Core** | Rational time, spans, events with whole/part, `!>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
 | **P2. Pitch, harmony and timelines** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords, timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice, alignment operators (`land-on`, eduppu offsets, tihai and korvai), mini-notation | No |
 | **P3. Scores, MIDI files, interim sound** | Neutral score, SMF writer, interim engine renderer in seconds (live and offline), named players | Uses the current client only |
 | **P4. Notation** | Notation model, quantiser, MusicXML and LilyPond writers with microtonal accidentals | No |
@@ -287,7 +291,7 @@ These go into `docs/spec.md` (Time, scheduling and clocks; Transport) when the u
 ## Left to the builder
 
 - Internal representations (struct layouts, map implementation) within the garbage constraint.
-- Operator and function names, except where fixed above (`<>`, `play-pattern`, `locate`, the query names).
+- Operator and function names, except where fixed above (`!>` and the other `!` operators, `play-pattern`, `locate`, the query names).
 - The exact chord-symbol grammar and mini-notation details beyond the listed subset.
 - LilyPond and MusicXML formatting details, and which extended accidental sets to support beyond quarter-tones.
 - Checkpoint spacing for stateful generators.
