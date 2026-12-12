@@ -32,14 +32,56 @@ Examples:
     (map nil (lambda (k v) (format stream " ~S ~S" k v))
          (%fields-keys f) (%fields-vals f))))
 
+(defun check-value (value)
+  "Return VALUE as an event value. A non-empty list becomes a tuple, so it
+plays as a chord, and a list among its elements becomes a tuple in turn. nil
+stays nil, the empty fields map, and a vector stays one array value; other
+values are returned as they are. A function, or a list with a function in it
+or a list that is not proper, signals FIELDS-ERROR. A number or a fields map
+is returned without consing.
+
+Examples:
+(check-value 60)
+=> 60
+(check-value '(60 64 67))
+=> #<TUPLE 60 64 67>
+(check-value '((60 64) 67))
+=> #<TUPLE #<TUPLE 60 64> 67>
+(check-value nil)
+=> NIL
+(check-value #(400 800))
+=> #(400 800)
+(handler-case (check-value #'car) (fields-error () :signalled))
+=> :SIGNALLED"
+  (typecase value
+    (cons (check-list value))
+    (function
+     (error 'fields-error :value value
+                          :detail "events never contain functions"))
+    (t value)))
+
+(defun check-list (list)
+  "The tuple of the elements of the non-empty LIST, each checked."
+  (when (cdr (last list))
+    (error 'fields-error :value list
+                         :detail "a list as a value must be a proper list"))
+  (let ((vals (make-array (length list))))
+    (loop for x in list
+          for i from 0
+          do (setf (svref vals i) (check-value x)))
+    (%make-tuple vals)))
+
 (defun fields (&rest key-value-pairs)
   "Return a fields map from alternating keyword keys and values. An odd
 number of arguments, a key that is not a keyword or a repeated key signals
-FIELDS-ERROR.
+FIELDS-ERROR. A non-empty list as a value becomes a tuple, as for
+CHECK-VALUE, so (fields :note '(60 64)) plays as a chord.
 
 Examples:
 (fields :note 60 :amp 1/2)
 => #<FIELDS :NOTE 60 :AMP 1/2>
+(fields :note '(60 64))
+=> #<FIELDS :NOTE #<TUPLE 60 64>>
 (handler-case (fields :a 1 :a 2) (fields-error () :signalled))
 => :SIGNALLED"
   (when (oddp (length key-value-pairs))
@@ -54,7 +96,7 @@ Examples:
                (error 'fields-error :value k
                                     :detail (format nil "duplicate field key ~S" k)))
              (push k keys)
-             (push v vals))
+             (push (check-value v) vals))
     (%make-fields (coerce (nreverse keys) 'simple-vector)
                   (coerce (nreverse vals) 'simple-vector))))
 
@@ -99,14 +141,16 @@ Examples:
 
 (defun map-fields (fn f)
   "Return a fields map with the keys of the fields map F and, for each, the
-value (FN key value).
+value (FN key value), a list becoming a tuple as for CHECK-VALUE.
 
 Examples:
 (map-fields (lambda (key value) (declare (ignore key)) (* value 2))
             (fields :a 1 :b 2))
 => #<FIELDS :A 2 :B 4>"
   (%make-fields (copy-seq (%fields-keys f))
-                (map 'simple-vector fn (%fields-keys f) (%fields-vals f))))
+                (map 'simple-vector
+                 (lambda (k v) (check-value (funcall fn k v)))
+                 (%fields-keys f) (%fields-vals f))))
 
 (defstruct (tuple (:constructor %make-tuple (vals))
                   (:conc-name %tuple-)

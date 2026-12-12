@@ -110,3 +110,30 @@
                      (euclid 5 8) (steps "x-x_" :length 2)))
       (true (split-consistent-p p 0 3 7/5 :cycle cycle))
       (true (split-consistent-p p 1/3 5/2 17/12 :cycle cycle)))))
+
+(define-test euclid-notes-are-empty-fields
+  :parent nami-patterns/tests
+  (let ((events (query (!> (euclid 3 8) (fields :freq 48)) 0 4)))
+    (is equal '(0 3/2 3) (mapcar #'event-whole-start events))
+    (is = 3 (length events))
+    (dolist (e events)
+      (true (value= (fields :freq 48) (event-value e)))))
+  (true (value= (fields) (event-value (first (query (euclid 3 8) 0 1)))))
+  (is equal '(:hit :hit) (mapcar #'event-value (query (euclid 2 4 :value :hit) 0 4))))
+
+(define-test rhythm-tree-notes-are-empty-fields
+  :parent nami-patterns/tests
+  (let ((events (query (!> (rhythm-tree '(1 -1 2)) (fields :freq 48)) 0 4)))
+    (is equal '(0 2) (mapcar #'event-whole-start events))
+    (dolist (e events)
+      (true (value= (fields :freq 48) (event-value e)))))
+  (true (value= (fields) (event-value (first (query (rhythm-tree '(1)) 0 1)))))
+  (is equal '(:hit) (mapcar #'event-value (query (rhythm-tree '(1) :value :hit) 0 1))))
+
+(define-test steps-notes-stay-x-and-do-not-merge
+  :parent nami-patterns/tests
+  (is equal '(:x :x) (mapcar #'event-value (query (steps "x _ x") 0 4)))
+  (let ((c (handler-case (query (!> (steps "x _ x") (fields :freq 48)) 0 4)
+             (fields-error (c) c))))
+    (true (typep c 'fields-error))
+    (true (search "structure-only" (princ-to-string c)))))

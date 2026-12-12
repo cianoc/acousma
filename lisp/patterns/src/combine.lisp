@@ -1,4 +1,4 @@
-;;;; Combining values: structure operators, <>, arithmetic and tuples.
+;;;; Combining values: structure operators, the ! operators and tuples.
 ;;;;
 ;;;; combine joins two patterns event by event with Tidal's appLeft, appRight
 ;;;; and appBoth. The results are unordered (a driving event's fragments are
@@ -16,7 +16,7 @@ queried over A's whole (its part when A's event is continuous). Each
 overlapping B event gives an event with A's whole, the intersection of the
 parts, and the value (FN va vb) when A-FIRST is true. With A-FIRST false A's
 value is passed second, (FN vb va), which is how :right calls it with the
-roles swapped."
+roles swapped. The result keeps A's passage length."
   (%make-pattern
    (lambda (start end ctx emit)
      (%query a start end ctx
@@ -35,7 +35,7 @@ roles swapped."
                                  (if a-first
                                      (funcall fn va (third o))
                                      (funcall fn (third o) va)))))))))))
-   nil nil))
+   (length-meta (pattern-length a)) nil))
 
 (defun combine-both (fn a b)
   "Tidal's appBoth: the whole is the intersection of the wholes (the other
@@ -71,6 +71,8 @@ TO-PATTERN. STRUCTURE says whose wholes the result has, as in Tidal: :left
 (A's, one event per overlap with B, so an A event is fragmented where B
 changes), :right (B's, likewise), or :both (the intersection of the two
 wholes, and of the parts). FN returning a function signals FIELDS-ERROR.
+A passage's length is kept from the side whose structure is kept: with :both,
+the shorter of two lengths, or the one there is.
 
 Examples:
 (mapcar #'event-value
@@ -79,13 +81,21 @@ Examples:
 (query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
 => (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
 (query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :right) 0 2)
-=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)"
+=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)
+(passage-length (combine #'+ (passage (seq 1 2) 4) (passage 10 2)))
+=> 2"
   (let ((a (to-pattern a))
         (b (to-pattern b)))
     (ecase structure
       (:left (combine-driven fn a b t))
       (:right (combine-driven fn b a nil))
-      (:both (combine-both fn a b)))))
+      (:both (let* ((la (pattern-length a))
+                    (lb (pattern-length b))
+                    (length (if (and la lb) (min la lb) (or la lb)))
+                    (both (combine-both fn a b)))
+               ;; Clipped, since a continuous event on one side takes the
+               ;; other side's whole.
+               (if length (clip-to-length both length) both))))))
 
 ;;; Merging fields
 
@@ -95,7 +105,7 @@ Examples:
            (cond ((null v) (fields))
                  ((fields-p v) v)
                  (t (error 'fields-error :value v
-                                         :detail (format nil "<> needs fields values, got ~S" v))))))
+                                         :detail "a fields map is needed here; use structure-only or as-field to make one")))))
     (merge-fields (check a) (check b))))
 
 (defun merge-patterns (structure &rest ps)
@@ -117,18 +127,6 @@ Examples:
       silence
       (reduce (lambda (a b) (combine #'merge-values a b :structure structure))
               (mapcar #'to-pattern ps))))
-
-(defun <> (&rest ps)
-  "Return the patterns PS merged as fields with the structure of the first:
-events of the first pattern are fragmented where later ones change, and later
-fields win. This is (merge-patterns :left ...).
-
-Examples:
-(query (<> (seq (fields :a 1) (fields :a 2)) (fields :b 3)) 0 4)
-=> (#<EVENT #<FIELDS :A 1 :B 3> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 2 :B 3> whole [2, 4) part [2, 4)>)
-(query (<> (fields :a 1) (seq (fields :a 5) (fields :b 6))) 0 4)
-=> (#<EVENT #<FIELDS :A 5> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 1 :B 6> whole [0, 4) part [2, 4)>)"
-  (apply #'merge-patterns :left ps))
 
 ;;; Arithmetic
 
@@ -188,58 +186,366 @@ Examples:
 
 (defun value-op-error (va vb)
   (error 'fields-error :value (list va vb)
-                       :detail (format nil "cannot do arithmetic on ~S and ~S" va vb)))
+                       :detail "cannot do arithmetic on these values (see the condition's value)"))
 
 (defmacro define-arithmetic (name fn doc)
   `(defun ,name (a b &key (structure :both))
      ,doc
      (combine (lambda (va vb) (value-op ,fn va vb)) a b :structure structure)))
 
-(define-arithmetic p+ #'+
-  "Return A and B added with VALUE-OP. A and B are made patterns by
-TO-PATTERN. STRUCTURE is :left, :right or :both, as in COMBINE. Values that
-VALUE-OP does not accept signal FIELDS-ERROR when queried.
-
-Examples:
-(mapcar #'event-value (query (p+ (seq 1 2) 10) 0 4))
-=> (11 12)
-(query (p+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
-=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)")
-(define-arithmetic p- #'-
-  "Return B subtracted from A with VALUE-OP. Arguments and STRUCTURE are as
-for P+.
-
-Examples:
-(mapcar #'event-value (query (p- (seq 10 20) 1) 0 4))
-=> (9 19)")
-(define-arithmetic p* #'*
-  "Return A multiplied by B with VALUE-OP. Arguments and STRUCTURE are as for
-P+.
-
-Examples:
-(mapcar #'event-value (query (p* (seq 1 2) 3) 0 4))
-=> (3 6)")
-(define-arithmetic p/ #'/
-  "Return A divided by B with VALUE-OP. Integers give exact rationals.
-Arguments and STRUCTURE are as for P+.
-
-Examples:
-(mapcar #'event-value (query (p/ (seq 1 2) 4) 0 4))
-=> (1/4 1/2)")
 (define-arithmetic pmin #'min
   "Return the smaller of A and B with VALUE-OP. Arguments and STRUCTURE are
-as for P+.
+as for COMBINE, with STRUCTURE defaulting to :both.
 
 Examples:
 (mapcar #'event-value (query (pmin (seq 1 5) 3) 0 4))
 => (1 3)")
 (define-arithmetic pmax #'max
   "Return the larger of A and B with VALUE-OP. Arguments and STRUCTURE are as
-for P+.
+for PMIN.
 
 Examples:
 (mapcar #'event-value (query (pmax (seq 1 5) 3) 0 4))
 => (3 5)")
+
+;;; The ! operators
+;;;
+;;; Each operator joins two or more patterns, folding left to right: (!+ a b c)
+;;; is (!+ (!+ a b) c). The ! sits on the side whose structure (rhythm) is
+;;; kept: !+ keeps the left pattern's, +! the right's, !+! both. The families
+;;; are > and < (merge fields, right or left winning) and + - * / % (VALUE-OP).
+;;; Fewer than two patterns signal PATTERN-ERROR.
+
+(defun merge-values-left (a b)
+  "The union of two fields values, A winning. nil is an empty map."
+  (merge-values b a))
+
+(defun fold-patterns (name structure fn patterns)
+  (when (or (null patterns) (null (rest patterns)))
+    (error 'pattern-error
+           :value patterns
+           :detail (format nil "~A needs at least two patterns, got ~D"
+                           name (length patterns))))
+  (reduce (lambda (a b) (combine fn a b :structure structure))
+          (mapcar #'to-pattern patterns)))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun bang-doc (doc structure)
+    "DOC with a sentence on the passage length for STRUCTURE put before its
+Examples line."
+    (let ((at (search (format nil "~%~%Examples:") doc))
+          (sentence (ecase structure
+                      (:left "The result keeps the length of a passage on the left.")
+                      (:right "The result keeps the length of a passage on the right.")
+                      (:both (format nil "The result has the shorter length of two passages, or~%the length of the one passage among them.")))))
+      (concatenate 'string (subseq doc 0 at) (string #\Newline) sentence
+                   (subseq doc at)))))
+
+(defmacro define-bang (name structure fn doc)
+  `(defun ,name (&rest patterns)
+     ,(bang-doc doc structure)
+     (fold-patterns ',name ,structure ,fn patterns)))
+
+(define-bang !> :left #'merge-values
+  "Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of the left pattern. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also >! and !>!. To build the values, see FIELDS and
+AS-FIELD.
+
+Examples:
+(mapcar #'event-value
+        (query (!> (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (!> (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!> (passage (euclid 3 8) 4) (fields :note 60)))
+=> 4")
+
+(define-bang >! :right #'merge-values
+  "Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also !> and !>!.
+
+Examples:
+(mapcar #'event-value
+        (query (>! (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (>! (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [2, 4)>)
+(passage-length (>! (fields :amp 1/2) (passage (euclid 3 8) 4)))
+=> 4")
+
+(define-bang !>! :both #'merge-values
+  "Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of both patterns. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also !> and >!.
+
+Examples:
+(mapcar #'event-value
+        (query (!>! (fields :note 60 :amp 1)
+                    (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (!>! (seq (fields :note 60) (fields :note 64))
+            (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!>! (passage (fields :a 1) 4) (passage (fields :b 2) 2)))
+=> 2")
+
+(define-bang !< :left #'merge-values-left
+  "Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of the left pattern. The ! marks the side whose structure
+is kept, and !<! keeps both. Takes two or more patterns, folded left to
+right. See also <! and !<!. To build the values, see FIELDS and AS-FIELD.
+
+Examples:
+(mapcar #'event-value
+        (query (!< (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (!< (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [2, 4) part [2, 4)>)")
+
+(define-bang <! :right #'merge-values-left
+  "Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !<! keeps both. Takes two or more patterns, folded
+left to right. See also !< and !<!.
+
+Examples:
+(mapcar #'event-value
+        (query (<! (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (<! (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [0, 4) part [2, 4)>)")
+
+(define-bang !<! :both #'merge-values-left
+  "Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of both patterns. The ! marks the side whose structure is
+kept, and !<! keeps both. Takes two or more patterns, folded left to right.
+See also !< and <!.
+
+Examples:
+(mapcar #'event-value
+        (query (!<! (fields :note 60 :amp 1)
+                    (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (!<! (seq (fields :note 60) (fields :note 64))
+            (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [2, 4) part [2, 4)>)")
+
+(define-bang !+ :left (lambda (va vb) (value-op #'+ va vb))
+  "Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of the left pattern. The ! marks the side whose structure is kept,
+and !+! keeps both. Takes two or more patterns, folded left to right. See
+also +! and !+!.
+
+Examples:
+(mapcar #'event-value
+        (query (!+ (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (!+ (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 2) part [0, 4/3)> #<EVENT 67 whole [0, 2) part [4/3, 2)>)")
+
+(define-bang +! :right (lambda (va vb) (value-op #'+ va vb))
+  "Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of the right pattern. The ! marks the side whose structure is kept,
+and !+! keeps both. Takes two or more patterns, folded left to right. See
+also !+ and !+!.
+
+Examples:
+(mapcar #'event-value
+        (query (+! (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (+! (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 4/3) part [0, 4/3)> #<EVENT 67 whole [4/3, 8/3) part [4/3, 2)>)")
+
+(define-bang !+! :both (lambda (va vb) (value-op #'+ va vb))
+  "Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of both patterns. The ! marks the side whose structure is kept, and
+!+! keeps both. Takes two or more patterns, folded left to right. See also
+!+ and +!.
+
+Examples:
+(mapcar #'event-value
+        (query (!+! (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (!+! (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 4/3) part [0, 4/3)> #<EVENT 67 whole [4/3, 2) part [4/3, 2)>)")
+
+(define-bang !- :left (lambda (va vb) (value-op #'- va vb))
+  "Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of the left pattern. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also -!
+and !-!.
+
+Examples:
+(mapcar #'event-value
+        (query (!- (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)")
+
+(define-bang -! :right (lambda (va vb) (value-op #'- va vb))
+  "Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of the right pattern. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also !-
+and !-!.
+
+Examples:
+(mapcar #'event-value
+        (query (-! (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)")
+
+(define-bang !-! :both (lambda (va vb) (value-op #'- va vb))
+  "Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of both patterns. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also !-
+and -!.
+
+Examples:
+(mapcar #'event-value
+        (query (!-! (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)")
+
+(define-bang !* :left (lambda (va vb) (value-op #'* va vb))
+  "Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of the left pattern. The ! marks the side whose structure is kept,
+and !*! keeps both. Takes two or more patterns, folded left to right. See
+also *! and !*!.
+
+Examples:
+(mapcar #'event-value
+        (query (!* (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                   1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)")
+
+(define-bang *! :right (lambda (va vb) (value-op #'* va vb))
+  "Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of the right pattern. The ! marks the side whose structure is kept,
+and !*! keeps both. Takes two or more patterns, folded left to right. See
+also !* and !*!.
+
+Examples:
+(mapcar #'event-value
+        (query (*! (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                   1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)")
+
+(define-bang !*! :both (lambda (va vb) (value-op #'* va vb))
+  "Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of both patterns. The ! marks the side whose structure is kept, and
+!*! keeps both. Takes two or more patterns, folded left to right. See also
+!* and *!.
+
+Examples:
+(mapcar #'event-value
+        (query (!*! (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                    1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)")
+
+(define-bang !/ :left (lambda (va vb) (value-op #'/ va vb))
+  "Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of the left pattern. The ! marks the side
+whose structure is kept, and !/! keeps both. Takes two or more patterns,
+folded left to right. See also /! and !/!.
+
+Examples:
+(mapcar #'event-value
+        (query (!/ (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)")
+
+(define-bang /! :right (lambda (va vb) (value-op #'/ va vb))
+  "Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of the right pattern. The ! marks the side
+whose structure is kept, and !/! keeps both. Takes two or more patterns,
+folded left to right. See also !/ and !/!.
+
+Examples:
+(mapcar #'event-value
+        (query (/! (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)")
+
+(define-bang !/! :both (lambda (va vb) (value-op #'/ va vb))
+  "Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of both patterns. The ! marks the side whose
+structure is kept, and !/! keeps both. Takes two or more patterns, folded
+left to right. See also !/ and /!.
+
+Examples:
+(mapcar #'event-value
+        (query (!/! (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)")
+
+(define-bang !% :left (lambda (va vb) (value-op #'mod va vb))
+  "Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of the left pattern. The ! marks the side whose structure
+is kept, and !%! keeps both. Takes two or more patterns, folded left to
+right. See also %! and !%!.
+
+Examples:
+(mapcar #'event-value
+        (query (!% (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)")
+
+(define-bang %! :right (lambda (va vb) (value-op #'mod va vb))
+  "Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !%! keeps both. Takes two or more patterns, folded
+left to right. See also !% and !%!.
+
+Examples:
+(mapcar #'event-value
+        (query (%! (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)")
+
+(define-bang !%! :both (lambda (va vb) (value-op #'mod va vb))
+  "Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of both patterns. The ! marks the side whose structure is
+kept, and !%! keeps both. Takes two or more patterns, folded left to right.
+See also !% and %!.
+
+Examples:
+(mapcar #'event-value
+        (query (!%! (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)")
 
 ;;; Tuples
 
@@ -265,7 +571,8 @@ Examples:
   "Return P with each tuple value turned into one event per element, with
 the same whole and part. A fields value with tuple fields gives as many events
 as its longest tuple, event i taking element i (wrapping) of each tuple field.
-Other values pass through. P is made a pattern by TO-PATTERN.
+Other values pass through. P is made a pattern by TO-PATTERN. A passage keeps
+its length.
 
 Examples:
 (mapcar #'event-value (query (expand-tuples (pure (tuple 60 64 67))) 0 4))
@@ -281,22 +588,25 @@ Examples:
                  (if (needs-expansion-p v)
                      (expand-value v (lambda (x) (funcall emit ws we ps pe x)))
                      (funcall emit ws we ps pe v)))))
-     nil (pattern-ordered p))))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
 
 ;;; Fields helpers
 
 (defun as-field (key p)
   "Return P with each value v replaced by (fields KEY v). A KEY that is not
-a keyword signals FIELDS-ERROR when the pattern is queried.
+a keyword signals FIELDS-ERROR when the pattern is queried. A passage keeps its
+length.
 
 Examples:
 (mapcar #'event-value (query (as-field :note (seq 60 62)) 0 4))
-=> (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)"
+=> (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)
+(passage-length (as-field :note (passage (seq 60 62) 4)))
+=> 4"
   (pmap (lambda (v) (fields key v)) p))
 
 (defun structure-only (p)
   "Return P with every value replaced by an empty fields map, keeping its
-structure.
+structure, and a passage's length.
 
 Examples:
 (mapcar #'event-value (query (structure-only (seq 60 62)) 0 4))

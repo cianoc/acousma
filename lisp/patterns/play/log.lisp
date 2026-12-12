@@ -22,12 +22,24 @@ Examples:
                           :clock (or clock #'wall-seconds)))
 
 (defun log-error (log key condition &key player)
-  "Logs CONDITION for PLAYER under KEY, which is (player condition-type
-report-string). The first occurrence prints a line with the player, the
-condition's type and its report. Later ones within the log's interval are
-only counted; the next one after it prints \"(repeated N times)\" for the
-suppressed ones, then starts a new interval. It is safe to call from several
-threads at once. Returns NIL.
+  "Logs CONDITION for PLAYER under KEY, any list (compared with EQUAL) that
+names the kind of error: occurrences under one key share one rate limit, so a
+key should not hold what changes from one occurrence to the next. The player
+uses these shapes: (player condition-type report) for most errors; (player
+BAD-EVENT reason field) for a bad event; (player PATTERN-FUNCTION-ERROR
+cause-type) and (player condition-type detail) for an error in a player's
+query; (player condition-type) for an error
+sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
+:IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
+(player :EMPTY-TRIAL) for a PLAY-PATTERN whose trial cycle has no notes;
+(:SCHEDULER condition-type report), (:SCHEDULER ENGINE-GONE), (:SCHEDULER
+:QOS), (:SCHEDULER :JOIN-TIMEOUT) and (:SCHEDULER :STALL) for the scheduler
+thread; and (NIL ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind)
+for the engine's notifications. The first occurrence prints a line with the
+player, the condition's type and its report. Later ones within the log's
+interval are only counted; the next one after it prints \"(repeated N
+times)\" for the suppressed ones, then starts a new interval. It is safe to
+call from several threads at once. Returns NIL.
 
 Examples:
   (let ((log (make-rate-limited-log :stream (make-broadcast-stream))))
@@ -55,6 +67,12 @@ Examples:
                                       (format nil " ... (repeated ~D times)" n)
                                       ""))))))))))
     nil))
+
+(defun safe-log (log key condition player)
+  "Logs CONDITION as LOG-ERROR does, never signalling: a failing log (a dead
+stream, say) must not stop the scheduler's loop or abort a window."
+  (handler-case (log-error log key condition :player player)
+    (error () nil)))
 
 (defun log-counts (log)
   "Returns an alist of key to the total number of occurrences logged under it.

@@ -11,6 +11,28 @@
            #:plain-class #:plain-condition #:dual #:reader-bomb #:unused-var
            #:bare-setf #:ok-setf #:restart-only #:sacc-a))
 
+(defpackage #:nami-doc-tools-rt-fixture
+  (:use #:cl)
+  (:export #:rt #:bracketed))
+
+(in-package #:nami-doc-tools-rt-fixture)
+
+(defun read-bracket (stream char)
+  (declare (ignore char))
+  (cons 'list (read-delimited-list #\] stream t)))
+
+(named-readtables:defreadtable rt
+  (:merge :standard)
+  (:macro-char #\[ 'read-bracket)
+  (:macro-char #\] (get-macro-character #\))))
+
+(defun bracketed ()
+  "Example that needs the readtable.
+Examples:
+(first [4 5])
+=> 4"
+  nil)
+
 (in-package #:nami-doc-tools-fixture)
 
 (defvar *level* 0
@@ -354,3 +376,57 @@ Examples:
     (let ((text (octets-string (read-octets path))))
       (true (search "## Setf functions" text))
       (true (search (format nil "### (setf ok-setf)~%~%`(v)`~%~%Set the cell to V.") text)))))
+
+(in-package #:nami-patterns/doc-tests)
+
+(setf (documentation 'nami-doc-tools-rt-fixture:rt 'cl:readtable)
+      "A fixture readtable.
+Examples:
+(second [7 8])
+=> 8")
+
+(define-test readtable-examples
+  :parent nami-patterns/doc-tests
+  ;; without the readtable, [4 5] is not valid Lisp to evaluate
+  (is = 1 (length (run-doc-examples "nami-doc-tools-rt-fixture" :symbols '("bracketed"))))
+  (is equal nil (run-doc-examples "nami-doc-tools-rt-fixture" :symbols '("bracketed")
+                                  :readtable 'nami-doc-tools-rt-fixture:rt))
+  ;; a readtable object works too
+  (is equal nil (run-doc-examples "nami-doc-tools-rt-fixture" :symbols '("bracketed")
+                                  :readtable (named-readtables:find-readtable
+                                              'nami-doc-tools-rt-fixture:rt)))
+  ;; a readtable is documented by its own docstring, run under itself
+  (is = 1 (length (doc-examples 'nami-doc-tools-rt-fixture:rt "nami-doc-tools-rt-fixture"
+                                :readtable 'nami-doc-tools-rt-fixture:rt)))
+  (is equal nil (run-doc-examples "nami-doc-tools-rt-fixture" :symbols '("rt")
+                                  :readtable 'nami-doc-tools-rt-fixture:rt))
+  (is equal nil (undocumented-exports "nami-doc-tools-rt-fixture"))
+  (with-temp-file (path "md")
+    (write-reference "nami-doc-tools-rt-fixture" path)
+    (let ((text (octets-string (read-octets path))))
+      (true (search "## Readtables" text))
+      (true (search "(second [7 8])" text)))))
+
+(define-test guide-in-readtable
+  :parent nami-patterns/doc-tests
+  (ensure-user-package "nami-doc-tools-rt-fixture")
+  ;; a leading in-readtable holds for its block and for later blocks
+  (with-temp-file (path "md")
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "```lisp~%(named-readtables:in-readtable nami-doc-tools-rt-fixture:rt)~%(first [1 2])~%=> 1~%```~%~%")
+      (format s "```lisp~%(second [1 2])~%=> 2~%```~%"))
+    (is equal nil (run-guide-examples path :system "nami-doc-tools-rt-fixture")))
+  ;; in-package and in-readtable in either order
+  (with-temp-file (path "md")
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "```lisp~%(in-package :nami-doc-tools-rt-fixture-user)~%(named-readtables:in-readtable nami-doc-tools-rt-fixture:rt)~%(first [1 2])~%=> 1~%```~%"))
+    (is equal nil (run-guide-examples path :system "nami-doc-tools-rt-fixture")))
+  ;; without it the bracket form fails; a wrong result is reported
+  (with-temp-file (path "md")
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "```lisp~%(first [1 2])~%=> 1~%```~%"))
+    (is = 1 (length (run-guide-examples path :system "nami-doc-tools-rt-fixture"))))
+  (with-temp-file (path "md")
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "```lisp~%(named-readtables:in-readtable nami-doc-tools-rt-fixture:rt)~%(first [1 2])~%=> 2~%```~%"))
+    (is = 1 (length (run-guide-examples path :system "nami-doc-tools-rt-fixture")))))

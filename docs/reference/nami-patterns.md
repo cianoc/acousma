@@ -4,21 +4,459 @@ Nami patterns: TidalCycles-style functions of exact time.
 
 ## Functions
 
-### <>
+### !%
 
-`(&rest ps)`
+`(&rest patterns)`
 
-Return the patterns PS merged as fields with the structure of the first:
-events of the first pattern are fragmented where later ones change, and later
-fields win. This is (merge-patterns :left ...).
+Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of the left pattern. The ! marks the side whose structure
+is kept, and !%! keeps both. Takes two or more patterns, folded left to
+right. See also %! and !%!.
+The result keeps the length of a passage on the left.
 
 Examples:
 
 ```lisp
-(query (<> (seq (fields :a 1) (fields :a 2)) (fields :b 3)) 0 4)
-=> (#<EVENT #<FIELDS :A 1 :B 3> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 2 :B 3> whole [2, 4) part [2, 4)>)
-(query (<> (fields :a 1) (seq (fields :a 5) (fields :b 6))) 0 4)
-=> (#<EVENT #<FIELDS :A 5> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 1 :B 6> whole [0, 4) part [2, 4)>)
+(mapcar #'event-value
+        (query (!% (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)
+```
+
+### !%!
+
+`(&rest patterns)`
+
+Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of both patterns. The ! marks the side whose structure is
+kept, and !%! keeps both. Takes two or more patterns, folded left to right.
+See also !% and %!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!%! (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)
+```
+
+### !*
+
+`(&rest patterns)`
+
+Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of the left pattern. The ! marks the side whose structure is kept,
+and !*! keeps both. Takes two or more patterns, folded left to right. See
+also *! and !*!.
+The result keeps the length of a passage on the left.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!* (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                   1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)
+```
+
+### !*!
+
+`(&rest patterns)`
+
+Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of both patterns. The ! marks the side whose structure is kept, and
+!*! keeps both. Takes two or more patterns, folded left to right. See also
+!* and *!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!*! (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                    1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)
+```
+
+### !+
+
+`(&rest patterns)`
+
+Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of the left pattern. The ! marks the side whose structure is kept,
+and !+! keeps both. Takes two or more patterns, folded left to right. See
+also +! and !+!.
+The result keeps the length of a passage on the left.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!+ (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (!+ (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 2) part [0, 4/3)> #<EVENT 67 whole [0, 2) part [4/3, 2)>)
+```
+
+### !+!
+
+`(&rest patterns)`
+
+Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of both patterns. The ! marks the side whose structure is kept, and
+!+! keeps both. Takes two or more patterns, folded left to right. See also
+!+ and +!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!+! (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (!+! (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 4/3) part [0, 4/3)> #<EVENT 67 whole [4/3, 2) part [4/3, 2)>)
+```
+
+### !-
+
+`(&rest patterns)`
+
+Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of the left pattern. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also -!
+and !-!.
+The result keeps the length of a passage on the left.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!- (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)
+```
+
+### !-!
+
+`(&rest patterns)`
+
+Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of both patterns. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also !-
+and -!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!-! (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)
+```
+
+### !/
+
+`(&rest patterns)`
+
+Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of the left pattern. The ! marks the side
+whose structure is kept, and !/! keeps both. Takes two or more patterns,
+folded left to right. See also /! and !/!.
+The result keeps the length of a passage on the left.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!/ (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)
+```
+
+### !/!
+
+`(&rest patterns)`
+
+Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of both patterns. The ! marks the side whose
+structure is kept, and !/! keeps both. Takes two or more patterns, folded
+left to right. See also !/ and /!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!/! (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)
+```
+
+### !<
+
+`(&rest patterns)`
+
+Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of the left pattern. The ! marks the side whose structure
+is kept, and !<! keeps both. Takes two or more patterns, folded left to
+right. See also <! and !<!. To build the values, see FIELDS and AS-FIELD.
+The result keeps the length of a passage on the left.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!< (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (!< (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [2, 4) part [2, 4)>)
+```
+
+### !<!
+
+`(&rest patterns)`
+
+Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of both patterns. The ! marks the side whose structure is
+kept, and !<! keeps both. Takes two or more patterns, folded left to right.
+See also !< and <!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!<! (fields :note 60 :amp 1)
+                    (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (!<! (seq (fields :note 60) (fields :note 64))
+            (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [2, 4) part [2, 4)>)
+```
+
+### !>
+
+`(&rest patterns)`
+
+Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of the left pattern. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also >! and !>!. To build the values, see FIELDS and
+AS-FIELD.
+The result keeps the length of a passage on the left.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!> (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (!> (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!> (passage (euclid 3 8) 4) (fields :note 60)))
+=> 4
+```
+
+### !>!
+
+`(&rest patterns)`
+
+Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of both patterns. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also !> and >!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (!>! (fields :note 60 :amp 1)
+                    (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (!>! (seq (fields :note 60) (fields :note 64))
+            (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!>! (passage (fields :a 1) 4) (passage (fields :b 2) 2)))
+=> 2
+```
+
+### %!
+
+`(&rest patterns)`
+
+Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !%! keeps both. Takes two or more patterns, folded
+left to right. See also !% and !%!.
+The result keeps the length of a passage on the right.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (%! (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)
+```
+
+### *!
+
+`(&rest patterns)`
+
+Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of the right pattern. The ! marks the side whose structure is kept,
+and !*! keeps both. Takes two or more patterns, folded left to right. See
+also !* and !*!.
+The result keeps the length of a passage on the right.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (*! (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                   1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)
+```
+
+### +!
+
+`(&rest patterns)`
+
+Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of the right pattern. The ! marks the side whose structure is kept,
+and !+! keeps both. Takes two or more patterns, folded left to right. See
+also !+ and !+!.
+The result keeps the length of a passage on the right.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (+! (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (+! (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 4/3) part [0, 4/3)> #<EVENT 67 whole [4/3, 8/3) part [4/3, 2)>)
+```
+
+### -!
+
+`(&rest patterns)`
+
+Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of the right pattern. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also !-
+and !-!.
+The result keeps the length of a passage on the right.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (-! (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)
+```
+
+### /!
+
+`(&rest patterns)`
+
+Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of the right pattern. The ! marks the side
+whose structure is kept, and !/! keeps both. Takes two or more patterns,
+folded left to right. See also !/ and !/!.
+The result keeps the length of a passage on the right.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (/! (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)
+```
+
+### <!
+
+`(&rest patterns)`
+
+Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !<! keeps both. Takes two or more patterns, folded
+left to right. See also !< and !<!.
+The result keeps the length of a passage on the right.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (<! (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (<! (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [0, 4) part [2, 4)>)
+```
+
+### >!
+
+`(&rest patterns)`
+
+Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also !> and !>!.
+The result keeps the length of a passage on the right.
+
+Examples:
+
+```lisp
+(mapcar #'event-value
+        (query (>! (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (>! (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [2, 4)>)
+(passage-length (>! (fields :amp 1/2) (passage (euclid 3 8) 4)))
+=> 4
 ```
 
 ### almost-always
@@ -32,7 +470,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (almost-always (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-always (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)
 ```
 
@@ -47,7 +485,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (almost-never (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-never (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (1 2 3 4)
 ```
 
@@ -56,13 +494,16 @@ Examples:
 `(key p)`
 
 Return P with each value v replaced by (fields KEY v). A KEY that is not
-a keyword signals FIELDS-ERROR when the pattern is queried.
+a keyword signals FIELDS-ERROR when the pattern is queried. A passage keeps its
+length.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value (query (as-field :note (seq 60 62)) 0 4))
 => (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)
+(passage-length (as-field :note (passage (seq 60 62) 4)))
+=> 4
 ```
 
 ### bind
@@ -152,14 +593,15 @@ Examples:
 
 Return P with FN applied, in cycle c, to the (mod c N)-th of N equal parts
 of the cycle, from 0, chosen by whole start. N must be a positive integer,
-else PATTERN-ERROR is signalled. FN is called once, with P, and its result is
-made a pattern by TO-PATTERN.
+else PATTERN-ERROR is signalled. FN is called once, with P (a passage without
+its length, so FN works cycle by cycle), and its result is made a pattern by
+TO-PATTERN; a passage keeps its length.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (chunk 4 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 16))
+        (query (chunk 4 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 16))
 => (11 2 3 4 1 12 3 4 1 2 13 4 1 2 3 14)
 ```
 
@@ -173,6 +615,8 @@ TO-PATTERN. STRUCTURE says whose wholes the result has, as in Tidal: :left
 (A's, one event per overlap with B, so an A event is fragmented where B
 changes), :right (B's, likewise), or :both (the intersection of the two
 wholes, and of the parts). FN returning a function signals FIELDS-ERROR.
+A passage's length is kept from the side whose structure is kept: with :both,
+the shorter of two lengths, or the one there is.
 
 Examples:
 
@@ -184,6 +628,8 @@ Examples:
 => (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
 (query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :right) 0 2)
 => (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)
+(passage-length (combine #'+ (passage (seq 1 2) 4) (passage 10 2)))
+=> 2
 ```
 
 ### context-cycle
@@ -373,13 +819,15 @@ Examples:
 
 ### euclid
 
-`(k n &key (rotate 0) (value :x))`
+`(k n &key (rotate 0) (value (fields)))`
 
 Return a pattern of K notes spread as evenly as possible over N equal
 steps per cycle (Tidal's Bjorklund), each note one step long with the value
-VALUE. ROTATE r starts the sequence at step r. A negative K gives the
-complement of (euclid |K| N). K = 0 is silence. K, N and ROTATE must be
-integers with N positive and |K| <= N, else PATTERN-ERROR is signalled.
+VALUE, by default the empty fields map, so merge fields into them, as in
+(!> (euclid 3 8) (fields :freq 48)). ROTATE r starts the sequence at step r.
+A negative K gives the complement of (euclid |K| N). K = 0 is silence. K, N
+and ROTATE must be integers with N positive and |K| <= N, else PATTERN-ERROR
+is signalled.
 
 Examples:
 
@@ -390,6 +838,8 @@ Examples:
 => (1/2 2 3)
 (mapcar #'event-whole-start (query (euclid -3 8) 0 4))
 => (1/2 1 2 5/2 7/2)
+(query (!> (euclid 3 8) (fields :freq 48)) 0 4)
+=> (#<EVENT #<FIELDS :FREQ 48> whole [0, 1/2) part [0, 1/2)> #<EVENT #<FIELDS :FREQ 48> whole [3/2, 2) part [3/2, 2)> #<EVENT #<FIELDS :FREQ 48> whole [3, 7/2) part [3, 7/2)>)
 (mapcar #'event-value (query (euclid 2 4 :value :hit) 0 4))
 => (:HIT :HIT)
 (handler-case (euclid 5 4) (pattern-error () :signalled))
@@ -486,8 +936,9 @@ Examples:
 `(n fn p &key (offset 0))`
 
 Return P with FN applied to it in the cycles c where (mod (- c OFFSET) N)
-is 0. FN is called once, with P, and its result is made a pattern by
-TO-PATTERN. N must be a positive integer and OFFSET an integer, else
+is 0. FN is called once, with P (a passage without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a passage
+keeps its length. N must be a positive integer and OFFSET an integer, else
 PATTERN-ERROR is signalled.
 
 Examples:
@@ -506,7 +957,8 @@ Examples:
 Return P with each tuple value turned into one event per element, with
 the same whole and part. A fields value with tuple fields gives as many events
 as its longest tuple, event i taking element i (wrapping) of each tuple field.
-Other values pass through. P is made a pattern by TO-PATTERN.
+Other values pass through. P is made a pattern by TO-PATTERN. A passage keeps
+its length.
 
 Examples:
 
@@ -524,7 +976,8 @@ Examples:
 
 Return P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
 silence) or a pattern of them, applied with an inner BIND. A negative FACTOR
-signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a passage's length is
+divided by FACTOR; by a pattern, the result is endless.
 
 Examples:
 
@@ -533,6 +986,8 @@ Examples:
 => (0 1 2 3)
 (mapcar #'event-value (query (fast 2 (seq :a :b)) 0 4))
 => (:A :B :A :B)
+(passage-length (fast 2 (passage (seq :a :b) 4)))
+=> 2
 ```
 
 ### fastcat
@@ -570,13 +1025,16 @@ Examples:
 
 Return a fields map from alternating keyword keys and values. An odd
 number of arguments, a key that is not a keyword or a repeated key signals
-FIELDS-ERROR.
+FIELDS-ERROR. A non-empty list as a value becomes a tuple, as for
+CHECK-VALUE, so (fields :note '(60 64)) plays as a chord.
 
 Examples:
 
 ```lisp
 (fields :note 60 :amp 1/2)
 => #<FIELDS :NOTE 60 :AMP 1/2>
+(fields :note '(60 64))
+=> #<FIELDS :NOTE #<TUPLE 60 64>>
 (handler-case (fields :a 1 :a 2) (fields-error () :signalled))
 => :SIGNALLED
 ```
@@ -804,7 +1262,7 @@ Examples:
 `(fn f)`
 
 Return a fields map with the keys of the fields map F and, for each, the
-value (FN key value).
+value (FN key value), a list becoming a tuple as for CHECK-VALUE.
 
 Examples:
 
@@ -886,7 +1344,7 @@ Return P with the field :nudge set to AMOUNT, a rational number of beats,
 in every value. Every value must be a fields map, else FIELDS-ERROR is
 signalled when the pattern is queried. A float AMOUNT signals
 TIME-NOT-RATIONAL. The events of P do not move; the renderer applies the
-nudge.
+nudge. A passage keeps its length.
 
 Examples:
 
@@ -904,7 +1362,9 @@ Examples:
 Return P stacked with (FN (shift AMOUNT P)): the copy moved later by
 AMOUNT beats, a rational or a pattern of them, before FN is applied. FN is
 called once, with the shifted pattern. Events of the shifted copy that began
-before the query span show with their parts clipped to it.
+before the query span show with their parts clipped to it. A passage P keeps
+its length, the copy cut at its end, unless AMOUNT is a pattern: then the
+result is endless.
 
 Examples:
 
@@ -912,7 +1372,7 @@ Examples:
 (query (off 1/2 #'identity (pure :a)) 0 4)
 => (#<EVENT :A whole [-7/2, 1/2) part [0, 1/2)> #<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :A whole [1/2, 9/2) part [1/2, 4)>)
 (mapcar #'event-value
-        (query (off 1 (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (off 1 (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 12 11 2 12)
 ```
 
@@ -927,84 +1387,29 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (often (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (often (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 104)
-```
-
-### p*
-
-`(a b &key (structure :both))`
-
-Return A multiplied by B with VALUE-OP. Arguments and STRUCTURE are as for
-P+.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p* (seq 1 2) 3) 0 4))
-=> (3 6)
-```
-
-### p+
-
-`(a b &key (structure :both))`
-
-Return A and B added with VALUE-OP. A and B are made patterns by
-TO-PATTERN. STRUCTURE is :left, :right or :both, as in COMBINE. Values that
-VALUE-OP does not accept signal FIELDS-ERROR when queried.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p+ (seq 1 2) 10) 0 4))
-=> (11 12)
-(query (p+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
-=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
-```
-
-### p-
-
-`(a b &key (structure :both))`
-
-Return B subtracted from A with VALUE-OP. Arguments and STRUCTURE are as
-for P+.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p- (seq 10 20) 1) 0 4))
-=> (9 19)
-```
-
-### p/
-
-`(a b &key (structure :both))`
-
-Return A divided by B with VALUE-OP. Integers give exact rationals.
-Arguments and STRUCTURE are as for P+.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p/ (seq 1 2) 4) 0 4))
-=> (1/4 1/2)
 ```
 
 ### palindrome
 
 `(p)`
 
-Return P in even cycles and (rev P) in odd ones. Cycle c plays source cycle
-c, so a pattern that varies by cycle plays its own cycles in order. For such
-patterns this differs from Tidal's slowcat-based code, which plays source
-cycle (floor c 2) in both; it matches Tidal's documentation of palindrome and
-Strudel's palindrome.
+Return the passage P followed by (rev P), the whole passage backwards, as a
+passage of twice the length. An endless P plays P in even cycles and (rev P)
+in odd ones. Cycle c plays source cycle c, so a pattern that varies by cycle
+plays its own cycles in order. For such patterns this differs from Tidal's
+slowcat-based code, which plays source cycle (floor c 2) in both; it matches
+Tidal's documentation of palindrome and Strudel's palindrome.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value (query (palindrome (seq 1 2 3)) 0 12))
 => (1 2 3 3 2 1 1 2 3)
+(let ((p (palindrome (passage (seq 1 2 3 4) 4))))
+  (list (passage-length p) (mapcar #'event-value (query p 0 8))))
+=> (8 (1 2 3 4 4 3 2 1))
 ```
 
 ### par
@@ -1048,6 +1453,16 @@ event's whole and part are clipped to [0, LENGTH), and events outside are
 dropped. The result is a pattern whose meta holds :LENGTH. P is made a pattern
 by TO-PATTERN. A LENGTH that is not positive signals BAD-SPAN.
 
+The length survives transformation. The ! operators, COMBINE, PMAP, AS-FIELD,
+STRUCTURE-ONLY and NUDGE keep the length of the side whose structure is kept;
+with structure from both sides, the shorter of two lengths, or the one there
+is. FAST and SLOW by a number scale it, and SHIFT by a number changes it by
+the amount (a negative amount cuts the start; with no length left, the result
+is silence). REV reverses the whole passage. The other transformations keep
+the length, cutting at its end any event they move past it. A patterned
+amount (FAST, SLOW, SHIFT, PLY, OFF, SWING-BY, SEGMENT) makes the result
+endless.
+
 Examples:
 
 ```lisp
@@ -1055,6 +1470,10 @@ Examples:
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 3) part [2, 3)>)
 (pattern-meta (passage (seq :a :b) 3))
 => (:LENGTH 3)
+(passage-length (fast 2 (!> (passage (euclid 3 8) 4) (fields :note 60))))
+=> 2
+(pattern-meta (fast (seq 1 2) (passage (seq :a :b) 4)))
+=> NIL
 ```
 
 ### passage-length
@@ -1062,7 +1481,7 @@ Examples:
 `(x)`
 
 Return the length in beats of the passage X. Signal PATTERN-ERROR when X is
-not a passage.
+not a passage. Transformations keep or change the length; see PASSAGE.
 
 Examples:
 
@@ -1126,7 +1545,7 @@ Examples:
 `(pred p)`
 
 Return the events of P whose value satisfies the predicate PRED. P is made
-a pattern by TO-PATTERN.
+a pattern by TO-PATTERN. A passage keeps its length.
 
 Examples:
 
@@ -1141,7 +1560,7 @@ Examples:
 
 Return the events of P that are onsets: they have a whole that starts where
 the part does. P is made a pattern by TO-PATTERN. Fragments cut off by the
-query span, and continuous events, are dropped.
+query span, and continuous events, are dropped. A passage keeps its length.
 
 Examples:
 
@@ -1159,7 +1578,8 @@ Examples:
 Return P with each event repeated N times within its whole, as N equal
 events. N is a positive integer or a pattern of them, applied with an inner
 BIND; any other N signals PATTERN-ERROR. A continuous event is left as it
-is. P is made a pattern by TO-PATTERN.
+is. P is made a pattern by TO-PATTERN. A passage keeps its length, unless N is
+a pattern: then the result is endless.
 
 Examples:
 
@@ -1177,13 +1597,16 @@ Examples:
 `(fn p)`
 
 Return P with each value replaced by (FN value). P is made a pattern by
-TO-PATTERN. A function result signals FIELDS-ERROR.
+TO-PATTERN. A function result signals FIELDS-ERROR. A passage keeps its
+length.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value (query (pmap #'1+ (seq 1 2)) 0 4))
 => (2 3)
+(passage-length (pmap #'1+ (passage (seq 1 2) 4)))
+=> 4
 ```
 
 ### pmax
@@ -1191,7 +1614,7 @@ Examples:
 `(a b &key (structure :both))`
 
 Return the larger of A and B with VALUE-OP. Arguments and STRUCTURE are as
-for P+.
+for PMIN.
 
 Examples:
 
@@ -1205,7 +1628,7 @@ Examples:
 `(a b &key (structure :both))`
 
 Return the smaller of A and B with VALUE-OP. Arguments and STRUCTURE are
-as for P+.
+as for COMBINE, with STRUCTURE defaulting to :both.
 
 Examples:
 
@@ -1219,7 +1642,8 @@ Examples:
 `(value)`
 
 Return a pattern with one event per cycle, with VALUE as its value and the
-cycle as its whole. A function as VALUE signals FIELDS-ERROR.
+cycle as its whole. A function as VALUE signals FIELDS-ERROR. A non-empty
+list VALUE becomes a tuple, as for CHECK-VALUE.
 
 Examples:
 
@@ -1329,7 +1753,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (rarely (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (rarely (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 ```
 
@@ -1338,7 +1762,7 @@ Examples:
 `(p)`
 
 Return P queried with pass 0, so every pass repeats the first. P is made a
-pattern by TO-PATTERN.
+pattern by TO-PATTERN. A passage keeps its length.
 
 Examples:
 
@@ -1352,10 +1776,15 @@ Examples:
 
 ### rev
 
-`(p)`
+`(p &key over)`
 
-Return P with each cycle played backwards. Wholes and parts are mirrored
-about the middle of the cycle. P is made a pattern by TO-PATTERN.
+Return P played backwards. A passage is reversed whole: its wholes and parts
+are mirrored about the middle of the passage, and it keeps its length. An
+endless pattern has each cycle reversed, mirrored about the middle of the
+cycle; with OVER, a positive rational number of beats, each OVER-beat span
+from beat 0 is reversed instead. The result of an endless pattern is endless.
+OVER with a passage signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a
+float OVER TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
 Examples:
 
@@ -1364,17 +1793,29 @@ Examples:
 => (3 2 1)
 (mapcar #'event-value (query (rev (seq 1 (seq 2 3))) 0 4))
 => (3 2 1)
+(let ((p (rev (passage (seq 1 2) 3))))
+  (list (passage-length p) (query p 0 4)))
+=> (3 (#<EVENT 2 whole [0, 1) part [0, 1)> #<EVENT 1 whole [1, 3) part [1, 3)>))
+(mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4))) 0 8))
+=> (2 1 4 3)
+(mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4)) :over 8) 0 8))
+=> (4 3 2 1)
+(handler-case (rev (passage (seq 1 2) 4) :over 2)
+  (pattern-error () :signalled))
+=> :SIGNALLED
 ```
 
 ### rhythm-tree
 
-`(tree &key length)`
+`(tree &key length (value (fields)))`
 
 Return a pattern from the rhythm tree TREE, a list of elements, one cycle
 long (or, with LENGTH, a passage of LENGTH beats). Elements: a positive
 integer n is a note of proportion n; a negative one a rest of proportion |n|;
 (:tie n) extends the previous note by proportion n; (n (children...)) is a
-group of proportion n, divided among its children. Notes have the value :x.
+group of proportion n, divided among its children. Notes have the value
+VALUE, by default the empty fields map, so merge fields into them, as in
+(!> (rhythm-tree '(1 -1 2)) (fields :freq 48)).
 The tree is kept in the pattern's meta (see RHYTHM-TREE-OF). A bad element
 signals RHYTHM-TREE-ERROR; ERROR-POSITION gives the element's path, a list of
 indices.
@@ -1383,11 +1824,13 @@ Examples:
 
 ```lisp
 (query (rhythm-tree '(1 -1 2)) 0 4)
-=> (#<EVENT :X whole [0, 1) part [0, 1)> #<EVENT :X whole [2, 4) part [2, 4)>)
+=> (#<EVENT #<FIELDS> whole [0, 1) part [0, 1)> #<EVENT #<FIELDS> whole [2, 4) part [2, 4)>)
 (query (rhythm-tree '(1 (:tie 1) 2)) 0 4)
-=> (#<EVENT :X whole [0, 2) part [0, 2)> #<EVENT :X whole [2, 4) part [2, 4)>)
+=> (#<EVENT #<FIELDS> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS> whole [2, 4) part [2, 4)>)
 (query (rhythm-tree '(2 (1 (1 1)))) 0 4)
-=> (#<EVENT :X whole [0, 8/3) part [0, 8/3)> #<EVENT :X whole [8/3, 10/3) part [8/3, 10/3)> #<EVENT :X whole [10/3, 4) part [10/3, 4)>)
+=> (#<EVENT #<FIELDS> whole [0, 8/3) part [0, 8/3)> #<EVENT #<FIELDS> whole [8/3, 10/3) part [8/3, 10/3)> #<EVENT #<FIELDS> whole [10/3, 4) part [10/3, 4)>)
+(query (!> (rhythm-tree '(1 -1 2)) (fields :freq 48)) 0 4)
+=> (#<EVENT #<FIELDS :FREQ 48> whole [0, 1) part [0, 1)> #<EVENT #<FIELDS :FREQ 48> whole [2, 4) part [2, 4)>)
 (handler-case (rhythm-tree '(1 0)) (rhythm-tree-error (e) (error-position e)))
 => (1)
 ```
@@ -1415,7 +1858,8 @@ Examples:
 Return P sampled N times per cycle, each sample at the midpoint of its
 slot. The events have wholes, the slots, so a continuous P becomes discrete.
 P is made a pattern by TO-PATTERN. A discrete P is sampled too: each slot
-takes the value of P at its midpoint.
+takes the value of P at its midpoint. A passage keeps its length, the slots
+cut at its end, unless N is a pattern: then the result is endless.
 
 Examples:
 
@@ -1451,7 +1895,9 @@ Examples:
 
 Return P moved later by AMOUNT beats (earlier when negative). AMOUNT is a
 rational or a pattern of them, applied with an inner BIND. A float AMOUNT
-signals TIME-NOT-RATIONAL.
+signals TIME-NOT-RATIONAL. By a number, a passage's length changes by AMOUNT:
+a negative AMOUNT cuts the passage's start, and when no length remains the
+result is silence. By a pattern, the result is endless.
 
 Examples:
 
@@ -1460,6 +1906,11 @@ Examples:
 => (#<EVENT :A whole [-3, 1) part [0, 1)> #<EVENT :A whole [1, 5) part [1, 4)>)
 (mapcar #'event-part-start (query (shift -1 (seq :a :b)) 0 4))
 => (0 1 3)
+(passage-length (shift 1 (passage (seq :a :b) 4)))
+=> 5
+(let ((p (shift -2 (passage (seq :a :b) 4))))
+  (list (passage-length p) (query p 0 8)))
+=> (2 (#<EVENT :B whole [0, 2) part [0, 2)>))
 ```
 
 ### slow
@@ -1468,13 +1919,16 @@ Examples:
 
 Return P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0
 gives silence) or a pattern of them, applied with an inner BIND. A negative
-FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a passage's
+length is multiplied by FACTOR; by a pattern, the result is endless.
 
 Examples:
 
 ```lisp
 (query (slow 2 (seq :a :b)) 0 8)
 => (#<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :B whole [4, 8) part [4, 8)>)
+(passage-length (slow 2 (passage (seq :a :b) 4)))
+=> 8
 ```
 
 ### some-cycles-by
@@ -1483,14 +1937,16 @@ Examples:
 
 Return P with FN applied to whole cycles: cycle n plays (FN P) when
 (rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P, and its result is made a pattern by TO-PATTERN. With
+called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length. With
 REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (some-cycles-by 1/4 (lambda (p) (p+ p 100)) (pure 1)) 0 32))
+        (query (some-cycles-by 1/4 (lambda (p) (!+! p 100)) (pure 1)) 0 32))
 => (101 101 101 1 1 1 1 1)
 ```
 
@@ -1505,7 +1961,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (sometimes (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 ```
 
@@ -1522,10 +1978,10 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (sometimes-by 1/2 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 1/2 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 (mapcar #'event-value
-        (query (sometimes-by 9/10 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 9/10 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)
 ```
 
@@ -1582,7 +2038,7 @@ Examples:
 `(p)`
 
 Return P with every value replaced by an empty fields map, keeping its
-structure.
+structure, and a passage's length.
 
 Examples:
 
@@ -1602,7 +2058,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (superimpose (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (superimpose (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 11 2 12)
 ```
 
@@ -1615,7 +2071,9 @@ the cycle moved later by AMOUNT, a fraction of a slice (a rational or a
 pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
 an Nth of the context's cycle, whatever its length. N must be a positive
 integer. A moved event can start in the next slice, and the moved copy of the
-last event of the previous cycle can appear at the start of the span.
+last event of the previous cycle can appear at the start of the span. A
+passage keeps its length, an event moved past its end cut there, unless
+AMOUNT is a pattern: then the result is endless.
 
 Examples:
 
@@ -1668,7 +2126,12 @@ Examples:
 `(x)`
 
 Return X when it is a pattern, else (pure X). A function signals
-FIELDS-ERROR.
+FIELDS-ERROR. A non-empty list becomes a tuple, so it plays as a chord; nil
+stays nil, the empty fields map; a vector stays one array value. A list with
+a pattern among its elements is instead the STACK of its elements made
+patterns, so [60 (seq 62 64)] holds 60 for the cycle while the sequence plays
+over it. Patterns are recognised only at the top level of a list, so a
+pattern nested in an inner list is not stacked.
 
 Examples:
 
@@ -1677,6 +2140,14 @@ Examples:
 => (5 5)
 (let ((p (pure 1))) (eq p (to-pattern p)))
 => T
+(event-value (first (query (to-pattern '(60 64 67)) 0 4)))
+=> #<TUPLE 60 64 67>
+(mapcar #'event-value (query (expand-tuples (to-pattern '(60 64 67))) 0 4))
+=> (60 64 67)
+(length (query (to-pattern (list (seq 1 2) 3)) 0 4))
+=> 3
+(event-value (first (query (to-pattern #(400 800)) 0 4)))
+=> #(400 800)
 ```
 
 ### tuple
@@ -1910,8 +2381,9 @@ Examples:
 `(pred fn p)`
 
 Return P with FN applied to it in the cycles c where (PRED c) is true. PRED
-takes the cycle number, an integer. FN is called
-once, with P, and its result is made a pattern by TO-PATTERN.
+takes the cycle number, an integer. FN is called once, with P (a passage
+without its length, so FN works cycle by cycle), and its result is made a
+pattern by TO-PATTERN; a passage keeps its length.
 
 Examples:
 
@@ -1926,7 +2398,9 @@ Examples:
 
 Return P with FN applied to it in the cycles c where (mod c A) >= B. A
 must be a positive integer and B an integer, else PATTERN-ERROR is signalled.
-FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+FN is called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length.
 
 Examples:
 
@@ -1941,7 +2415,7 @@ Examples:
 
 Return P queried with the context's cycle replaced by CYCLE, a positive
 rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN.
+CYCLE signals BAD-SPAN. A passage keeps its length.
 
 Examples:
 
@@ -1959,13 +2433,15 @@ Examples:
 Return P with FN applied to the events whose whole starts at a position
 in the cycle within [START, END), given as fractions of a cycle (rationals);
 the other events are unchanged. For a continuous event the part start counts.
-FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+FN is called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (within 1/2 1 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 4))
+        (query (within 1/2 1 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 4))
 => (1 2 13 14)
 ```
 
@@ -2050,6 +2526,21 @@ Examples:
 (handler-case (cycle-of (make-context :cycle :free) 1)
   (pattern-error (c) (context-cycle (pattern-error-context c))))
 => :FREE
+```
+
+### pattern-error-detail
+
+`(condition)`
+
+The detail text of a pattern-error: what went wrong, without the
+pattern, span or value, which the other readers give.
+
+Examples:
+
+```lisp
+(handler-case (error 'pattern-error :detail "boom" :value 3)
+  (pattern-error (c) (pattern-error-detail c)))
+=> "boom"
 ```
 
 ### pattern-error-end

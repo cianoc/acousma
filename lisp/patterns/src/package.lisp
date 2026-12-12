@@ -2,7 +2,7 @@
   (:use #:cl)
   (:export
    ;; conditions
-   #:pattern-error #:pattern-error-pattern #:pattern-error-start
+   #:pattern-error #:pattern-error-detail #:pattern-error-pattern #:pattern-error-start
    #:pattern-error-end #:pattern-error-context
    #:time-not-rational #:offending-value
    #:bad-span #:no-cycle #:fields-error
@@ -29,8 +29,8 @@
    #:seq #:fastcat #:cat #:timecat #:stack
    #:passage #:passage-length #:then #:par #:fit #:loop-passage
    ;; combining values
-   #:combine #:<> #:merge-patterns #:value-op
-   #:p+ #:p- #:p* #:p/ #:pmin #:pmax
+   #:combine #:merge-patterns #:value-op #:pmin #:pmax
+   #:!> #:>! #:!>! #:!< #:<! #:!<! #:!+ #:+! #:!+! #:!- #:-! #:!-! #:!* #:*! #:!*! #:!/ #:/! #:!/! #:!% #:%! #:!%!
    #:expand-tuples #:as-field #:structure-only
    ;; signals and randomness
    #:saw #:isaw #:sine #:cosine #:tri #:square

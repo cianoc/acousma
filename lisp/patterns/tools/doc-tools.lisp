@@ -61,12 +61,22 @@ also when it already exists, so examples can read through them."
 (defun arrow-at-p (text pos end)
   (and (<= (+ pos 2) end) (string= "=>" text :start2 pos :end2 (+ pos 2))))
 
-(defun parse-example-text (text package &key in-examples)
-  "Parse the examples in TEXT, reading in PACKAGE with *READ-EVAL* nil. Return
-a list of (form-string expected-or-nil engine-p). Without IN-EXAMPLES, forms
-count only after an Examples header line."
+(defun resolve-readtable (readtable)
+  "The readtable READTABLE names: a readtable, a named-readtables name, or NIL
+for the current *READTABLE*."
+  (cond ((null readtable) *readtable*)
+        ((readtablep readtable) readtable)
+        (t (or (named-readtables:find-readtable readtable)
+               (error "No readtable named ~S." readtable)))))
+
+(defun parse-example-text (text package &key in-examples readtable)
+  "Parse the examples in TEXT, reading in PACKAGE with *READ-EVAL* nil and
+under READTABLE (a readtable or a named-readtables name; default the current
+one). Return a list of (form-string expected-or-nil engine-p). Without
+IN-EXAMPLES, forms count only after an Examples header line."
   (let ((pos 0) (end (length text)) (engine nil) (result '())
-        (*package* package) (*read-eval* nil))
+        (*package* package) (*read-eval* nil)
+        (*readtable* (resolve-readtable readtable)))
     (labels ((line-end (p) (or (position #\Newline text :start p) end))
              (skip-hblank (p) (or (position-if-not #'blank-char-p text :start p) end))
              (skip-blank (p)
@@ -113,9 +123,14 @@ count only after an Examples header line."
                (setf pos next)))))))
     (nreverse result)))
 
+(defun readtable-name-p (symbol)
+  "True when SYMBOL names a named readtable."
+  (and (symbolp symbol) (named-readtables:find-readtable symbol) t))
+
 (defun symbol-docstrings (symbol)
   "The distinct docstrings of SYMBOL as function, variable, type or structure,
-then of the setf function (setf SYMBOL) when there is one."
+then of the setf function (setf SYMBOL) when there is one, then as a named
+readtable (the documentation of type CL:READTABLE)."
   (let ((docs '()))
     (dolist (type '(function variable type structure))
       (let ((d (ignore-errors (documentation symbol type))))
@@ -125,12 +140,16 @@ then of the setf function (setf SYMBOL) when there is one."
       (let ((d (documentation (list 'setf symbol) 'function)))
         (when (and d (not (member d docs :test #'string=)))
           (push d docs))))
+    (when (readtable-name-p symbol)
+      (let ((d (documentation symbol 'cl:readtable)))
+        (when (and d (not (member d docs :test #'string=)))
+          (push d docs))))
     (nreverse docs)))
 
-(defun doc-examples (symbol package-name)
+(defun doc-examples (symbol package-name &key readtable)
   "The examples of all of SYMBOL's docstrings, as (form-string expected
-engine-p) in order. They are read in the user package of PACKAGE-NAME's system.
-SYMBOL may be a name, looked up in that package."
+engine-p) in order. They are read in the user package of PACKAGE-NAME's system,
+under READTABLE. SYMBOL may be a name, looked up in that package."
   (let* ((pkg (system-package package-name))
          (user (ensure-user-package pkg))
          (sym (if (symbolp symbol)
@@ -138,7 +157,7 @@ SYMBOL may be a name, looked up in that package."
                   (or (find-symbol (string-upcase symbol) pkg)
                       (error "No symbol ~A in ~A." symbol (package-name pkg))))))
     (loop for doc in (symbol-docstrings sym)
-          append (parse-example-text doc user))))
+          append (parse-example-text doc user :readtable readtable))))
 
 ;;; Running examples
 
@@ -149,10 +168,12 @@ SYMBOL may be a name, looked up in that package."
         (*print-array* t) (*package* package))
     (prin1-to-string value)))
 
-(defun run-example (form-string expected package)
-  "Run one example. Return NIL when it passes, else (list actual-or-condition)."
+(defun run-example (form-string expected package &optional readtable)
+  "Run one example, read under READTABLE (default the current one). Return NIL
+when it passes, else (list actual-or-condition)."
   (handler-case
       (let* ((warned nil)
+             (*readtable* (resolve-readtable readtable))
              (form (let ((*package* package) (*read-eval* nil))
                      (read-from-string form-string)))
              (value (let ((*package* package)
@@ -186,33 +207,36 @@ SYMBOL may be a name, looked up in that package."
                             (string-equal s (symbol-name symbol))))
             symbols)))
 
-(defun run-examples-list (label examples package engine)
-  "Run EXAMPLES, returning failures (label form expected actual) in order."
+(defun run-examples-list (label examples package engine &optional readtable)
+  "Run EXAMPLES under READTABLE, returning failures (label form expected
+actual) in order."
   (let ((failures '()))
     (loop for (form-string expected engine-p) in examples
           unless (and engine-p (not engine))
-            do (let ((f (run-example form-string expected package)))
+            do (let ((f (run-example form-string expected package readtable)))
                  (when f
                    (push (list label form-string expected (first f)) failures))))
     (nreverse failures)))
 
-(defun run-doc-examples (system-name &key engine symbols)
+(defun run-doc-examples (system-name &key engine symbols readtable)
   "Run every example of every external symbol of SYSTEM-NAME's package, in
 alphabetical order. Return a list of failures (symbol form expected
 actual-or-condition). Examples (engine): run only with ENGINE. SYMBOLS, when
-given, restricts the run to those symbols (or names). Examples share global
-state and run in order: alphabetically by symbol, then in the symbol's function,
-variable and type docstrings, in that order."
+given, restricts the run to those symbols (or names). READTABLE, a readtable or
+a named-readtables name, is the one the examples are read under (default the
+current one). Examples share global state and run in order: alphabetically by
+symbol, then in the symbol's function, variable and type docstrings, in that
+order."
   (let* ((pkg (system-package system-name))
          (user (ensure-user-package pkg))
          (failures '()))
     (dolist (sym (external-symbols pkg))
       (when (symbol-selected-p sym symbols)
-        (let ((examples (handler-case (doc-examples sym pkg)
+        (let ((examples (handler-case (doc-examples sym pkg :readtable readtable)
                           (error (c)
                             (push (list sym nil nil c) failures)
                             nil))))
-          (dolist (f (run-examples-list sym examples user engine))
+          (dolist (f (run-examples-list sym examples user engine readtable))
             (push f failures)))))
     (nreverse failures)))
 
@@ -242,6 +266,7 @@ only a restart) has the kind :other, which can never be documented."
                   (t :function))
             kinds))
     (when (special-variable-p sym) (push :variable kinds))
+    (when (readtable-name-p sym) (push :readtable kinds))
     (let ((class (find-class sym nil)))
       (cond ((and class (subtypep class (find-class 'condition)))
              (push :condition kinds))
@@ -254,6 +279,7 @@ only a restart) has the kind :other, which can never be documented."
     ((:function :macro :generic) (documentation sym 'function))
     (:setf (documentation (list 'setf sym) 'function))
     (:other nil)
+    (:readtable (documentation sym 'cl:readtable))
     (:variable (documentation sym 'variable))
     (t (or (documentation sym 'type)
            (ignore-errors (documentation sym 'structure))))))
@@ -307,22 +333,40 @@ is reported, because nothing can carry its documentation."
           (setf start e))))
     (nreverse tags)))
 
-(defun leading-in-package (text package)
-  "The package named by TEXT's first form when that is (in-package ...)."
-  (let ((form (let ((*package* package) (*read-eval* nil))
-                (read-from-string text nil nil))))
-    (when (and (consp form) (eq (first form) 'in-package))
-      (let ((name (second form)))
-        (or (find-package (string name))
-            (error "No package ~A named by in-package." name))))))
+(defun leading-directives (text package readtable)
+  "The package and readtable TEXT's leading forms select: each leading
+(in-package ...) or (named-readtables:in-readtable ...) form, in order, changes
+the package or readtable that the next form is read with. Return them as two
+values, PACKAGE and READTABLE when there are none."
+  (let ((pos 0))
+    (loop
+      (multiple-value-bind (form next)
+          (let ((*package* package) (*read-eval* nil)
+                (*readtable* (resolve-readtable readtable)))
+            (read-from-string text nil nil :start pos))
+        (cond ((and (consp form) (eq (first form) 'in-package))
+               (let ((name (second form)))
+                 (setf package (or (find-package (string name))
+                                   (error "No package ~A named by in-package." name)))))
+              ((and (consp form)
+                    (eq (first form) (find-symbol "IN-READTABLE" "NAMED-READTABLES")))
+               (setf readtable
+                     (or (named-readtables:find-readtable (second form))
+                         (error "No readtable ~S named by in-readtable." (second form)))))
+              (t (return)))
+        (setf pos next)))
+    (values package readtable)))
 
-(defun run-guide-examples (path &key engine (system "nami-patterns"))
+(defun run-guide-examples (path &key engine (system "nami-patterns") readtable)
   "Run the examples in each ```lisp block of the Markdown file PATH, in order.
 Blocks tagged `lisp no-run`, other tags or no tag are skipped. A block's first
-form may be (in-package ...), which sets the package for it and later blocks;
-the default is SYSTEM's user package. Return failures (\"file:line\" form
+form may be (in-package ...) or (named-readtables:in-readtable ...), which set
+the package or readtable for it and later blocks (so may a second leading form
+of the other kind); the default package is SYSTEM's user package and the
+default readtable READTABLE, else the current one. Return failures (\"file:line\" form
 expected actual-or-condition)."
   (let ((package (ensure-user-package system))
+        (readtable readtable)
         (failures '()))
     (dolist (blk (guide-blocks path))
       (destructuring-bind (info line text) blk
@@ -341,11 +385,12 @@ expected actual-or-condition)."
           (when (equal tags '("lisp"))
             (handler-case
                 (progn
-                  (let ((p (leading-in-package text package)))
-                    (when p (setf package p)))
+                  (multiple-value-setq (package readtable)
+                    (leading-directives text package readtable))
                   (dolist (f (run-examples-list
-                              label (parse-example-text text package :in-examples t)
-                              package engine))
+                              label (parse-example-text text package :in-examples t
+                                                                     :readtable readtable)
+                              package engine readtable))
                     (push f failures)))
               (error (c) (push (list label nil nil c) failures)))))))
     (nreverse failures)))

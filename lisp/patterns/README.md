@@ -22,7 +22,8 @@ first; see the top-level `README.md` for the Odin and C toolchain it needs.
 
 - SBCL 2.6.11 exactly. `lisp/patterns/test.sh` refuses any other version, and
   the version is pinned in `lisp/patterns/sbcl-version`.
-- Quicklisp, with `cffi`, `bordeaux-threads` and `parachute` available.
+- Quicklisp, with `cffi`, `bordeaux-threads`, `named-readtables` and
+  `parachute` available.
 - From the repository root, build the engine and the client library:
 
       make engine client
@@ -33,11 +34,13 @@ Then, in SBCL from the repository root:
 (asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-patterns.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-play.asd" (uiop:getcwd)))
-(ql:quickload :nami-play)
+(asdf:load-asd (merge-pathnames "lisp/patterns/nami-syntax.asd" (uiop:getcwd)))
+(ql:quickload '(:nami-play :nami-syntax))
 ```
 
 `nami-play` depends on `nami-patterns` and on `acousma`, the engine's Lisp
-client. To use the patterns alone, load only `nami-patterns.asd` and
+client. `nami-syntax` is optional and needs only `named-readtables`. To use
+the patterns alone, load only `nami-patterns.asd` and
 `(asdf:load-system :nami-patterns)`.
 
 ## Usage
@@ -50,24 +53,88 @@ events:
 => (0 3/2 3)
 ```
 
+The `!` operators merge two patterns. The `!` marks the side whose rhythm is
+kept, so `!>` keeps the left rhythm and lets the right fields win; `>!` keeps
+the right rhythm, and `!>!` keeps both. The same exist for `+`, `-`, `*`,
+`/` and `%` (`!+`, `+!`, `!+!`, and so on). `euclid` and `rhythm-tree` notes are
+empty `fields` maps, so a rhythm takes its values by merging:
+
+```lisp
+(mapcar #'event-value (query (!> (euclid 3 8) (fields :freq 48)) 0 4))
+=> (#<FIELDS :FREQ 48> #<FIELDS :FREQ 48> #<FIELDS :FREQ 48>)
+```
+
+A list in a value position is a tuple, which plays as a chord. Where a
+function takes a pattern, a list that holds patterns is a stack. Inside
+`fields` a list is always a tuple of values: to give a field a patterned
+value, make it with `as-field` and merge it in. A vector stays one value;
+`nami-play` rejects a vector field until the engine takes array parameters.
+
+```lisp
+(mapcar #'event-value (query (seq (list 60 64 67) 72) 0 4))
+=> (#<TUPLE 60 64 67> 72)
+```
+
 To play, boot the engine, define a synth, and give `play-pattern` a name and a
 pattern whose values are `fields` maps with an `:instrument`. The getting
 started guide walks through this, and through `render-pattern` for offline
 renders.
 
+A pattern repeats for ever; `passage` gives it a length in beats, and
+`play-pattern` plays a passage once, from its start. The length survives the
+`!` operators and the other transformations (`fast` and `slow` scale it, and
+`shift` moves its end), so a passage can sit anywhere in an expression:
+
+```lisp
+(passage-length (!> (passage (euclid 3 8) 4) (fields :freq 48)))
+=> 4
+(passage-length (fast 2 (!> (passage (euclid 3 8) 4) (fields :freq 48))))
+=> 2
+```
+
+`(play-pattern 'hits (!> (passage (euclid 3 8) 4) ...))` therefore plays the
+hits from their start. Pass `:from-start nil` only to line a passage up with
+absolute beats right after the scheduler starts: a passage whose beats have
+gone by plays nothing, and `play-pattern` logs a warning.
+
+## Shorter syntax
+
+`nami-syntax` is an optional system with a readtable for the common forms.
+Load it after `nami-patterns` (the Installation block above does) and opt in
+with `in-readtable`; nothing else depends on it, and every form has a plain
+equivalent.
+
+```lisp
+(named-readtables:in-readtable nami-syntax:syntax)
+(mapcar #'event-value (query {60 _ [64 67]} 0 4))
+=> (60 #<TUPLE 64 67>)
+```
+
+- `[a b]` reads as `(list a b)`: a chord, or, where a function takes a
+  pattern, a stack if it holds patterns. Inside `fields` it is always a
+  chord; use `as-field` for a patterned field.
+- `[]` reads as `(list)`, which is nil: the empty `fields` map, not silence.
+- `{a b}` reads as `(seq a b)`, and `#{a b}` as `(cat a b)`.
+- `_` at the top level of braces is silence. `{}` is silence too.
+
+A vector `#(a b)` is not a list: it stays one value. Evaluate the
+`in-readtable` form (or compile the file) once, and SLIME and Sly then read the
+file's forms with it. Paredit and smartparens pair `{ }` and `[ ]`.
+
 ## Tests
 
 From the repository root:
 
-    lisp/patterns/test.sh            # nami-patterns and nami-play, no engine
+    lisp/patterns/test.sh            # the three systems, no engine
     lisp/patterns/test.sh engine     # tests that boot the engine
     lisp/patterns/test.sh docs       # regenerate docs/reference
 
 ## Documentation
 
-- [Getting started](../../docs/guides/getting-started.md): play a pattern, change it while it plays, stop it and render it to a file.
+- [Getting started](../../docs/guides/getting-started.md): play a pattern, change it while it plays, stop it, play a passage once and render it to a file.
 - [nami-patterns reference](../../docs/reference/nami-patterns.md)
 - [nami-play reference](../../docs/reference/nami-play.md)
+- [nami-syntax reference](../../docs/reference/nami-syntax.md)
 
 ## Status
 

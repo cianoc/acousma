@@ -83,6 +83,35 @@
                'play-error))
   (true (typep (make-condition 'play-error) 'nami-patterns:pattern-error)))
 
+(define-test vector-field-is-rejected
+  :parent nami-play/tests
+  (let ((c (handler-case (event-notes (test-event (nami-patterns:fields :instrument 'sine
+                                                                        :freqs #(400 800)))
+                                      (test-transport))
+             (bad-event (c) c))))
+    (true (typep c 'bad-event))
+    (is eq :freqs (bad-event-field c))
+    (let ((reason (bad-event-reason c)))
+      (true (search "FREQS" reason))
+      (true (search "array" reason))
+      (true (search "3b" reason))
+      (false (search "400" reason)))
+    (true (equalp #(400 800) (nami-patterns:offending-value c)))))
+
+(define-test string-field-is-not-a-vector
+  :parent nami-play/tests
+  (let ((c (handler-case (event-notes (test-event (nami-patterns:fields :instrument 'sine
+                                                                        :freq "400"))
+                                      (test-transport))
+             (bad-event (c) c))))
+    (true (typep c 'bad-event))
+    (is eq :freq (bad-event-field c))
+    (let ((reason (bad-event-reason c)))
+      (true (search "must be a number" reason))
+      (false (search "array" reason))
+      (false (search "3b" reason)))
+    (is equal "400" (nami-patterns:offending-value c))))
+
 (define-test unknown-parameter
   :parent nami-play/tests
   (let ((c (handler-case (event-notes (test-event (nami-patterns:fields :instrument 'sine

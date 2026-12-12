@@ -60,26 +60,34 @@ Examples:
 
 `nil`
 
-Returns four values from the scheduler (zeros and NIL when none has run):
+Returns six values from the scheduler (zeros and NIL when none has run):
 LATE, notes sent less than the backend's lead before their onset, or reported
 late by the engine although sent in time; each note counts once. DROPPED,
 notes more than *LOOKAHEAD* past their onset when their window rendered,
 which were not sent. ENGINE-LATE, the engine's :LATE notifications while the
 scheduler ran (a note's play and its free may each send one); each is also
 logged to *LOG*, rate-limited, as an ENGINE-LATE-NOTE, instead of being
-printed by the engine client. MIN-MARGIN, the
+printed by the engine client. The hook sees the engine client's
+notifications from every server, so a :LATE from a RENDER-PATTERN during live
+play, or from a second server, is counted in ENGINE-LATE too. MIN-MARGIN, the
 smallest margin of the notes sent, in seconds: onset minus the backend's lead
 minus the time it was sent, negative for a late note; NIL when none was sent.
 The engine backend's lead is the engine's required lead (its device latency
 plus one callback period). A note exactly one
-*LOOKAHEAD* late counts as LATE, not DROPPED. The values of a stopped
-scheduler stay readable until a new one starts.
+*LOOKAHEAD* late counts as LATE, not DROPPED. STALLED-BEATS (a rational) and
+STALLED-SECONDS (a real), the spans the scheduler skipped after stalls,
+summed: when a step finds the first beat not yet sent more than four
+lookaheads behind the clock (the computer slept, say), it resumes from now on
+the same beat grid without querying the missed span, whose notes would be
+dropped, or sent late, anyway; it logs one line, rate-limited, and adds the
+span here, exactly; no note in it counts as LATE or DROPPED. The values of a
+stopped scheduler stay readable until a new one starts.
 
 Examples:
 
 ```lisp
 (multiple-value-list (late-count))
-=> (0 0 0 NIL)
+=> (0 0 0 NIL 0 0)
 ```
 
 ### log-counts
@@ -101,12 +109,24 @@ Examples:
 
 `(log key condition &key player)`
 
-Logs CONDITION for PLAYER under KEY, which is (player condition-type
-report-string). The first occurrence prints a line with the player, the
-condition's type and its report. Later ones within the log's interval are
-only counted; the next one after it prints "(repeated N times)" for the
-suppressed ones, then starts a new interval. It is safe to call from several
-threads at once. Returns NIL.
+Logs CONDITION for PLAYER under KEY, any list (compared with EQUAL) that
+names the kind of error: occurrences under one key share one rate limit, so a
+key should not hold what changes from one occurrence to the next. The player
+uses these shapes: (player condition-type report) for most errors; (player
+BAD-EVENT reason field) for a bad event; (player PATTERN-FUNCTION-ERROR
+cause-type) and (player condition-type detail) for an error in a player's
+query; (player condition-type) for an error
+sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
+:IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
+(player :EMPTY-TRIAL) for a PLAY-PATTERN whose trial cycle has no notes;
+(:SCHEDULER condition-type report), (:SCHEDULER ENGINE-GONE), (:SCHEDULER
+:QOS), (:SCHEDULER :JOIN-TIMEOUT) and (:SCHEDULER :STALL) for the scheduler
+thread; and (NIL ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind)
+for the engine's notifications. The first occurrence prints a line with the
+player, the condition's type and its report. Later ones within the log's
+interval are only counted; the next one after it prints "(repeated N
+times)" for the suppressed ones, then starts a new interval. It is safe to
+call from several threads at once. Returns NIL.
 
 Examples:
 
@@ -231,7 +251,7 @@ Examples:
 
 ### play-pattern
 
-`(name pattern &key (seed 0))`
+`(name pattern &key (seed 0) (from-start :default))`
 
 Plays PATTERN as player NAME, from the first cycle boundary (a multiple of
 +CYCLE+ beats) not yet sent; a player already named NAME is replaced there,
@@ -239,7 +259,13 @@ so no onset is played by both versions. SEED is the integer seed of the
 pattern's random choices. The scheduler starts on the engine client's current
 server if it is not running; with no server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
-beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*.
+beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. The
+scheduler keeps the server it started on: after the engine client boots
+another server, PLAY-PATTERN goes on sending to the old one until
+SHUTDOWN-SCHEDULER, and the next PLAY-PATTERN then starts on the new one.
+Called by a pattern function in the scheduler's own thread, it never starts a
+scheduler: with none running (it is shutting down), the call is logged as a
+PLAY-ERROR and the values are :KEPT, NIL and the condition.
 
 First PATTERN is queried over one cycle from the boundary (a trial). If that
 fails, the error is logged, any old player goes on unchanged, and the values
@@ -250,19 +276,43 @@ beat: the boundary the trial assumed, or a later one if the scheduler has
 sent past it meanwhile. A new name starts at the swap beat; a replaced
 player plays the old pattern up to it. The trial runs outside the scheduler's
 lock, so a pattern function may call this API. A failed trial does not start
-the scheduler. An instrument whose build fails is only logged: the status is
+the scheduler. A trial that succeeds with no notes logs one warning for the
+call, under (NAME :EMPTY-TRIAL), suggesting PASSAGE outermost or :FROM-START
+T, since the usual cause is a passage played at beats that have gone by; the
+player is still published. An instrument whose build fails is only logged: the status is
 still :SCHEDULED, and the notes that use it are not sent but logged, without
 the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
 the instrument builds it again, so after fixing a synthdef, play the pattern
 again.
+
+FROM-START T places PATTERN's beat 0 at the swap beat, so it plays from its
+beginning whenever it is played, and its cycle and pass numbers (and so its
+seeded random choices) count from there. With FROM-START NIL, PATTERN keeps
+absolute beats from the scheduler's start, so players stay in phase with each
+other. The default, :DEFAULT, is T for a passage (a pattern with a length; see
+PASSAGE) and NIL otherwise: a passage plays once from the swap and ends, and a
+cyclic pattern keeps its phase. A transformed passage is still a passage: the
+! operators and the other transformations keep its length (see PASSAGE), so
+(play-pattern 'x (!> (passage (euclid 3 8) 4) (fields ...))) plays it from its
+start. With FROM-START NIL a passage plays only if its beats [0, length) are
+still ahead of the scheduler, which in practice means right after the
+scheduler starts: use it to line a passage up with absolute beats at the
+start of a session. The swap beat is the one actually used: when the
+scheduler has sent past the trial's boundary, PATTERN's beat 0 is the later
+beat, and the trial queried it placed at the boundary it assumed.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
 that note is skipped.
 
 The engine example boots a :NULL engine (no audio device) and plays a tone;
-a new scheduler's first swap beat is 0. The plain one first stops any
-scheduler, then shows the error with no engine.
+a new scheduler's first swap beat is 0. The first plain one stops any
+scheduler, then shows the error with no engine. The second defines a
+synthdef (on the Lisp side only) and plays a passage on a scheduler stepped
+by hand with a recording backend (no engine): at 120 bpm beat B is at
+1/5 + B/2 s. The scheduler has sent up to beat 2 when the passage is played,
+so the swap is at beat 4, and the passage's notes, on its beats 0 and 2,
+sound at beats 4 and 6.
 
 Examples (engine):
 
@@ -287,6 +337,24 @@ Examples:
   (handler-case (play-pattern 'lead (fields :instrument 'sine :freq 440))
     (play-error () :no-engine)))
 => :NO-ENGINE
+(progn
+  (engine:defsynth from-start-doc-tone ((freq 440))
+    (out 0 (* 1/4 (sin-osc freq))))
+  (let* ((backend (make-recording-backend))
+         (s (nami-play::make-scheduler
+             backend :log (make-rate-limited-log :stream (make-broadcast-stream))))
+         (nami-play::*scheduler* s)
+         (tone (fields :instrument 'from-start-doc-tone :freq 440)))
+    (flet ((run-to (seconds)
+             (loop for now from (backend-now backend) to seconds by 1/10
+                   do (setf (backend-now backend) now)
+                      (nami-play::scheduler-step s))))
+      (run-to 1)
+      (let ((played (multiple-value-list
+                     (play-pattern 'intro (passage (seq tone tone) 4)))))
+        (run-to 5)
+        (list played (mapcar #'third (recording-notes backend)))))))
+=> ((:SCHEDULED 4) (11/5 16/5))
 ```
 
 ### recording-notes
@@ -367,7 +435,8 @@ Examples:
 
 `nil`
 
-Sets the three counts of LATE-COUNT to zero and its MIN-MARGIN to NIL.
+Sets the three counts and the two stall totals of LATE-COUNT to zero and
+its MIN-MARGIN to NIL.
 Notes sent on time before the reset are still counted late if the engine
 reports them late afterwards. Returns NIL.
 
@@ -377,7 +446,7 @@ Examples:
 (reset-late-count)
 => NIL
 (progn (reset-late-count) (multiple-value-list (late-count)))
-=> (0 0 0 NIL)
+=> (0 0 0 NIL 0 0)
 ```
 
 ### seconds->beat
@@ -849,7 +918,9 @@ a fields map, it has no :instrument (or the instrument has no synthdef), a
 field is not a number, or :legato is not positive. The readers BAD-EVENT-EVENT,
 BAD-EVENT-PLAYER, BAD-EVENT-REASON and BAD-EVENT-FIELD give the event, the
 player (nil when not known), the reason text and the offending field (nil when
-the value is not a fields map).
+the value is not a fields map). OFFENDING-VALUE gives the bad value itself,
+which the report prints; the reason text does not hold it, so the live log
+keeps one rate-limited key for every bad value of the same kind.
 
 Examples:
 

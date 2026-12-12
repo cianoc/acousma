@@ -92,23 +92,61 @@ or zero-width fragments, for such a span, so callers keep only the continuous
 events. Signals honour this; query and do-events still reject START >= END."
   (funcall (pattern-fn pattern) start end ctx emit))
 
-;;; Constructors
+;;; Passage length. A passage keeps its length in beats in its meta plist,
+;;; under :length, and its events lie inside [0, length). A transformation
+;;; that keeps its input's events where they are (a value change, a filter)
+;;; passes the length on in its own meta (LENGTH-META); one that may move
+;;; events, or add some, is clipped to the length (KEEP-LENGTH), so that
+;;; PASSAGE-LENGTH stays truthful. Both cost nothing for an endless pattern.
 
-(defun check-value (value)
-  "Return VALUE, or signal fields-error when it is a function."
-  (when (functionp value)
-    (error 'fields-error :value value
-                         :detail "events never contain functions"))
-  value)
+(declaim (inline pattern-length))
+(defun pattern-length (p)
+  "The length in beats of the passage P, or nil when P is endless or not a
+pattern."
+  (and (pattern-p p) (getf (pattern-meta p) :length)))
+
+(defun length-meta (length)
+  "The meta plist of a pattern of LENGTH beats: nil when LENGTH is nil."
+  (and length (list :length length)))
+
+(defun clip-to-length (p length)
+  "P with every whole and part clipped to [0, LENGTH), as a passage."
+  (%make-pattern
+   (lambda (start end ctx emit)
+     (let ((qs (max start 0))
+           (qe (min end length)))
+       (when (< qs qe)
+         (%query p qs qe ctx
+                 (lambda (ws we ps pe v)
+                   (funcall emit
+                            (and ws (max ws 0)) (and we (min we length))
+                            ps pe v))))))
+   (list :length length)
+   (pattern-ordered p)))
+
+(defun drop-length (p)
+  "P without a passage length: P itself when it has none."
+  (if (pattern-length p)
+      (%make-pattern (pattern-fn p) nil (pattern-ordered p))
+      p))
+
+(defun keep-length (result source)
+  "RESULT clipped to the length of the passage SOURCE, as a passage of that
+length; RESULT itself when SOURCE is endless."
+  (let ((length (pattern-length source)))
+    (if length (clip-to-length result length) result)))
+
+;;; Constructors
 
 (defun pure (value)
   "Return a pattern with one event per cycle, with VALUE as its value and the
-cycle as its whole. A function as VALUE signals FIELDS-ERROR.
+cycle as its whole. A function as VALUE signals FIELDS-ERROR. A non-empty
+list VALUE becomes a tuple, as for CHECK-VALUE.
 
 Examples:
 (query (pure :x) 0 8)
 => (#<EVENT :X whole [0, 4) part [0, 4)> #<EVENT :X whole [4, 8) part [4, 8)>)"
-  (check-value value)
+  (setf value (check-value value))
   (%make-pattern
    (lambda (start end ctx emit)
      (map-cycles (lambda (n s e)
@@ -133,14 +171,31 @@ Examples:
 
 (defun to-pattern (x)
   "Return X when it is a pattern, else (pure X). A function signals
-FIELDS-ERROR.
+FIELDS-ERROR. A non-empty list becomes a tuple, so it plays as a chord; nil
+stays nil, the empty fields map; a vector stays one array value. A list with
+a pattern among its elements is instead the STACK of its elements made
+patterns, so [60 (seq 62 64)] holds 60 for the cycle while the sequence plays
+over it. Patterns are recognised only at the top level of a list, so a
+pattern nested in an inner list is not stacked.
 
 Examples:
 (mapcar #'event-value (query (to-pattern 5) 0 8))
 => (5 5)
 (let ((p (pure 1))) (eq p (to-pattern p)))
-=> T"
-  (if (pattern-p x) x (pure x)))
+=> T
+(event-value (first (query (to-pattern '(60 64 67)) 0 4)))
+=> #<TUPLE 60 64 67>
+(mapcar #'event-value (query (expand-tuples (to-pattern '(60 64 67))) 0 4))
+=> (60 64 67)
+(length (query (to-pattern (list (seq 1 2) 3)) 0 4))
+=> 3
+(event-value (first (query (to-pattern #(400 800)) 0 4)))
+=> #(400 800)"
+  (cond ((pattern-p x) x)
+        ((and (consp x) (null (cdr (last x))) (some #'pattern-p x))
+         ;; STACK is defined in sequence.lisp, which loads after this file.
+         (apply (symbol-function 'stack) (mapcar #'to-pattern x)))
+        (t (pure x))))
 
 (defun cycle-number ()
   "Return a pattern with one event per cycle whose value is the cycle's
@@ -175,22 +230,25 @@ Examples:
 
 (defun pmap (fn p)
   "Return P with each value replaced by (FN value). P is made a pattern by
-TO-PATTERN. A function result signals FIELDS-ERROR.
+TO-PATTERN. A function result signals FIELDS-ERROR. A passage keeps its
+length.
 
 Examples:
 (mapcar #'event-value (query (pmap #'1+ (seq 1 2)) 0 4))
-=> (2 3)"
+=> (2 3)
+(passage-length (pmap #'1+ (passage (seq 1 2) 4)))
+=> 4"
   (let ((p (to-pattern p)))
     (%make-pattern
      (lambda (start end ctx emit)
        (%query p start end ctx
                (lambda (ws we ps pe v)
                  (funcall emit ws we ps pe (check-value (funcall fn v))))))
-     nil (pattern-ordered p))))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
 
 (defun pfilter (pred p)
   "Return the events of P whose value satisfies the predicate PRED. P is made
-a pattern by TO-PATTERN.
+a pattern by TO-PATTERN. A passage keeps its length.
 
 Examples:
 (mapcar #'event-value (query (pfilter #'evenp (seq 1 2 3 4)) 0 4))
@@ -202,12 +260,12 @@ Examples:
                (lambda (ws we ps pe v)
                  (when (funcall pred v)
                    (funcall emit ws we ps pe v)))))
-     nil (pattern-ordered p))))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
 
 (defun pfilter-onsets (p)
   "Return the events of P that are onsets: they have a whole that starts where
 the part does. P is made a pattern by TO-PATTERN. Fragments cut off by the
-query span, and continuous events, are dropped.
+query span, and continuous events, are dropped. A passage keeps its length.
 
 Examples:
 (length (query (shift 1/4 (seq :a :b)) 0 4))
@@ -221,14 +279,14 @@ Examples:
                (lambda (ws we ps pe v)
                  (when (and ws (= ws ps))
                    (funcall emit ws we ps pe v)))))
-     nil (pattern-ordered p))))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
 
 ;;; Time combinators. These are the rational-only versions; join.lisp
 ;;; defines the public fast, slow and shift, which also take patterns.
 
 (defun %fast (factor p)
   "P sped up by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
-silence."
+silence. A passage's length is divided by FACTOR."
   (check-time factor)
   (when (minusp factor)
     (error 'bad-span :value factor :detail "fast/slow factor must not be negative"))
@@ -242,11 +300,13 @@ silence."
                           (funcall emit
                                    (and ws (/ ws factor)) (and we (/ we factor))
                                    (/ ps factor) (/ pe factor) v))))
-              nil (pattern-ordered p))))))
+              (let ((length (pattern-length p)))
+                (length-meta (and length (/ length factor))))
+              (pattern-ordered p))))))
 
 (defun %slow (factor p)
   "P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
-silence."
+silence. A passage's length is multiplied by FACTOR."
   (check-time factor)
   (when (minusp factor)
     (error 'bad-span :value factor :detail "fast/slow factor must not be negative"))
@@ -255,26 +315,36 @@ silence."
       (%fast (/ factor) p)))
 
 (defun %shift (amount p)
-  "P moved later by AMOUNT beats (earlier when AMOUNT is negative)."
+  "P moved later by AMOUNT beats (earlier when AMOUNT is negative). A
+passage's length changes by AMOUNT: a negative AMOUNT cuts its start, and
+when no length remains the result is silence."
   (check-time amount)
-  (let ((p (to-pattern p)))
-    (if (zerop amount)
-        p
-        (%make-pattern
-         (lambda (start end ctx emit)
-           (%query p (- start amount) (- end amount) ctx
-                   (lambda (ws we ps pe v)
-                     (funcall emit
-                              (and ws (+ ws amount)) (and we (+ we amount))
-                              (+ ps amount) (+ pe amount) v))))
-         nil (pattern-ordered p)))))
+  (let* ((p (to-pattern p))
+         (length (pattern-length p))
+         (new-length (and length (+ length amount))))
+    (cond ((zerop amount) p)
+          ((and new-length (<= new-length 0)) silence)
+          (t (let ((shifted
+                     (%make-pattern
+                      (lambda (start end ctx emit)
+                        (%query p (- start amount) (- end amount) ctx
+                                (lambda (ws we ps pe v)
+                                  (funcall emit
+                                           (and ws (+ ws amount)) (and we (+ we amount))
+                                           (+ ps amount) (+ pe amount) v))))
+                      ;; Moved later, the events stay inside the new length.
+                      (and (plusp amount) (length-meta new-length))
+                      (pattern-ordered p))))
+               (if (and new-length (minusp amount))
+                   (clip-to-length shifted new-length)
+                   shifted))))))
 
 ;;; Context combinators
 
 (defun with-cycle (p cycle)
   "Return P queried with the context's cycle replaced by CYCLE, a positive
 rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN.
+CYCLE signals BAD-SPAN. A passage keeps its length.
 
 Examples:
 (mapcar #'event-value (query (cycle-number) 0 8))
@@ -290,11 +360,11 @@ Examples:
     (%make-pattern
      (lambda (start end ctx emit)
        (%query p start end (context-with ctx :cycle cycle) emit))
-     nil (pattern-ordered p))))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
 
 (defun repeat-each-pass (p)
   "Return P queried with pass 0, so every pass repeats the first. P is made a
-pattern by TO-PATTERN.
+pattern by TO-PATTERN. A passage keeps its length.
 
 Examples:
 (mapcar #'event-value (query (pass-number) 0 8 (make-context :pass 3)))
@@ -308,7 +378,7 @@ Examples:
        (%query p start end
                (if (zerop (context-pass ctx)) ctx (context-with ctx :pass 0))
                emit))
-     nil (pattern-ordered p))))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
 
 ;;; Querying
 

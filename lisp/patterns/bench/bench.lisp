@@ -14,9 +14,9 @@
   "A stack of four parts: step-string drums with an amp, a degraded Euclid
 rhythm, a melody with a segmented amp ramp, and a random walk."
   (stack
-   (<> (as-field :s (steps "x-x_ |x--x")) (fields :amp 1/2))
+   (!> (as-field :s (steps "x-x_ |x--x")) (fields :amp 1/2))
    (degrade-by 1/4 (as-field :s (euclid 5 16)))
-   (<> (as-field :note (seq 60 62 64 67))
+   (!> (as-field :note (seq 60 62 64 67))
        (as-field :amp (segment 4 (range 1/4 1 saw))))
    (as-field :note (walk (fast 8 :x) :max-step 2 :low 48 :high 72))))
 

@@ -49,6 +49,7 @@
                (:file "transform-tests")
                (:file "rhythm-tests")
                (:file "generator-tests")
+               (:file "length-tests")
                (:file "bench-tests")
                (:file "doc-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
@@ -61,7 +62,7 @@
 (defsystem "nami-patterns/doc-tools"
   :description "Documentation tooling for nami-patterns: examples as tests, generated reference."
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-patterns")
+  :depends-on ("nami-patterns" "named-readtables")
   :pathname "tools/"
   :serial t
   :components ((:file "doc-tools")

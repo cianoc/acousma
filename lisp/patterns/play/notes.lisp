@@ -20,6 +20,8 @@ Examples:
              (format stream "bad event: ~A" (bad-event-reason c))
              (when (bad-event-field c)
                (format stream "~%  field: ~S" (bad-event-field c)))
+             (when (offending-value c)
+               (format stream "~%  value: ~S" (offending-value c)))
              (when (bad-event-player c)
                (format stream "~%  player: ~S" (bad-event-player c)))
              (when (bad-event-event c)
@@ -29,7 +31,9 @@ a fields map, it has no :instrument (or the instrument has no synthdef), a
 field is not a number, or :legato is not positive. The readers BAD-EVENT-EVENT,
 BAD-EVENT-PLAYER, BAD-EVENT-REASON and BAD-EVENT-FIELD give the event, the
 player (nil when not known), the reason text and the offending field (nil when
-the value is not a fields map).
+the value is not a fields map). OFFENDING-VALUE gives the bad value itself,
+which the report prints; the reason text does not hold it, so the live log
+keeps one rate-limited key for every bad value of the same kind.
 
 Examples:
   (handler-case (event-notes (make-event :whole-start 0 :whole-end 1
@@ -203,9 +207,14 @@ Examples:
   '(:instrument :part :voice :rest :legato :nudge)
   "Event fields the player uses itself and does not send to the instrument.")
 
-(defun signal-bad-event (event reason &optional field)
-  (error 'bad-event :event event :reason reason :field field
-                    :detail (format nil "bad event: ~A" reason)))
+(defun signal-bad-event (event reason &optional field (value nil value-p))
+  "Signals a BAD-EVENT for EVENT. REASON must not hold the offending VALUE:
+the live log keys on it, so a value in it would give every distinct bad value
+its own key. VALUE goes in the condition's offending value instead, and so in
+its report."
+  (apply #'error 'bad-event :event event :reason reason :field field
+                            :detail (format nil "bad event: ~A" reason)
+                            (and value-p (list :value value))))
 
 (defun synthdef-param-names (instrument event)
   "The parameter names (lowercase strings) of INSTRUMENT, or a BAD-EVENT when
@@ -221,34 +230,37 @@ narrower type to catch."
   "The exact-rational value of reserved field KEY of FIELDS, or DEFAULT."
   (let ((v (field fields key default)))
     (unless (realp v)
-      (signal-bad-event event (format nil "~S must be a number, got ~S" key v) key))
+      (signal-bad-event event (format nil "~S must be a number" key) key v))
     (check-time v)))
 
 (defun value-notes (event v transport)
   "The note for the fields map V of EVENT, as a list of zero or one notes."
   (unless (fields-p v)
-    (signal-bad-event event (format nil "the value must be a fields map, got ~S" v)))
+    (signal-bad-event event "the value must be a fields map" nil v))
   (when (field v :rest)
     (return-from value-notes '()))
   (let ((instrument (field v :instrument)))
     (unless instrument
       (signal-bad-event event "the event has no :instrument" :instrument))
     (unless (symbolp instrument)
-      (signal-bad-event event (format nil ":instrument must be a synthdef symbol, got ~S"
-                                      instrument)
-                        :instrument))
+      (signal-bad-event event ":instrument must be a synthdef symbol" :instrument instrument))
     (let ((known (synthdef-param-names instrument event))
           (legato (time-field event v :legato 1))
           (nudge (time-field event v :nudge 0))
           (args '()))
       (unless (plusp legato)
-        (signal-bad-event event (format nil ":legato must be positive, got ~S" legato)
-                          :legato))
+        (signal-bad-event event ":legato must be positive" :legato legato))
       (dolist (key (fields-keys v))
         (unless (member key *reserved-fields*)
           (let ((x (field v key)))
+            (when (and (vectorp x) (not (stringp x)))
+              (signal-bad-event
+               event
+               (format nil "~S is a vector, which is one array value, and synth parameters can't take arrays yet: array parameters arrive with engine plan 3b (write a list for a chord)"
+                       key)
+               key x))
             (unless (realp x)
-              (signal-bad-event event (format nil "~S must be a number, got ~S" key x) key))
+              (signal-bad-event event (format nil "~S must be a number" key) key x))
             (unless (member (string-downcase (symbol-name key)) known :test #'string=)
               (error 'unknown-parameter
                      :field key :instrument instrument :value key

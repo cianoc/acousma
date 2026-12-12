@@ -52,7 +52,7 @@
 (define-test off
   :parent nami-patterns/tests
   (is equal '((-3/4 1/4 0 1/4 12) (0 1 0 1 0) (1/4 5/4 1/4 1 12))
-      (evs (off 1/4 (lambda (q) (p+ q 12 :structure :left)) 0) 0 1)))
+      (evs (off 1/4 (lambda (q) (!+ q 12)) 0) 0 1)))
 
 (define-test superimpose
   :parent nami-patterns/tests
@@ -168,3 +168,48 @@
   ;; a later cycle gives the same offsets within it
   (true (member (+ 4 5/6) (mapcar #'first
                                    (evs (swing-by 1/3 4 (fast 8 :x)) 4 6 :cycle 4)))))
+
+(define-test rev-passage
+  :parent nami-patterns/tests
+  ;; The whole passage is reversed, not each cycle, and keeps its length.
+  (let ((p (rev (passage (seq 1 2 3) 6))))
+    (is eql 6 (passage-length p))
+    (is evs= '((0 2 0 2 3) (2 4 2 4 2) (4 6 4 6 1)) (evs p -4 12 :cycle 6)))
+  (let ((p (rev (passage (seq 1 2 3 4) 4))))
+    (is equal '(4 3 2 1) (tvals p 0 4 :cycle 4))
+    (is equal '(4 3 2 1) (tvals p -4 8 :cycle 4)))
+  ;; A length that is not a whole number of cycles: mirrored about 3/2.
+  (is evs= '((0 1 0 1 2) (1 3 1 3 1))
+      (evs (rev (passage (seq 1 2) 3)) 0 3 :cycle 4))
+  ;; A split query gives the same events.
+  (let ((p (rev (passage (seq 1 2 3) 6))))
+    (is evs= (evs p 0 6 :cycle 6)
+        (defragment (append (evs p 0 1 :cycle 6) (evs p 1 5/2 :cycle 6)
+                            (evs p 5/2 6 :cycle 6))))))
+
+(define-test rev-over
+  :parent nami-patterns/tests
+  (let ((p (rev (slow 2 (seq 1 2 3 4)) :over 8)))
+    (is eql nil (getf (pattern-meta p) :length))
+    (is equal '(4 3 2 1) (tvals p 0 8 :cycle 4))
+    (is equal '(4 3 2 1 4 3 2 1) (tvals p 8 24 :cycle 4))
+    (is equal '(4 3 2 1) (tvals p -8 0 :cycle 4))
+    (is evs= '((0 2 0 2 4) (2 4 2 4 3) (4 6 4 6 2) (6 8 6 8 1))
+        (evs p 0 8 :cycle 4))
+    (is evs= (evs p 0 8 :cycle 4)
+        (defragment (append (evs p 0 3 :cycle 4) (evs p 3 8 :cycle 4)))))
+  ;; Without :over, each cycle is reversed.
+  (is equal '(2 1 4 3) (tvals (rev (slow 2 (seq 1 2 3 4))) 0 8 :cycle 4))
+  ;; A span that is not a whole number of cycles.
+  (is equal '(:c :b :a :f :e :d)
+      (tvals (rev (seq :a :b :c :d :e :f) :over 1/2) 0 1))
+  (fail (rev (seq 1 2) :over 0) 'bad-span)
+  (fail (rev (seq 1 2) :over -1) 'bad-span)
+  (fail (rev (seq 1 2) :over 1.5) 'time-not-rational))
+
+(define-test rev-over-passage-is-an-error
+  :parent nami-patterns/tests
+  (fail (rev (passage (seq 1 2) 4) :over 2) 'pattern-error)
+  (true (search ":over"
+                (handler-case (progn (rev (passage (seq 1 2) 4) :over 2) "")
+                  (pattern-error (c) (princ-to-string c))))))

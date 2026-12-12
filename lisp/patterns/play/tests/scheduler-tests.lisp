@@ -6,9 +6,9 @@
 
 (defmacro with-scheduler ((var backend &rest args) &body body)
   "Binds VAR to a manual scheduler on BACKEND, made the global one, with a
-quiet log and the default tempo."
+quiet log (unless ARGS give a :LOG) and the default tempo."
   `(let* ((nami-play::*tempo* 120)
-          (,var (nami-play::make-scheduler ,backend :log (quiet-log) ,@args))
+          (,var (nami-play::make-scheduler ,backend ,@args :log (quiet-log)))
           (nami-play::*scheduler* ,var))
      ,@body))
 
@@ -38,7 +38,7 @@ quiet log and the default tempo."
       (is equal (loop for k from 0 to 6 collect (+ 1/5 (/ k 32)))
           (onsets backend))
       ;; The smallest margin: onset 1/5 sent at 1/10 s, lead 0.
-      (is equal '(0 0 0 1/10) (multiple-value-list (late-count))))))
+      (is equal '(0 0 0 1/10 0 0) (multiple-value-list (late-count))))))
 
 (define-test stall-late-and-dropped
   :parent nami-play/tests
@@ -49,17 +49,161 @@ quiet log and the default tempo."
       (step-at s backend 1/10)
       (step-at s backend 1/5)
       (is equal '(1/5 13/40) (onsets backend))
-      ;; Stall: 2 s after the last step. The window is [2/5, 22/5) beats,
-      ;; onsets k/4 for k = 2..17 at 1/5 + k/8 s. Now is 11/5 s: onsets before
-      ;; 2 s (k = 2..14) are more than a lookahead late and dropped; k = 15
-      ;; (83/40 s) is late but sent; k = 16 (11/5 s, exactly now) and k = 17
-      ;; are on time.
-      (is equal '(3 2/5 22/5) (step-at s backend 11/5))
-      (is equal '(1/5 13/40 83/40 11/5 93/40) (onsets backend))
-      ;; The late note's margin: 83/40 - 11/5 = -1/8.
-      (is equal '(1 13 0 -1/8) (multiple-value-list (late-count)))
+      ;; A delay of 1 s after the last step. The horizon, beat 2/5, is at
+      ;; 2/5 s, exactly four lookaheads before now (6/5 s): not a stall, so
+      ;; nothing is skipped (a longer gap skips ahead: see the stall tests).
+      ;; The window is [2/5, 12/5) beats, onsets k/4 for k = 2..9 at
+      ;; 1/5 + k/8 s. Onsets before 1 s (k = 2..6) are more than a lookahead
+      ;; late and dropped; k = 7 (43/40 s) is late but sent; k = 8 (6/5 s,
+      ;; exactly now) and k = 9 are on time.
+      (is equal '(3 2/5 12/5) (step-at s backend 6/5))
+      (is equal '(1/5 13/40 43/40 6/5 53/40) (onsets backend))
+      ;; The late note's margin: 43/40 - 6/5 = -1/8.
+      (is equal '(1 5 0 -1/8 0 0) (multiple-value-list (late-count)))
       (reset-late-count)
-      (is equal '(0 0 0 nil) (multiple-value-list (late-count))))))
+      (is equal '(0 0 0 nil 0 0) (multiple-value-list (late-count))))))
+
+;;; Stalls: a step whose horizon is more than +STALL-LOOKAHEADS+ lookaheads
+;;; before its clock reading skips ahead to the beat at that reading. With
+;;; the default lookahead of 1/5 s that is 4/5 s. (SEQ A B C D) at 120 bpm
+;;; has an onset every beat, every 1/2 s; beat 0 is at 1/5 s.
+
+(defun four-tones (&optional (base 1))
+  (nami-patterns:seq (tone base) (tone (+ base 1)) (tone (+ base 2)) (tone (+ base 3))))
+
+(defun stall-count (scheduler)
+  "The occurrences logged under the stall key."
+  (or (cdr (assoc '(:scheduler :stall) (log-counts (nami-play::scheduler-log scheduler))
+                  :test #'equal))
+      0))
+
+(defun stall-totals ()
+  "LATE-COUNT's STALLED-BEATS and STALLED-SECONDS."
+  (nthcdr 4 (multiple-value-list (late-count))))
+
+(defun started-seq (s backend)
+  "Plays FOUR-TONES as player A and steps at 0 and 1/10 s: beat 0 (1/5 s)
+is sent and the horizon is beat 1/5, at 3/10 s."
+  (play-pattern 'a (four-tones))
+  (step-at s backend 0)
+  (step-at s backend 1/10)
+  (assert (equal '(1/5) (onsets backend)))
+  (assert (= 1/5 (nami-play::scheduler-horizon s))))
+
+(define-test stall-below-threshold-renders-the-gap
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (started-seq s backend)
+      ;; A 0.5 s gap from the horizon (3/10 s) to now (4/5 s): the window
+      ;; [1/5, 8/5) holds beat 1, at 7/10 s, 1/10 s late: sent and late.
+      (is equal '(1 1/5 8/5) (step-at s backend 4/5))
+      ;; Another 0.5 s gap, from 1 s to 3/2 s: beat 2, at 6/5 s, is 3/10 s
+      ;; late, more than a lookahead: dropped. The window still covers it.
+      (is equal '(0 8/5 3) (step-at s backend 3/2))
+      (is equal '(1/5 7/10) (onsets backend))
+      (is equal '(1 1 0 -1/10 0 0) (multiple-value-list (late-count)))
+      (is = 0 (stall-count s)))))
+
+(define-test stall-skips-ahead
+  :parent nami-play/tests
+  (let* ((out (make-string-output-stream))
+         (backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5
+                       :log (make-rate-limited-log :stream out))
+      (started-seq s backend)
+      (is equal '(0 0 0 1/10 0 0) (multiple-value-list (late-count)))
+      ;; 10 s later. The horizon (beat 1/5, 3/10 s) is 49/5 s behind now
+      ;; (101/10 s): a stall. The horizon moves to the beat at now, 99/5, and
+      ;; the window is [99/5, 101/5): beat 20, at 51/5 s.
+      (is equal '(1 99/5 101/5) (step-at s backend 101/10))
+      (let* ((onset (car (last (onsets backend))))
+             (beat (seconds->beat (nami-play::scheduler-transport s) onset)))
+        ;; Nothing before now is sent; the first note is on the grid.
+        (is = 2 (length (onsets backend)))
+        (true (>= onset 101/10))
+        (is = 20 beat)
+        (true (integerp beat))
+        (is = 1 (car (last (freqs backend)))))
+      ;; Nothing counts as late or dropped; the skipped span is the stall
+      ;; total: beats 1/5 to 99/5, 98/5 beats, 49/5 s.
+      (is equal '(0 0 0 1/10 98/5 49/5) (multiple-value-list (late-count)))
+      (is = 1 (stall-count s))
+      (let ((text (get-output-stream-string out)))
+        (true (search "stalled 9.8 s; skipped beats 1/5–99/5" text) "~S" text)
+        (is = 1 (count #\Newline text)))
+      ;; The next step goes on as usual.
+      (is equal '(0 101/5 102/5) (step-at s backend 102/10))
+      (is equal '(98/5 49/5) (stall-totals)))))
+
+(defun spy-pattern (spans)
+  "A pattern with no events that pushes each span it is queried over onto
+the CAR of SPANS."
+  (nami-patterns:make-pattern
+   (lambda (start end ctx emit)
+     (declare (ignore ctx emit))
+     (push (list start end) (car spans)))))
+
+(define-test stall-does-not-query-the-skipped-span
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend))
+        (spans (list '())))
+    (with-scheduler (s backend :lookahead 1/5)
+      (install (nami-play::scheduler-players s) 'spy (spy-pattern spans))
+      (started-seq s backend)
+      (setf (car spans) '())
+      (step-at s backend 101/10)
+      (true (car spans))
+      (dolist (span (car spans))
+        (true (>= (first span) 99/5) "queried ~S" span)))))
+
+(define-test stalls-sum-and-reset
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (started-seq s backend)
+      (step-at s backend 101/10)
+      (is equal '(98/5 49/5) (stall-totals))
+      ;; The horizon is beat 101/5, at 103/10 s; now 201/10 s: beat 199/5.
+      (is equal '(1 199/5 201/5) (step-at s backend 201/10))
+      (is equal '(196/5 98/5) (stall-totals))
+      (is = 2 (stall-count s))
+      (reset-late-count)
+      (is equal '(0 0 0 nil 0 0) (multiple-value-list (late-count))))))
+
+(define-test stall-performs-pending-swap
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (started-seq s backend)
+      ;; The replacement swaps at beat 4, inside the span the stall skips.
+      (is equal '(:scheduled 4) (multiple-value-list (play-pattern 'a (four-tones 5))))
+      (step-at s backend 101/10)
+      (let ((player (gethash 'a (nami-play::scheduler-players s))))
+        (is eq nil (nami-play::player-pending player))
+        (is = 5 (car (last (freqs backend))))
+        (step-at s backend 106/10)
+        (is = 6 (car (last (freqs backend))))))))
+
+(define-test stall-threshold
+  :parent nami-play/tests
+  ;; Exactly four lookaheads (4/5 s) from the horizon (3/10 s) is not a
+  ;; stall: the window [1/5, 11/5) is rendered; beat 1 (7/10 s) is dropped
+  ;; and beat 2 (6/5 s) sent.
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (started-seq s backend)
+      (is equal '(1 1/5 11/5) (step-at s backend 11/10))
+      (is equal '(0 1 0 1/10 0 0) (multiple-value-list (late-count)))
+      (is = 0 (stall-count s))))
+  ;; A millisecond more is: the horizon moves to beat 901/500 (the beat at
+  ;; 1101/1000 s), skipping 801/500 beats, 801/1000 s; nothing is dropped.
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (started-seq s backend)
+      (is equal '(1 901/500 1101/500) (step-at s backend 1101/1000))
+      (is equal '(0 0 0 99/1000 801/500 801/1000) (multiple-value-list (late-count)))
+      (is = 1 (stall-count s)))))
 
 (defclass flaky-backend (recording-backend)
   ((calls :initform 0 :accessor flaky-calls))
@@ -163,7 +307,7 @@ quiet log and the default tempo."
       (fail (play-pattern 'a (tone 1)) 'play-error))
     (is eq nil nami-play::*scheduler*)
     (is equal '() (pattern-players))
-    (is equal '(0 0 0 nil) (multiple-value-list (late-count)))
+    (is equal '(0 0 0 nil 0 0) (multiple-value-list (late-count)))
     (is eq nil (shutdown-scheduler))))
 
 (defclass wall-backend (recording-backend) ()
@@ -388,6 +532,78 @@ that the thread ends by itself, cleanly. Returns the log's keys."
       (setf (symbol-value hook-symbol) original))
     (false (sb-thread:thread-alive-p thread))))
 
+(defun live-scheduler-threads ()
+  (remove-if-not (lambda (thread)
+                   (and (equal (sb-thread:thread-name thread) "nami-play scheduler")
+                        (sb-thread:thread-alive-p thread)))
+                 (sb-thread:list-all-threads)))
+
+;;; A pattern function that calls PLAY-PATTERN in the scheduler thread, caught
+;;; by a shutdown: the shutdown must not hold the API lock while it joins (the
+;;; thread would wait for it until the join timed out), and the thread must
+;;; not start a new scheduler once this one is stopped.
+(define-test shutdown-with-play-pattern-in-thread
+  :parent nami-play/tests
+  (let* ((hook-symbol (find-symbol "*NOTIFICATION-HOOK*" (nami-play::engine-package)))
+         (original (symbol-value hook-symbol))
+         (backend (make-instance 'wall-backend))
+         (log (quiet-log))
+         (nami-play::*scheduler* nil)
+         (nami-play::*tempo* 120)
+         (inside nil)
+         (results '())
+         (thread nil))
+    (unwind-protect
+         (let ((s (nami-play::make-scheduler backend :log log)))
+           (setf nami-play::*scheduler* s)
+           (play-pattern 'a (dense 1))
+           (nami-play::launch-scheduler s)
+           (setf thread (nami-play::scheduler-thread s))
+           ;; Installed directly, so only the scheduler thread queries it. The
+           ;; thread does not see this test's bindings: it binds the global
+           ;; scheduler to S itself, as a user's global would be.
+           (setf (gethash 'conductor (nami-play::scheduler-players s))
+                 (nami-play::make-player
+                  'conductor
+                  (nami-patterns:pmap
+                   (lambda (x)
+                     (let ((nami-play::*scheduler* s))
+                       (setf inside t)
+                       ;; Long enough for the shutdown to begin meanwhile.
+                       (sleep 1/10)
+                       (push (handler-case
+                                 (nami-play:play-pattern 'inner (tone 2))
+                               (error (c) (type-of c)))
+                             results))
+                     x)
+                   (nami-patterns:fast 16 (tone 1)))
+                  nil 0 (nami-patterns:make-context)))
+           (let ((give-up (+ (get-internal-real-time)
+                             (* 5 internal-time-units-per-second))))
+             (loop until (or inside (> (get-internal-real-time) give-up))
+                   do (sleep 1/1000)))
+           (true inside)
+           (let ((start (get-internal-real-time)))
+             (is eq nil (shutdown-scheduler))
+             ;; A bound on a timeout, for correctness: the join did not wait
+             ;; for the thread to give up on the API lock.
+             (true (< (/ (- (get-internal-real-time) start) internal-time-units-per-second)
+                      (/ nami-play::*join-timeout* 2))))
+           (sleep 3/10)
+           (false (sb-thread:thread-alive-p thread))
+           (is equal '() (live-scheduler-threads))
+           (is eq nil (nami-play::active-scheduler))
+           (is eq s nami-play::*scheduler*)
+           (is eq original (symbol-value hook-symbol))
+           ;; The call made after the stop was kept, not a new scheduler.
+           (true results)
+           (is eq :kept (first results))
+           (true (find 'play-error (mapcar #'car (log-counts log)) :key #'second)))
+      (shutdown-scheduler)
+      (when thread
+        (sb-thread:join-thread thread :default nil :timeout 10))
+      (setf (symbol-value hook-symbol) original))))
+
 (defclass slow-build-backend (recording-backend)
   ((delay :initarg :delay :reader build-delay))
   (:documentation "A recording backend whose build advances its manual clock
@@ -413,10 +629,10 @@ by DELAY seconds, as a compile in the scheduler thread takes time."))
                (list (onsets backend) (multiple-value-list (late-count)))))))
     ;; The build ends at 9/20 s: the first onset is 1/4 s old, more than the
     ;; lookahead, and is dropped; the second is late (margin 13/40 - 9/20).
-    (is equal '((13/40) (1 1 0 -1/8)) (run 1/4))
+    (is equal '((13/40) (1 1 0 -1/8 0 0)) (run 1/4))
     ;; The build ends at 2/5 s: the first onset is exactly one lookahead old,
     ;; which is late, not dropped (margin 1/5 - 2/5).
-    (is equal '((1/5 13/40) (2 0 0 -1/5)) (run 1/5))))
+    (is equal '((1/5 13/40) (2 0 0 -1/5 0 0)) (run 1/5))))
 
 (defclass build-spy-backend (recording-backend)
   ((scheduler :initform nil :accessor spy-scheduler)
@@ -469,7 +685,7 @@ the scheduler's table."))
          (nami-play::*tempo* 120)
          (s (nami-play::make-scheduler (make-recording-backend) :log (quiet-log))))
     (multiple-value-bind (status swap condition)
-        (nami-play::play-on s 'q (boom) 0 :launch t)
+        (nami-play::play-on s 'q (boom) :launch t)
       (is eq :kept status)
       (is eq nil swap)
       (true (typep condition 'error)))
@@ -521,7 +737,7 @@ does; returns the note's id."
       (is equal '(1 0 9/50) (step-at s backend 9/100))
       (is equal '(1 9/50 7/20) (step-at s backend 7/40))
       (is equal '(1/10 9/40) (onsets backend))
-      (is equal '(1 0 0 -1/50) (multiple-value-list (late-count))))))
+      (is equal '(1 0 0 -1/50 0 0) (multiple-value-list (late-count))))))
 
 (define-test late-before-onset-still-late
   :parent nami-play/tests
@@ -531,7 +747,7 @@ does; returns the note's id."
       (note-at s backend 1 9/10)
       (note-at s backend 1 11/10)
       (is equal '(9/10 11/10) (onsets backend))
-      (is equal '(1 0 0 -1/10) (multiple-value-list (late-count))))))
+      (is equal '(1 0 0 -1/10 0 0) (multiple-value-list (late-count))))))
 
 (define-test engine-late-counts-once
   :parent nami-play/tests
@@ -722,13 +938,13 @@ restores the client's hook as it was."
       (let ((id (note-at s backend 1 11/10)))
         (note-at s backend 1 21/20)
         (call-hook s 99)
-        (is equal '(1 0 1 -1/20) (multiple-value-list (late-count)))
+        (is equal '(1 0 1 -1/20 0 0) (multiple-value-list (late-count)))
         (reset-late-count)
-        (is equal '(0 0 0 nil) (multiple-value-list (late-count)))
+        (is equal '(0 0 0 nil 0 0) (multiple-value-list (late-count)))
         ;; The remembered on-time note is still counted if the engine
         ;; reports it after the reset.
         (call-hook s id)
-        (is equal '(1 0 1 nil) (multiple-value-list (late-count)))))))
+        (is equal '(1 0 1 nil 0 0) (multiple-value-list (late-count)))))))
 
 ;;; A failed build is not retried by the scheduler.
 
@@ -794,3 +1010,166 @@ that reaches it."))
       (loop for now from 21/10 to 5 by 1/10 do (step-at s backend now))
       (true (plusp (count 'inst-a (note-instruments backend))))
       (is = 2 (count 'inst-a (build-attempts backend))))))
+
+;;; PLAY-PATTERN :FROM-START. At 120 bpm with the lookahead 1/5 s, beat B is
+;;; at 1/5 + B/2 s, and a step at now T renders up to beat 2T. Stepping every
+;;; 1/10 s sends every note on time.
+
+(defun step-through (s backend from to)
+  "Steps S at every 1/10 s from FROM to TO seconds."
+  (loop for now from from to to by 1/10
+        do (step-at s backend now)))
+
+(defun onset-beats (s backend)
+  "The onsets sent, in beats."
+  (mapcar (lambda (onset) (seconds->beat (nami-play::scheduler-transport s) onset))
+          (onsets backend)))
+
+(defun two-tones (&optional (base 1))
+  "A passage of four beats: tone BASE on beat 0, tone BASE + 1 on beat 2."
+  (nami-patterns:passage (nami-patterns:seq (tone base) (tone (+ base 1))) 4))
+
+(defun alternating ()
+  "A cyclic pattern that tells its cycles apart: in an even cycle tones 1
+and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
+  (nami-patterns:cat (nami-patterns:seq (tone 1) (tone 2))
+                     (nami-patterns:seq (tone 3) (tone 4))))
+
+(define-test from-start-passage
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      (is = 9 (nami-play::scheduler-horizon s))
+      ;; A passage plays from its start by default, at the swap beat.
+      (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'p (two-tones))))
+      (step-through s backend 46/10 12)
+      (is equal '(12 14) (onset-beats s backend))
+      (is equal '(1 2) (freqs backend)))))
+
+(define-test from-start-nil-passage
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      ;; With absolute beats, the passage lies in [0, 4), long sent.
+      (is equal '(:scheduled 12)
+          (multiple-value-list (play-pattern 'p (two-tones) :from-start nil)))
+      (step-through s backend 46/10 12)
+      (is equal '() (onsets backend)))))
+
+(define-test from-start-cyclic
+  :parent nami-play/tests
+  (flet ((run (&rest args)
+           (let ((backend (make-recording-backend)))
+             (with-scheduler (s backend :lookahead 1/5)
+               (step-through s backend 0 9/2)
+               (is equal '(:scheduled 12)
+                   (multiple-value-list (apply #'play-pattern 'p (alternating) args)))
+               (step-through s backend 46/10 10)
+               (is equal '(12 14 16 18) (onset-beats s backend))
+               (freqs backend)))))
+    ;; By default a cyclic pattern keeps absolute beats: beat 12 is its cycle
+    ;; 3, an odd one, in phase with any other player.
+    (is equal '(3 4 1 2) (run))
+    (is equal '(3 4 1 2) (run :from-start nil))
+    ;; From start, its cycle 0 is at the swap.
+    (is equal '(1 2 3 4) (run :from-start t))))
+
+(define-test from-start-replacement-after-the-boundary
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (is equal '(:scheduled 0) (multiple-value-list (play-pattern 'p (two-tones))))
+      (step-through s backend 0 1/2)
+      (is = 1 (nami-play::scheduler-horizon s))
+      ;; The trial assumes the boundary at beat 4, but the scheduler sends up
+      ;; to beat 5 while it runs: the swap is at beat 8, and the new passage's
+      ;; beat 0 is there, not at 4.
+      (let* ((stepped nil)
+             (next (nami-patterns:passage
+                    (nami-patterns:pmap (lambda (x)
+                                          (unless stepped
+                                            (setf stepped t)
+                                            (step-through s backend 6/10 5/2))
+                                          x)
+                                        (nami-patterns:seq (tone 3) (tone 4)))
+                    4)))
+        (is equal '(:scheduled 8) (multiple-value-list (play-pattern 'p next)))
+        (true stepped)
+        (is = 5 (nami-play::scheduler-horizon s)))
+      (step-through s backend 26/10 8)
+      (is equal '(0 2 8 10) (onset-beats s backend))
+      (is equal '(1 2 3 4) (freqs backend)))))
+
+(define-test from-start-seeded-replay
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend))
+        (r (nami-patterns:pmap #'tone (nami-patterns:segment 4 (nami-patterns:irand 1000)))))
+    (with-scheduler (s backend :lookahead 1/5)
+      ;; Played from start at beat 0, then stopped after its first cycle.
+      (is equal '(:scheduled 0)
+          (multiple-value-list (play-pattern 'r r :seed 3 :from-start t)))
+      (step-through s backend 0 2)
+      (stop-pattern 'r)
+      (step-through s backend 21/10 4)
+      ;; Played again from start: the swap is at beat 8, its cycle 0.
+      (is equal '(:scheduled 8)
+          (multiple-value-list (play-pattern 'r r :seed 3 :from-start t)))
+      (step-through s backend 41/10 6)
+      ;; Then with absolute beats, at beat 12, its cycle 3.
+      (is equal '(:scheduled 12)
+          (multiple-value-list (play-pattern 'r r :seed 3 :from-start nil)))
+      (step-through s backend 61/10 8)
+      (is equal '(0 1 2 3 8 9 10 11 12 13 14 15) (onset-beats s backend))
+      (let* ((f (freqs backend))
+             (first-play (subseq f 0 4))
+             (replay (subseq f 4 8))
+             (absolute (subseq f 8 12)))
+        ;; The same random values both times from start.
+        (is equal first-play replay)
+        ;; A control: at absolute beats the values differ.
+        (isnt equal first-play absolute)))))
+
+;;; A transformed passage keeps its length, so it plays from its start by
+;;; default; an empty trial logs one warning per call.
+
+(defun euclid-passage ()
+  "A four-beat passage with fields merged in: onsets on beats 0, 3/2 and 3."
+  (nami-patterns:!> (nami-patterns:passage (nami-patterns:euclid 3 8) 4) (tone 1)))
+
+(defun empty-trial-count (s name)
+  "How many empty-trial warnings S's log holds for player NAME."
+  (or (cdr (assoc (list name :empty-trial) (log-counts (nami-play::scheduler-log s))
+                  :test #'equal))
+      0))
+
+(define-test transformed-passage-plays-from-start
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      (true (< 8 (nami-play::scheduler-horizon s)))
+      (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'x (euclid-passage))))
+      (step-through s backend 46/10 12)
+      (is equal '(12 27/2 15) (onset-beats s backend))
+      (is = 0 (empty-trial-count s 'x)))))
+
+(define-test empty-trial-warns-once-per-call
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      ;; With absolute beats, the passage's beats [0, 4) are long sent.
+      (is equal '(:scheduled 12)
+          (multiple-value-list (play-pattern 'x (euclid-passage) :from-start nil)))
+      (is = 1 (empty-trial-count s 'x))
+      ;; Another call logs again, once.
+      (play-pattern 'x (euclid-passage) :from-start nil)
+      (is = 2 (empty-trial-count s 'x))
+      ;; A trial with notes logs nothing.
+      (play-pattern 'y (euclid-passage))
+      (play-pattern 'z (tone 1))
+      (is = 0 (empty-trial-count s 'y))
+      (is = 0 (empty-trial-count s 'z))
+      (is = 2 (empty-trial-count s 'x)))))

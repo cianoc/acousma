@@ -8,7 +8,8 @@
 (defparameter *sections*
   '((:function "Functions") (:macro "Macros") (:generic "Generic functions")
     (:setf "Setf functions")
-    (:variable "Variables and symbol macros") (:condition "Conditions")
+    (:variable "Variables and symbol macros") (:readtable "Readtables")
+    (:condition "Conditions")
     (:class "Classes and types")))
 
 (defun lambda-list-of (sym kind)

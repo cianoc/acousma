@@ -586,7 +586,8 @@ Examples:
              (incf (unfolding-depth u))
              (unwind-protect (unfold-query u start end ctx emit)
                (decf (unfolding-depth u))))))
-       nil nil))))
+       ;; The events are the structure's, so a passage keeps its length.
+       (length-meta (pattern-length structure)) nil))))
 
 (defun counter (structure &key (from 0) (by 1) (region-start 0) (salt 0)
                             repeat-each-pass)
@@ -684,8 +685,7 @@ Examples:
                 (error 'pattern-error
                        :value state :context *step-context*
                        :start *step-onset* :end *step-onset*
-                       :detail (format nil "markov: state ~S at onset ~A is missing from the table"
-                                       state *step-onset*)))
+                       :detail "markov: a state is missing from the table (see the condition's value)"))
               (values state (nth (floor (* r (length choices))) choices))))
           :region-start region-start :salt salt
           :repeat-each-pass repeat-each-pass))

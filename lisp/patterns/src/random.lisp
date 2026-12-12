@@ -163,7 +163,7 @@ Examples:
   (let ((v (coerce list 'simple-vector)))
     (when (zerop (length v))
       (error 'pattern-error :value list :detail "choose needs a non-empty list"))
-    (map nil #'check-value v)
+    (map-into v #'check-value v)
     (pmap (lambda (r) (svref v (floor (* r (length v)))))
           (rand :salt salt :repeat-each-pass repeat-each-pass))))
 
@@ -195,15 +195,18 @@ Examples:
   "Return P sampled N times per cycle, each sample at the midpoint of its
 slot. The events have wholes, the slots, so a continuous P becomes discrete.
 P is made a pattern by TO-PATTERN. A discrete P is sampled too: each slot
-takes the value of P at its midpoint.
+takes the value of P at its midpoint. A passage keeps its length, the slots
+cut at its end, unless N is a pattern: then the result is endless.
 
 Examples:
 (query (segment 2 saw) 0 4)
 => (#<EVENT 0.25d0 whole [0, 2) part [0, 2)> #<EVENT 0.75d0 whole [2, 4) part [2, 4)>)
 (mapcar #'event-value (query (segment 2 (seq 1 2 3)) 0 4))
 => (1 2 2 3)"
-  (combine (lambda (a b) (declare (ignore a)) b)
-           (fast n (pure nil)) p :structure :left))
+  (let* ((p (to-pattern p))
+         (result (combine (lambda (a b) (declare (ignore a)) b)
+                          (fast n (pure nil)) p :structure :left)))
+    (if (pattern-p n) result (keep-length result p))))
 
 (defun range (lo hi p)
   "Return P scaled from [0, 1) to [LO, HI): p * (hi - lo) + lo. LO and HI are
@@ -218,7 +221,7 @@ Examples:
 (mapcar #'event-value (query (range 1 3 (seq 0 1/2)) 0 4))
 => (1 2)"
   (if (or (pattern-p lo) (pattern-p hi))
-      (p+ (p* p (p- hi lo) :structure :left) lo :structure :left)
+      (!+ (!* p (!-! hi lo)) lo)
       (let ((width (- hi lo)))
         (pmap (lambda (v) (value-op #'+ (value-op #'* v width) lo)) p))))
 
@@ -239,7 +242,7 @@ midpoint of the event's whole (its part, if continuous)."
                                    (rand-at seed pass (/ (+ (or ws ps) (or we pe)) 2)
                                             salt))
                       (funcall emit ws we ps pe v))))))
-      nil (pattern-ordered p))
+      (length-meta (pattern-length p)) (pattern-ordered p))
      repeat-each-pass)))
 
 (defun degrade-by (x p &key (salt 0) repeat-each-pass)
@@ -279,14 +282,16 @@ REPEAT-EACH-PASS the whole result, FN's output included, repeats pass 0.
 
 Examples:
 (mapcar #'event-value
-        (query (sometimes-by 1/2 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 1/2 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 (mapcar #'event-value
-        (query (sometimes-by 9/10 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 9/10 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)"
-  (maybe-repeat (stack (degrade-by x p :salt salt)
-                       (funcall fn (undegrade-by x p :salt salt)))
-                repeat-each-pass))
+  (let ((p (to-pattern p)))
+    (maybe-repeat (keep-length (stack (degrade-by x p :salt salt)
+                                      (funcall fn (undegrade-by x p :salt salt)))
+                               p)
+                  repeat-each-pass)))
 
 (defmacro define-sometimes (name x doc)
   `(defun ,name (fn p &key (salt 0) repeat-each-pass)
@@ -299,7 +304,7 @@ SOMETIMES-BY with X = 1/2; SALT and REPEAT-EACH-PASS are as there.
 
 Examples:
 (mapcar #'event-value
-        (query (sometimes (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)")
 (define-sometimes often 3/4
   "Return P with FN applied to each event with probability 3/4. This is
@@ -307,7 +312,7 @@ SOMETIMES-BY with X = 3/4.
 
 Examples:
 (mapcar #'event-value
-        (query (often (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (often (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 104)")
 (define-sometimes rarely 1/4
   "Return P with FN applied to each event with probability 1/4. This is
@@ -315,7 +320,7 @@ SOMETIMES-BY with X = 1/4.
 
 Examples:
 (mapcar #'event-value
-        (query (rarely (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (rarely (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)")
 (define-sometimes almost-never 1/10
   "Return P with FN applied to each event with probability 1/10. This is
@@ -323,7 +328,7 @@ SOMETIMES-BY with X = 1/10.
 
 Examples:
 (mapcar #'event-value
-        (query (almost-never (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-never (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (1 2 3 4)")
 (define-sometimes almost-always 9/10
   "Return P with FN applied to each event with probability 9/10. This is
@@ -331,32 +336,36 @@ SOMETIMES-BY with X = 9/10.
 
 Examples:
 (mapcar #'event-value
-        (query (almost-always (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-always (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)")
 
 (defun some-cycles-by (x fn p &key (salt 0) repeat-each-pass)
   "Return P with FN applied to whole cycles: cycle n plays (FN P) when
 (rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P, and its result is made a pattern by TO-PATTERN. With
+called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length. With
 REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
 (mapcar #'event-value
-        (query (some-cycles-by 1/4 (lambda (p) (p+ p 100)) (pure 1)) 0 32))
+        (query (some-cycles-by 1/4 (lambda (p) (!+! p 100)) (pure 1)) 0 32))
 => (101 101 101 1 1 1 1 1)"
   (let* ((p (to-pattern p))
-         (q (to-pattern (funcall fn p))))
+         (q (to-pattern (funcall fn (drop-length p)))))
     (maybe-repeat
-     (%make-pattern
-      (lambda (start end ctx emit)
-        (let ((seed (context-seed ctx))
-              (pass (context-pass ctx)))
-          (map-cycles
-           (lambda (n s e)
-             (%query (if (< (rand-at seed pass (cycle-start ctx n) salt) x) q p)
-                     s e ctx emit))
-           ctx start end)))
-      nil (and (pattern-ordered p) (pattern-ordered q)))
+     (keep-length
+      (%make-pattern
+       (lambda (start end ctx emit)
+         (let ((seed (context-seed ctx))
+               (pass (context-pass ctx)))
+           (map-cycles
+            (lambda (n s e)
+              (%query (if (< (rand-at seed pass (cycle-start ctx n) salt) x) q p)
+                      s e ctx emit))
+            ctx start end)))
+       nil (and (pattern-ordered p) (pattern-ordered q)))
+      p)
      repeat-each-pass)))
 
 (setf (documentation 'saw 'variable)

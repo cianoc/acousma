@@ -353,6 +353,9 @@ note's end (half a beat after its onset) to the next onset."
   (let ((guide (repository-file "docs/guides/getting-started.md"))
         (readme (repository-file "lisp/patterns/README.md"))
         (wav-symbol nil))
+    ;; the guide reads under the nami-syntax readtable; the system is not a
+    ;; dependency of anything, so load it here
+    (asdf:load-system :nami-syntax)
     (nami-play::call-with-null-engine
      (lambda (server)
        (declare (ignore server))

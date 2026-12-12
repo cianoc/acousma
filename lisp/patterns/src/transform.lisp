@@ -37,15 +37,18 @@ zero-width span gives one call, for the cycle containing START."
 
 (defun per-cycle (p q chooser)
   "A pattern that plays Q in the cycles where (CHOOSER n) is true, else P. A
-cycle piece is queried whole, so wholes keep their extent."
-  (%make-pattern
-   (lambda (start end ctx emit)
-     (each-cycle-piece
-      (lambda (n s e)
-        (%query (if (funcall chooser n) q p) s e ctx emit))
-      ctx start end))
-   nil
-   (and (pattern-ordered p) (pattern-ordered q))))
+cycle piece is queried whole, so wholes keep their extent. A passage P keeps
+its length."
+  (keep-length
+   (%make-pattern
+    (lambda (start end ctx emit)
+      (each-cycle-piece
+       (lambda (n s e)
+         (%query (if (funcall chooser n) q p) s e ctx emit))
+       ctx start end))
+    nil
+    (and (pattern-ordered p) (pattern-ordered q)))
+   p))
 
 (defun with-source-shift (p amount start end ctx emit)
   "Query P over [START + AMOUNT, END + AMOUNT) and emit its events moved by
@@ -67,57 +70,111 @@ cycle."
 
 (defun select-by-position (p q pred)
   "The events of Q whose whole start (part start, if continuous) is in a cycle
-n at position pos for which (PRED n pos) is true, and the other events of P."
-  (%make-pattern
-   (lambda (start end ctx emit)
-     (%query q start end ctx
-             (lambda (ws we ps pe v)
-               (multiple-value-bind (n pos) (event-position ctx ws ps)
-                 (when (funcall pred n pos)
-                   (funcall emit ws we ps pe v)))))
-     (%query p start end ctx
-             (lambda (ws we ps pe v)
-               (multiple-value-bind (n pos) (event-position ctx ws ps)
-                 (unless (funcall pred n pos)
-                   (funcall emit ws we ps pe v))))))
-   nil nil))
+n at position pos for which (PRED n pos) is true, and the other events of P.
+A passage P keeps its length."
+  (keep-length
+   (%make-pattern
+    (lambda (start end ctx emit)
+      (%query q start end ctx
+              (lambda (ws we ps pe v)
+                (multiple-value-bind (n pos) (event-position ctx ws ps)
+                  (when (funcall pred n pos)
+                    (funcall emit ws we ps pe v)))))
+      (%query p start end ctx
+              (lambda (ws we ps pe v)
+                (multiple-value-bind (n pos) (event-position ctx ws ps)
+                  (unless (funcall pred n pos)
+                    (funcall emit ws we ps pe v))))))
+    nil nil)
+   p))
 
 ;;; Reflection and rotation
 
-(defun rev (p)
-  "Return P with each cycle played backwards. Wholes and parts are mirrored
-about the middle of the cycle. P is made a pattern by TO-PATTERN.
+(defun mirrored (p sum s e ctx emit)
+  "Query P over [SUM - E, SUM - S) and emit its events mirrored about SUM/2:
+a time t becomes SUM - t, so a whole or part [a, b) becomes [SUM - b, SUM - a)."
+  (%query p (- sum e) (- sum s) ctx
+          (lambda (ws we ps pe v)
+            (funcall emit
+                     (and we (- sum we)) (and ws (- sum ws))
+                     (- sum pe) (- sum ps) v))))
+
+(defun rev (p &key over)
+  "Return P played backwards. A passage is reversed whole: its wholes and parts
+are mirrored about the middle of the passage, and it keeps its length. An
+endless pattern has each cycle reversed, mirrored about the middle of the
+cycle; with OVER, a positive rational number of beats, each OVER-beat span
+from beat 0 is reversed instead. The result of an endless pattern is endless.
+OVER with a passage signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a
+float OVER TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
 Examples:
 (mapcar #'event-value (query (rev (seq 1 2 3)) 0 4))
 => (3 2 1)
 (mapcar #'event-value (query (rev (seq 1 (seq 2 3))) 0 4))
-=> (3 2 1)"
-  (let ((p (to-pattern p)))
-    (%make-pattern
-     (lambda (start end ctx emit)
-       (each-cycle-piece
-        (lambda (n s e)
-          (let ((sum (+ (cycle-start ctx n) (cycle-end ctx n))))
-            (%query p (- sum e) (- sum s) ctx
-                    (lambda (ws we ps pe v)
-                      (funcall emit
-                               (and we (- sum we)) (and ws (- sum ws))
-                               (- sum pe) (- sum ps) v)))))
-        ctx start end))
-     nil nil)))
+=> (3 2 1)
+(let ((p (rev (passage (seq 1 2) 3))))
+  (list (passage-length p) (query p 0 4)))
+=> (3 (#<EVENT 2 whole [0, 1) part [0, 1)> #<EVENT 1 whole [1, 3) part [1, 3)>))
+(mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4))) 0 8))
+=> (2 1 4 3)
+(mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4)) :over 8) 0 8))
+=> (4 3 2 1)
+(handler-case (rev (passage (seq 1 2) 4) :over 2)
+  (pattern-error () :signalled))
+=> :SIGNALLED"
+  (let* ((p (to-pattern p))
+         (length (pattern-length p)))
+    (when over
+      (when length
+        (error 'pattern-error
+               :value over
+               :detail "rev's :over applies only to an endless pattern; a passage is reversed whole"))
+      (check-time over)
+      (unless (plusp over)
+        (error 'bad-span :value over :detail "rev's :over must be a positive rational")))
+    (cond
+      (length
+       (%make-pattern
+        (lambda (start end ctx emit)
+          (let ((qs (max start 0))
+                (qe (min end length)))
+            (when (< qs qe)
+              (mirrored p length qs qe ctx emit))))
+        (length-meta length) nil))
+      (over
+       (%make-pattern
+        (lambda (start end ctx emit)
+          ;; Span j is [j OVER, (j + 1) OVER); a zero-width query samples the
+          ;; span containing START.
+          (loop for j = (floor start over) then (1+ j)
+                for from = (* j over)
+                for to = (+ from over)
+                do (mirrored p (+ from to) (max start from) (min end to) ctx emit)
+                while (< to end)))
+        nil nil))
+      (t
+       (%make-pattern
+        (lambda (start end ctx emit)
+          (each-cycle-piece
+           (lambda (n s e)
+             (mirrored p (+ (cycle-start ctx n) (cycle-end ctx n)) s e ctx emit))
+           ctx start end))
+        nil nil)))))
 
 (defun iter-by (n p direction what)
   (check-count n what)
   (let ((p (to-pattern p)))
-    (%make-pattern
-     (lambda (start end ctx emit)
-       (each-cycle-piece
-        (lambda (c s e)
-          (with-source-shift p (* direction (cycle-length-of ctx c) (/ (mod c n) n))
-                             s e ctx emit))
-        ctx start end))
-     nil (pattern-ordered p))))
+    (keep-length
+     (%make-pattern
+      (lambda (start end ctx emit)
+        (each-cycle-piece
+         (lambda (c s e)
+           (with-source-shift p (* direction (cycle-length-of ctx c) (/ (mod c n) n))
+                              s e ctx emit))
+         ctx start end))
+      nil (pattern-ordered p))
+     p)))
 
 (defun iter (n p)
   "Return P with cycle c starting (mod c N)/N of a cycle later in the
@@ -145,8 +202,9 @@ Examples:
 
 (defun every-n (n fn p &key (offset 0))
   "Return P with FN applied to it in the cycles c where (mod (- c OFFSET) N)
-is 0. FN is called once, with P, and its result is made a pattern by
-TO-PATTERN. N must be a positive integer and OFFSET an integer, else
+is 0. FN is called once, with P (a passage without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a passage
+keeps its length. N must be a positive integer and OFFSET an integer, else
 PATTERN-ERROR is signalled.
 
 Examples:
@@ -157,24 +215,27 @@ Examples:
   (check-count n "every-n")
   (check-integer offset "every-n offset")
   (let ((p (to-pattern p)))
-    (per-cycle p (to-pattern (funcall fn p))
+    (per-cycle p (to-pattern (funcall fn (drop-length p)))
                (lambda (c) (zerop (mod (- c offset) n))))))
 
 (defun when-cycle (pred fn p)
   "Return P with FN applied to it in the cycles c where (PRED c) is true. PRED
-takes the cycle number, an integer. FN is called
-once, with P, and its result is made a pattern by TO-PATTERN.
+takes the cycle number, an integer. FN is called once, with P (a passage
+without its length, so FN works cycle by cycle), and its result is made a
+pattern by TO-PATTERN; a passage keeps its length.
 
 Examples:
 (mapcar #'event-value (query (when-cycle #'oddp #'rev (seq 1 2)) 0 12))
 => (1 2 2 1 1 2)"
   (let ((p (to-pattern p)))
-    (per-cycle p (to-pattern (funcall fn p)) pred)))
+    (per-cycle p (to-pattern (funcall fn (drop-length p))) pred)))
 
 (defun whenmod (a b fn p)
   "Return P with FN applied to it in the cycles c where (mod c A) >= B. A
 must be a positive integer and B an integer, else PATTERN-ERROR is signalled.
-FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+FN is called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length.
 
 Examples:
 (mapcar #'event-value (query (whenmod 4 2 #'rev (seq 1 2)) 0 16))
@@ -182,21 +243,27 @@ Examples:
   (check-count a "whenmod")
   (check-integer b "whenmod")
   (let ((p (to-pattern p)))
-    (per-cycle p (to-pattern (funcall fn p))
+    (per-cycle p (to-pattern (funcall fn (drop-length p)))
                (lambda (c) (>= (mod c a) b)))))
 
 (defun palindrome (p)
-  "Return P in even cycles and (rev P) in odd ones. Cycle c plays source cycle
-c, so a pattern that varies by cycle plays its own cycles in order. For such
-patterns this differs from Tidal's slowcat-based code, which plays source
-cycle (floor c 2) in both; it matches Tidal's documentation of palindrome and
-Strudel's palindrome.
+  "Return the passage P followed by (rev P), the whole passage backwards, as a
+passage of twice the length. An endless P plays P in even cycles and (rev P)
+in odd ones. Cycle c plays source cycle c, so a pattern that varies by cycle
+plays its own cycles in order. For such patterns this differs from Tidal's
+slowcat-based code, which plays source cycle (floor c 2) in both; it matches
+Tidal's documentation of palindrome and Strudel's palindrome.
 
 Examples:
 (mapcar #'event-value (query (palindrome (seq 1 2 3)) 0 12))
-=> (1 2 3 3 2 1 1 2 3)"
+=> (1 2 3 3 2 1 1 2 3)
+(let ((p (palindrome (passage (seq 1 2 3 4) 4))))
+  (list (passage-length p) (mapcar #'event-value (query p 0 8))))
+=> (8 (1 2 3 4 4 3 2 1))"
   (let ((p (to-pattern p)))
-    (per-cycle p (rev p) #'oddp)))
+    (if (pattern-length p)
+        (then p (rev p))
+        (per-cycle p (rev p) #'oddp))))
 
 ;;; Layering
 
@@ -206,24 +273,27 @@ is made a pattern by TO-PATTERN.
 
 Examples:
 (mapcar #'event-value
-        (query (superimpose (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (superimpose (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 11 2 12)"
   (let ((p (to-pattern p)))
-    (stack p (to-pattern (funcall fn p)))))
+    (keep-length (stack p (to-pattern (funcall fn p))) p)))
 
 (defun off (amount fn p)
   "Return P stacked with (FN (shift AMOUNT P)): the copy moved later by
 AMOUNT beats, a rational or a pattern of them, before FN is applied. FN is
 called once, with the shifted pattern. Events of the shifted copy that began
-before the query span show with their parts clipped to it.
+before the query span show with their parts clipped to it. A passage P keeps
+its length, the copy cut at its end, unless AMOUNT is a pattern: then the
+result is endless.
 
 Examples:
 (query (off 1/2 #'identity (pure :a)) 0 4)
 => (#<EVENT :A whole [-7/2, 1/2) part [0, 1/2)> #<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :A whole [1/2, 9/2) part [1/2, 4)>)
 (mapcar #'event-value
-        (query (off 1 (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (off 1 (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 12 11 2 12)"
-  (superimpose (lambda (q) (funcall fn (shift amount q))) p))
+  (let ((result (superimpose (lambda (q) (funcall fn (shift amount q))) p)))
+    (if (pattern-p amount) (drop-length result) result)))
 
 ;;; Subdividing
 
@@ -231,7 +301,8 @@ Examples:
   "Return P with each event repeated N times within its whole, as N equal
 events. N is a positive integer or a pattern of them, applied with an inner
 BIND; any other N signals PATTERN-ERROR. A continuous event is left as it
-is. P is made a pattern by TO-PATTERN.
+is. P is made a pattern by TO-PATTERN. A passage keeps its length, unless N is
+a pattern: then the result is endless.
 
 Examples:
 (query (ply 2 (seq 1 2)) 0 4)
@@ -266,7 +337,7 @@ Examples:
                                          (and (= ps pe) (<= sub-start ps)
                                               (< ps sub-end)))
                                  (funcall emit sub-start sub-end lo hi v)))))))))
-         nil nil))))
+         (length-meta (pattern-length p)) nil))))
 
 (defun linger (fraction p)
   "Return P with the first FRACTION of each cycle repeated to fill it; a
@@ -286,22 +357,24 @@ Examples:
     (error 'bad-span :value fraction
                      :detail "linger needs a nonzero fraction between -1 and 1"))
   (let ((p (to-pattern p)))
-    (%make-pattern
-     (lambda (start end ctx emit)
-       (each-cycle-piece
-        (lambda (n s e)
-          (let* ((cs (cycle-start ctx n))
-                 (ce (cycle-end ctx n))
-                 (len (* (abs fraction) (- ce cs)))
-                 (from (if (minusp fraction) (- ce len) cs)))
-            (loop for k = (floor (- s cs) len) then (1+ k)
-                  for rep-start = (+ cs (* k len))
-                  for rep-end = (+ rep-start len)
-                  do (with-source-shift p (- from rep-start)
-                       (max s rep-start) (min e rep-end) ctx emit)
-                  while (< rep-end e))))
-        ctx start end))
-     nil nil)))
+    (keep-length
+     (%make-pattern
+      (lambda (start end ctx emit)
+        (each-cycle-piece
+         (lambda (n s e)
+           (let* ((cs (cycle-start ctx n))
+                  (ce (cycle-end ctx n))
+                  (len (* (abs fraction) (- ce cs)))
+                  (from (if (minusp fraction) (- ce len) cs)))
+             (loop for k = (floor (- s cs) len) then (1+ k)
+                   for rep-start = (+ cs (* k len))
+                   for rep-end = (+ rep-start len)
+                   do (with-source-shift p (- from rep-start)
+                        (max s rep-start) (min e rep-end) ctx emit)
+                   while (< rep-end e))))
+         ctx start end))
+      nil nil)
+     p)))
 
 ;;; Applying a function to part of a cycle
 
@@ -309,16 +382,18 @@ Examples:
   "Return P with FN applied to the events whose whole starts at a position
 in the cycle within [START, END), given as fractions of a cycle (rationals);
 the other events are unchanged. For a continuous event the part start counts.
-FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+FN is called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length.
 
 Examples:
 (mapcar #'event-value
-        (query (within 1/2 1 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 4))
+        (query (within 1/2 1 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 4))
 => (1 2 13 14)"
   (check-time start)
   (check-time end)
   (let ((p (to-pattern p)))
-    (select-by-position p (to-pattern (funcall fn p))
+    (select-by-position p (to-pattern (funcall fn (drop-length p)))
                         (lambda (n pos)
                           (declare (ignore n))
                           (and (<= start pos) (< pos end))))))
@@ -326,16 +401,17 @@ Examples:
 (defun chunk (n fn p)
   "Return P with FN applied, in cycle c, to the (mod c N)-th of N equal parts
 of the cycle, from 0, chosen by whole start. N must be a positive integer,
-else PATTERN-ERROR is signalled. FN is called once, with P, and its result is
-made a pattern by TO-PATTERN.
+else PATTERN-ERROR is signalled. FN is called once, with P (a passage without
+its length, so FN works cycle by cycle), and its result is made a pattern by
+TO-PATTERN; a passage keeps its length.
 
 Examples:
 (mapcar #'event-value
-        (query (chunk 4 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 16))
+        (query (chunk 4 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 16))
 => (11 2 3 4 1 12 3 4 1 2 13 4 1 2 3 14)"
   (check-count n "chunk")
   (let ((p (to-pattern p)))
-    (select-by-position p (to-pattern (funcall fn p))
+    (select-by-position p (to-pattern (funcall fn (drop-length p)))
                         (lambda (c pos)
                           (= (floor (* pos n)) (mod c n))))))
 
@@ -364,16 +440,19 @@ the cycle moved later by AMOUNT, a fraction of a slice (a rational or a
 pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
 an Nth of the context's cycle, whatever its length. N must be a positive
 integer. A moved event can start in the next slice, and the moved copy of the
-last event of the previous cycle can appear at the start of the span.
+last event of the previous cycle can appear at the start of the span. A
+passage keeps its length, an event moved past its end cut there, unless
+AMOUNT is a pattern: then the result is endless.
 
 Examples:
 (mapcar #'event-whole-start
         (remove-if-not #'event-onset-p
                        (query (swing-by 1/3 4 (seq 1 2 3 4 5 6 7 8)) 0 4)))
 => (0 5/6 1 11/6 2 17/6 3 23/6)"
-  (inside n (lambda (q)
-              (within 1/2 1 (lambda (r) (shift-by-cycles amount r)) q))
-          p))
+  (let ((result (inside n (lambda (q)
+                            (within 1/2 1 (lambda (r) (shift-by-cycles amount r)) q))
+                        p)))
+    (if (pattern-p amount) (drop-length result) result)))
 
 ;;; Fields
 
@@ -382,7 +461,7 @@ Examples:
 in every value. Every value must be a fields map, else FIELDS-ERROR is
 signalled when the pattern is queried. A float AMOUNT signals
 TIME-NOT-RATIONAL. The events of P do not move; the renderer applies the
-nudge.
+nudge. A passage keeps its length.
 
 Examples:
 (query (nudge 1/8 (seq (fields :note 60) (fields :note 62))) 0 4)

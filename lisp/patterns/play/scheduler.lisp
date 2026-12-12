@@ -25,6 +25,11 @@ Examples:
   *lookahead*
   => 1/5")
 
+(defconstant +stall-lookaheads+ 4
+  "How many lookaheads behind its clock the scheduler may fall before a step
+is a stall: a step whose horizon is more than this many lookaheads (4/5 s at
+the default 1/5) before its clock reading skips ahead (see SCHEDULER-STEP).")
+
 (defvar *tick* 1/50
   "The time between the scheduler's steps, in seconds (an exact rational):
 1/50 by default. A scheduler reads it when it starts.
@@ -45,6 +50,10 @@ its late counts can still be read.")
   "Serialises starting and shutting down the global scheduler. It is taken
 recursively, so a pattern function run by PLAY-PATTERN's trial may call the
 public API.")
+
+(defvar *in-scheduler-thread* nil
+  "The scheduler whose thread is running, bound in that thread, or NIL. A
+PLAY-PATTERN called there (by a pattern function) never starts a scheduler.")
 
 (defvar *join-timeout* 5
   "How long SHUTDOWN-SCHEDULER waits for the scheduler's thread to finish, in
@@ -73,6 +82,7 @@ so beat times never hold a float or an enormous denominator."
   (players (make-player-table))
   (built (make-hash-table :test 'eq))    ; instrument -> t, or :failed if its build failed
   (late 0) (dropped 0)
+  (stalled-beats 0) (stalled-seconds 0)  ; the spans stalls skipped, summed
   (engine-late 0 :type sb-ext:word)      ; incremented atomically by the hook
   (min-margin nil)                       ; smallest send margin since the reset
   (sent-on-time (make-hash-table))       ; note id -> onset, for engine :LATE
@@ -107,11 +117,6 @@ the thread is alive; else NIL."
          s)))
 
 ;;; Building instruments
-
-(defun safe-log (log key condition player)
-  "Logs CONDITION, never signalling: a failing log must not stop the loop."
-  (handler-case (log-error log key condition :player player)
-    (error () nil)))
 
 (defun ensure-built (scheduler instrument &key retry-failed)
   "Builds INSTRUMENT on the scheduler's backend unless it was built before,
@@ -156,12 +161,10 @@ instrument is built again, and a success clears the :FAILED mark."
 (defmethod backend-now ((b checked-backend))
   (clock-seconds (backend-now (scheduler-backend (checked-scheduler b)))))
 
-(defmethod backend-build ((b checked-backend) instrument)
-  (ensure-built (checked-scheduler b) instrument))
-
 (defmethod backend-note ((b checked-backend) instrument args onset end)
   (let ((s (checked-scheduler b)))
-    (ensure-built s instrument)
+    (handler-bind ((error (lambda (c) (setf *note-build-error* c))))
+      (ensure-built s instrument))
     (let ((now (backend-now b)))
       (if (> (- now onset) (scheduler-lookahead s))
           (progn (incf (checked-dropped b))
@@ -190,6 +193,15 @@ caller holds SCHEDULER's lock."
 
 ;;; Stepping
 
+(defun log-stall (scheduler seconds from to)
+  "Logs a stall that skipped SECONDS, the beats [FROM, TO), on SCHEDULER's
+log under the key (:SCHEDULER :STALL). Never signals."
+  (safe-log (scheduler-log scheduler) (list :scheduler :stall)
+            (make-condition 'simple-warning
+                            :format-control "stalled ~,1F s; skipped beats ~A–~A"
+                            :format-arguments (list seconds from to))
+            :scheduler))
+
 (defun scheduler-step (scheduler)
   "Renders SCHEDULER's next window live: from its horizon to the beat at the
 backend's time now plus the lookahead, then moves the horizon there. A clock
@@ -200,21 +212,54 @@ in the past is not sent and is counted dropped (exactly one lookahead is
 late). The smallest margin (onset - lead - now) of the notes sent is kept
 for LATE-COUNT. Notes sent on time are remembered by id until their onset is
 more than a second before a step's now, so that an engine :LATE for one
-counts it late. Errors in patterns, events or the
-backend are logged; ENGINE-GONE is signalled. Returns the number of notes
-sent, the window's start and its end (the new horizon)."
+counts it late.
+
+A step whose horizon is more than +STALL-LOOKAHEADS+ lookaheads (4/5 s at the
+default 1/5) before its clock reading is a stall (the computer slept, or a
+pattern function stopped in the debugger): it skips ahead. The horizon moves to
+the beat at that reading, on the same transport, so every player stays on its
+beat grid, and the window from there is rendered as usual; the skipped span is
+never queried (every note in it would be dropped, or sent late, anyway), and
+none of its notes counts as late or dropped. The span is added to the stall
+totals that LATE-COUNT returns, in beats and in seconds, and one line,
+\"stalled X s; skipped beats A–B\", is logged under the key (:SCHEDULER
+:STALL); the line is rate-limited like other log lines, but the totals stay
+exact. A replacement whose swap beat falls in the span has taken
+over after the step. Errors in patterns, events or the backend are logged;
+ENGINE-GONE is signalled. Returns the number of notes sent, the window's start
+and its end (the new horizon).
+
+Examples:
+  (let* ((backend (make-recording-backend))
+         (s (make-scheduler backend :log (make-rate-limited-log
+                                          :stream (make-broadcast-stream)))))
+    (setf (backend-now backend) 10)
+    (multiple-value-list (scheduler-step s)))
+  => (0 98/5 20)"
   (let ((now (clock-seconds (backend-now (scheduler-backend scheduler)))))
-    (multiple-value-bind (from to transport players)
+    (multiple-value-bind (from to transport players stall)
         (with-scheduler-lock (scheduler)
           (let* ((from (scheduler-horizon scheduler))
                  (transport (scheduler-transport scheduler))
-                 (to (max from (seconds->beat transport
-                                              (+ now (scheduler-lookahead scheduler))))))
-            (setf (scheduler-horizon scheduler) to)
-            (values from to transport
-                    (when (< from to)
-                      (mapcar #'snapshot-player
-                              (player-list (scheduler-players scheduler)))))))
+                 (lookahead (scheduler-lookahead scheduler))
+                 (stall nil))
+            (let ((behind (- now (beat->seconds transport from))))
+              (when (> behind (* +stall-lookaheads+ lookahead))
+                ;; A stall: skip to the beat at now, on the same transport.
+                (let ((beat (seconds->beat transport now)))
+                  (setf stall (list behind from beat))
+                  (incf (scheduler-stalled-beats scheduler) (- beat from))
+                  (incf (scheduler-stalled-seconds scheduler) behind)
+                  (setf from beat))))
+            (let ((to (max from (seconds->beat transport (+ now lookahead)))))
+              (setf (scheduler-horizon scheduler) to)
+              (values from to transport
+                      (when (< from to)
+                        (mapcar #'snapshot-player
+                                (player-list (scheduler-players scheduler))))
+                      stall))))
+      (when stall
+        (apply #'log-stall scheduler stall))
       (if (= from to)
           (values 0 from to)
           (let* ((backend (make-instance 'checked-backend :scheduler scheduler))
@@ -265,7 +310,10 @@ it (a later :LATE for the same node, its free's, counts in ENGINE-LATE only)."
   "The engine client's notification hook as it was when nami-play loaded: its
 default hook, which prints each notification. While the scheduler runs, :LATE
 and :ERROR notifications go to the scheduler's log and are not passed on to
-it (a previous hook that is any other function still gets them).")
+it (a previous hook that is any other function still gets them). It is
+captured at load time, so a hook the user set before loading nami-play is
+taken for the default: while the scheduler runs, it gets no :LATE or :ERROR
+notifications.")
 
 (defun handle-notification (scheduler notification chain)
   "Handles a :LATE or :ERROR NOTIFICATION for SCHEDULER's hook, on the
@@ -382,10 +430,13 @@ is user-interactive); elsewhere NIL."
 with a log line; any other error is logged and the loop goes on; a serious
 condition that is not an error (a STORAGE-CONDITION, an interactive
 interrupt) is logged and stops it, rather than leaving the thread in the
-debugger. However it ends, the notification hook is restored. On macOS it
+debugger. However it ends, the notification hook is restored. It binds
+*IN-SCHEDULER-THREAD* to SCHEDULER, so a pattern function's PLAY-PATTERN never
+starts a scheduler from this thread. On macOS it
 first raises its thread's quality of service (RAISE-THREAD-PRIORITY),
 logging a warning if that fails."
-  (let ((log (scheduler-log scheduler)))
+  (let ((log (scheduler-log scheduler))
+        (*in-scheduler-thread* scheduler))
     (unwind-protect
          (progn
            #+darwin
@@ -432,13 +483,23 @@ notes late. Returns SCHEDULER."
   (declare (ignore lookahead tick log bpm))
   (launch-scheduler (apply #'make-scheduler backend args)))
 
+(defun mark-stopping (scheduler)
+  "Restores the notification hook, then marks SCHEDULER stopped, without
+waiting for its thread. Idempotent. The hook goes first, as in
+FINISH-SCHEDULER: once the scheduler is marked stopped, PLAY-PATTERN may start
+a new one."
+  (uninstall-hook scheduler)
+  (with-scheduler-lock (scheduler)
+    (setf (scheduler-stopping scheduler) t)))
+
 (defun stop-scheduler (scheduler)
   "Stops SCHEDULER, joins its thread (unless called from it) and restores the
 notification hook. Idempotent. The join waits at most *JOIN-TIMEOUT* seconds;
 on a timeout a warning is logged and the thread is left to finish its step,
-after which it sees that it is stopped and exits."
-  (with-scheduler-lock (scheduler)
-    (setf (scheduler-stopping scheduler) t))
+after which it sees that it is stopped and exits. Hold no lock the thread may
+wait for (the API lock: a pattern function may call PLAY-PATTERN) while
+calling it."
+  (mark-stopping scheduler)
   (let ((thread (scheduler-thread scheduler)))
     (when (and thread (not (eq thread sb-thread:*current-thread*)))
       (sb-thread:join-thread thread :default nil :timeout *join-timeout*)

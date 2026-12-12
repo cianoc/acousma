@@ -19,11 +19,22 @@
         while (< a to)
         sum (nami-play::render-window table a b transport backend log :live live)))
 
+(defun test-scheduler (&optional (log (quiet-log)))
+  "A manual scheduler on a recording backend, never launched, logging to LOG."
+  (nami-play::make-scheduler (make-recording-backend) :log log :bpm 120))
+
+(defun replace-at (scheduler name pattern horizon)
+  "Plays PATTERN as player NAME on SCHEDULER through PLAY-PATTERN's own path
+(PLAY-ON), with the horizon, the first beat not yet sent, at HORIZON. Returns
+PLAY-ON's values."
+  (setf (nami-play::scheduler-horizon scheduler) horizon)
+  (nami-play::play-on scheduler name pattern))
+
 (defun table-with (&rest names-and-patterns)
-  (let ((table (nami-play::make-player-table)))
+  (let ((s (test-scheduler)))
     (loop for (name pattern) on names-and-patterns by #'cddr
-          do (nami-play::replace-player table name pattern 0 :log (quiet-log)))
-    table))
+          do (replace-at s name pattern 0))
+    (nami-play::scheduler-players s)))
 
 (defun install (table name current)
   "Installs a player directly, for patterns that would fail their trial."
@@ -60,18 +71,19 @@
 
 (define-test swap
   :parent nami-play/tests
-  (let* ((table (nami-play::make-player-table))
-         (log (quiet-log))
+  (let* ((log (quiet-log))
+         (s (test-scheduler log))
+         (table (nami-play::scheduler-players s))
          (tr (make-transport))
          (backend (make-recording-backend))
          (a (nami-patterns:fast 2 (tone 1)))
          (b (nami-patterns:fast 8 (tone 2))))
-    (nami-play::replace-player table 'p a 0 :log log)
+    (replace-at s 'p a 0)
     ;; Seven windows of 3/4 reach 21/4: the horizon is the first beat not sent.
     (render-in-windows table 0 21/4 3/4 tr backend log)
     (let ((sent (recording-notes backend)))
       (is equal '(0 1 2) (onsets backend))
-      (multiple-value-bind (state at) (nami-play::replace-player table 'p b 21/4 :log log)
+      (multiple-value-bind (state at) (replace-at s 'p b 21/4)
         (is eq :scheduled state)
         (is = 8 at))
       (render-in-windows table 21/4 12 3/4 tr backend log)
@@ -88,13 +100,15 @@
 
 (define-test trial-fails
   :parent nami-play/tests
-  (let* ((table (nami-play::make-player-table))
-         (log (quiet-log))
+  (let* ((log (quiet-log))
+         (s (test-scheduler log))
+         (table (nami-play::scheduler-players s))
          (backend (make-recording-backend)))
-    (nami-play::replace-player table 'p (nami-patterns:fast 2 (tone 1)) 0 :log log)
-    (multiple-value-bind (state condition)
-        (nami-play::replace-player table 'p (boom) 4 :log log)
+    (replace-at s 'p (nami-patterns:fast 2 (tone 1)) 0)
+    (multiple-value-bind (state swap condition)
+        (replace-at s 'p (boom) 4)
       (is eq :kept state)
+      (is eq nil swap)
       (true (typep condition 'error)))
     (is = 1 (length (log-counts log)))
     (is = 1 (cdr (first (log-counts log))))
@@ -102,7 +116,7 @@
     (is = 4 (render-in-windows table 0 8 1 (make-transport) backend log))
     (is equal '(1 1 1 1) (freqs backend))
     ;; A new name whose trial fails is not added.
-    (nami-play::replace-player table 'q (boom) 0 :log log)
+    (replace-at s 'q (boom) 0)
     (is = 1 (hash-table-count table))))
 
 (define-test tempo-seam
@@ -165,6 +179,49 @@
       (fail (nami-play::render-window bad 0 4 (make-transport) backend log)
             'nami-patterns:pattern-function-error))))
 
+;;; final review I-2: a query error's key holds nothing that changes from one
+;;; window to the next, so live windows share one key with the full count.
+(define-test query-error-key-stable
+  :parent nami-play/tests
+  (flet ((one-key (pattern windows key)
+           (let ((log (quiet-log))
+                 (table (nami-play::make-player-table)))
+             (install table 'p pattern)
+             ;; Sixteen live windows of one beat each.
+             (render-in-windows table 0 16 1 (make-transport) (make-recording-backend)
+                                log :live t)
+             (is = 1 (length (log-counts log)))
+             (is equal key (car (first (log-counts log))))
+             (is = windows (cdr (first (log-counts log)))))))
+    ;; A pattern function that fails from cycle 1 on, with a different message
+    ;; each cycle: twelve windows fail, each with its own span.
+    (one-key (nami-patterns:pmap (lambda (n)
+                                   (if (>= n 1) (error "boom in cycle ~D" n) (tone 1)))
+                                 (nami-patterns:cycle-number))
+             12
+             '(p nami-patterns:pattern-function-error simple-error))
+    ;; A merge with values that are not fields maps, different in each cycle.
+    (one-key (nami-patterns:!> (tone 1) (nami-patterns:pmap #'1+ (nami-patterns:cycle-number)))
+             16
+             (list 'p 'nami-patterns:fields-error
+                   (nami-patterns:pattern-error-detail
+                    (handler-case (nami-patterns:query (nami-patterns:!> (tone 1) 5) 0 1)
+                      (nami-patterns:fields-error (c) c)))))
+    ;; Arithmetic on values that differ in each cycle.
+    (one-key (nami-patterns:!+ (nami-patterns:pure "x")
+                               (nami-patterns:pmap #'1+ (nami-patterns:cycle-number)))
+             16
+             (list 'p 'nami-patterns:fields-error
+                   (nami-patterns:pattern-error-detail
+                    (handler-case (nami-patterns:query (nami-patterns:!+ "x" 5) 0 1)
+                      (nami-patterns:fields-error (c) c))))))
+  ;; The value stays in the condition and in its report.
+  (let ((c (handler-case (nami-patterns:query (nami-patterns:!> (tone 1) 5) 0 1)
+             (nami-patterns:fields-error (c) c))))
+    (is eql 5 (nami-patterns:offending-value c))
+    (true (search "5" (princ-to-string c)))
+    (false (search "5" (nami-patterns:pattern-error-detail c)))))
+
 (define-test bad-event-key-stable
   :parent nami-play/tests
   (let ((log (quiet-log))
@@ -173,7 +230,42 @@
     (is = 0 (render-in-windows table 0 16 4 (make-transport) (make-recording-backend)
                                log :live t))
     (is = 1 (length (log-counts log)))
-    (is = 4 (cdr (first (log-counts log))))))
+    (is = 4 (cdr (first (log-counts log)))))
+  ;; Distinct bad values share one key, so the rate limit holds and the log's
+  ;; table does not grow with them: values that are not fields maps,
+  ;; non-numeric and non-positive fields, and instruments that are not
+  ;; symbols. Four windows of one cycle each: every event is counted.
+  (flet ((one-key (pattern events)
+           (let ((log (quiet-log))
+                 (table (nami-play::make-player-table)))
+             (install table 'p pattern)
+             (is = 0 (render-in-windows table 0 16 4 (make-transport)
+                                        (make-recording-backend) log :live t))
+             (is = 1 (length (log-counts log)))
+             (is = events (cdr (first (log-counts log))))))
+         (eight (make-value)
+           ;; Eight events a cycle, each with a different bad value.
+           (apply #'nami-patterns:seq (loop for i from 1 to 8 collect (funcall make-value i)))))
+    (one-key (apply #'nami-patterns:seq (loop for i from 1 to 16 collect i)) 64)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument 'sine
+                                                      :freq (format nil "~D" i))))
+             32)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument 'sine
+                                                      :legato (format nil "~D" i))))
+             32)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument 'sine :legato (- i))))
+             32)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument (format nil "~D" i))))
+             32))
+  ;; The value stays in the condition and in its report.
+  (let ((c (handler-case (event-notes (nami-patterns:make-event
+                                       :whole-start 0 :whole-end 1
+                                       :part-start 0 :part-end 1
+                                       :value (nami-patterns:fields :instrument 'sine :freq "x"))
+                                      (make-transport))
+             (bad-event (c) c))))
+    (is equal "x" (nami-patterns:offending-value c))
+    (true (search "\"x\"" (princ-to-string c)))))
 
 (define-test empty-and-reversed-windows
   :parent nami-play/tests
@@ -189,3 +281,37 @@
           'nami-patterns:bad-span)
     (is = 0 (length (log-counts log)))
     (is = 0 (length (recording-notes backend)))))
+
+(define-test live-errors-survive-a-dead-log
+  :parent nami-play/tests
+  ;; A log whose stream fails must not abort the window: a query error and a
+  ;; note error are each logged (the log fails) and the rest is sent.
+  (let* ((stream (make-string-output-stream))
+         (log (progn (close stream) (make-rate-limited-log :stream stream)))
+         (table (nami-play::make-player-table))
+         (backend (make-recording-backend)))
+    (install table 'q (boom))
+    (install table 'n (nami-patterns:seq (nami-patterns:fields :freq 5) (tone 2)))
+    (install table 'g (tone 3))
+    (is = 2 (nami-play::render-window table 0 4 (make-transport) backend log :live t))
+    (is equal '(2 3) (sort (freqs backend) #'<))))
+
+(defclass numbered-failure-backend (recording-backend)
+  ((n :initform 0 :accessor failure-count))
+  (:documentation "A backend whose every note fails with a report that holds
+a fresh request number, as the engine client's send errors do."))
+
+(defmethod backend-note ((b numbered-failure-backend) instrument args onset end)
+  (declare (ignore instrument args onset end))
+  (error "ac_send failed for request ~D" (incf (failure-count b))))
+
+(define-test backend-error-key-stable
+  :parent nami-play/tests
+  ;; Backend errors that differ only in their report share one key.
+  (let ((log (quiet-log))
+        (table (nami-play::make-player-table))
+        (backend (make-instance 'numbered-failure-backend)))
+    (install table 'p (nami-patterns:fast 2 (tone 1)))
+    (is = 0 (nami-play::render-window table 0 4 (make-transport) backend log :live t))
+    (is = 2 (failure-count backend))
+    (is equal '(((p simple-error) . 2)) (log-counts log))))

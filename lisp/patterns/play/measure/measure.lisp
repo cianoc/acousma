@@ -7,7 +7,9 @@
 ;;;; the lookahead or more (approved by the user, 2026-12-06). NOTE-COST-RUN
 ;;;; measures what one note costs the engine backend to send, and
 ;;;; CHECK-NOTE-COST-REPORT fails it at a mean of 0.05 ms or 16 KB a note or
-;;;; more (approved by the user, 2026-12-09; outside CI).
+;;;; more (approved by the user, 2026-12-09; outside CI). STALL-RUN measures
+;;;; the first scheduler step after an hour's stall, with no engine; it only
+;;;; reports.
 
 (defpackage #:nami-play/measure
   (:use #:cl #:nami-patterns)
@@ -17,7 +19,7 @@
   (:import-from #:nami-play #:backend-now #:backend-build #:backend-note
                 #:engine-backend #:make-engine-backend)
   (:export #:gc-pause-run #:check-gc-report #:note-cost-run #:check-note-cost-report
-           #:memory-run))
+           #:memory-run #:stall-run))
 (in-package #:nami-play/measure)
 
 (engine:defsynth nami-measure-tone ((freq 440) (amp 1/10))
@@ -226,7 +228,9 @@ dense pattern begins (up to a cycle after the call): the run waits until the
 engine's clock reaches that beat (for at most 10 real seconds; the :NULL
 clock never does), then resets the late counts and the note count, starts
 recording GCs, and runs for SECONDS. If a scheduler is already running,
-GC-PAUSE-RUN refuses with PLAY-ERROR rather than stopping it.
+GC-PAUSE-RUN refuses with PLAY-ERROR rather than stopping it. The engine it
+boots becomes the engine client's *SERVER*, and quitting it at the end leaves
+*SERVER* NIL, even if another server was running before.
 
 Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS
 collections seen, :WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in
@@ -416,7 +420,8 @@ Examples:
   "Measures what one note costs to send through the engine backend's
 BACKEND-NOTE (the engine client's PLAY at the onset and FREE at the end; not
 the scheduler's own checks around it), on a freshly booted :NULL engine (no
-audio device).
+audio device). That engine becomes the engine client's *SERVER*, and quitting
+it at the end leaves *SERVER* NIL, even if another server was running before.
 Notes go out in segments of SEGMENT, one a millisecond, onsets as exact
 rationals starting a little ahead of the engine's clock, each freed half a
 millisecond after its onset; after each segment the engine renders past it
@@ -639,3 +644,96 @@ Examples:
                                     (if loop (list loop) (list nil '(0 . 16)))))))
     (unless quiet (print-memory-report report))
     report))
+
+;;; The first step after a stall
+;;;
+;;; A stall skips the missed span without querying it (SCHEDULER-STEP), but a
+;;; generator still steps through every onset it missed when it is next
+;;; queried, so the first window after a long stall can cost far more than
+;;; usual, more the denser the pattern.
+
+(defclass manual-counting-backend (discarding-backend)
+  ((now :initform 0 :accessor manual-now))
+  (:documentation "A backend that counts and drops every note, with a manual
+clock (MANUAL-NOW) and a lead of 0: no engine and no audio device."))
+
+(defmethod backend-now ((b manual-counting-backend)) (manual-now b))
+(defmethod nami-play:backend-lead ((b manual-counting-backend)) 0)
+
+(defun stall-pattern (events-per-second)
+  "A stepped generator, WALK, over EVENTS-PER-SECOND onsets a second at
++BPM+, as GC-PAUSE-RUN builds its density."
+  (pmap (lambda (v) (fields :instrument 'nami-measure-tone :freq (+ 200 (* 10 v))))
+        (walk (fast (* events-per-second (/ (* 4 60) +bpm+)) (pure :x))
+              :start 12 :max-step 2 :low 0 :high 24)))
+
+(defun one-stall-run (events-per-second gap lookahead quiet)
+  (let* ((log (nami-play:make-rate-limited-log
+               :stream (if quiet (make-broadcast-stream) *standard-output*)))
+         (backend (make-instance 'manual-counting-backend))
+         (s (nami-play::make-scheduler backend :lookahead lookahead :bpm +bpm+ :log log))
+         (tick 1/50))
+    (let ((nami-play::*scheduler* s))
+      (nami-play:play-pattern 'stall (stall-pattern events-per-second))
+      ;; One second of ordinary steps first, so the walk and the scheduler are
+      ;; warm and the generator's cache holds a recent state.
+      (loop for now from 0 to 1 by tick
+            do (setf (manual-now backend) now)
+               (nami-play::scheduler-step s))
+      (let ((warm-notes (discarded-count backend)))
+        (incf (manual-now backend) gap)
+        (sb-ext:gc :full t)
+        (let* ((bytes-before (sb-ext:get-bytes-consed))
+               (start (real-seconds))
+               (sent (nami-play::scheduler-step s))
+               (seconds (- (real-seconds) start))
+               (bytes (- (sb-ext:get-bytes-consed) bytes-before)))
+          (incf (manual-now backend) tick)
+          (let* ((start2 (real-seconds))
+                 (sent2 (nami-play::scheduler-step s))
+                 (seconds2 (- (real-seconds) start2)))
+            (multiple-value-bind (late dropped engine-late margin beats stalled-seconds)
+                (nami-play:late-count)
+              (declare (ignore engine-late margin))
+              (list :events-per-second events-per-second :gap gap :lookahead lookahead
+                    :first-step-seconds seconds :bytes-consed bytes :notes-sent sent
+                    :next-step-seconds seconds2 :next-notes-sent sent2
+                    :warm-up-notes warm-notes
+                    :late late :dropped dropped
+                    :stalled-beats beats :stalled-seconds stalled-seconds))))))))
+
+(defun print-stall-report (reports)
+  (format t "~&Stall run: the first scheduler step after a stall, on a counting backend with a manual clock (no engine).~%")
+  (dolist (r reports)
+    (format t "~%  ~D notes/s, a ~D s stall: first step ~,4F s (~:[within~;MORE than~] one lookahead, ~,2F s), ~:D bytes consed, ~D notes sent.~%"
+            (getf r :events-per-second) (getf r :gap) (getf r :first-step-seconds)
+            (> (getf r :first-step-seconds) (getf r :lookahead))
+            (float (getf r :lookahead) 1d0)
+            (getf r :bytes-consed) (getf r :notes-sent))
+    (format t "    next step ~,4F s, ~D notes sent; skipped ~,1F beats (~,1F s); late ~D, dropped ~D.~%"
+            (getf r :next-step-seconds) (getf r :next-notes-sent)
+            (getf r :stalled-beats) (getf r :stalled-seconds)
+            (getf r :late) (getf r :dropped))))
+
+(defun stall-run (&key (densities '(16 1000)) (gap 3600) (lookahead 1/5) quiet)
+  "Measures the first scheduler step after a stall of GAP seconds, for a
+stepped generator (WALK) at each of DENSITIES, in notes a second at 120 bpm.
+No engine and no audio device: a scheduler is made on a backend that counts
+and drops the notes, with a manual clock. Its pattern is played, it is stepped
+once a tick for one second, then its clock jumps GAP seconds and the next step
+(a stall, which skips ahead) is timed, with the bytes it conses; the step after
+it, one tick later, is timed too. The global scheduler is untouched.
+
+Returns, and unless QUIET prints, a list with a plist per density:
+:EVENTS-PER-SECOND, :GAP, :LOOKAHEAD, :FIRST-STEP-SECONDS (real seconds),
+:BYTES-CONSED, :NOTES-SENT, :NEXT-STEP-SECONDS, :NEXT-NOTES-SENT,
+:WARM-UP-NOTES, :LATE and :DROPPED (from LATE-COUNT), and :STALLED-BEATS and
+:STALLED-SECONDS (its stall totals). Nothing is checked: the numbers are only
+reported.
+
+Examples:
+  (getf (first (stall-run :densities '(16) :gap 10 :quiet t)) :gap)
+  => 10"
+  (let ((reports (mapcar (lambda (d) (one-stall-run d gap lookahead quiet)) densities)))
+    (unless quiet (print-stall-report reports))
+    reports))
