@@ -29,6 +29,7 @@ uses these shapes: (player condition-type report) for most errors; (player
 BAD-EVENT reason field) for a bad event; (player condition-type) for an error
 sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
 :IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
+(player :EMPTY-TRIAL) for a PLAY-PATTERN whose trial cycle has no notes;
 (:SCHEDULER condition-type report), (:SCHEDULER ENGINE-GONE), (:SCHEDULER
 :QOS), (:SCHEDULER :JOIN-TIMEOUT) and (:SCHEDULER :STALL) for the scheduler
 thread; and (NIL ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind)

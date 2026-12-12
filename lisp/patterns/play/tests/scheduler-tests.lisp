@@ -1130,3 +1130,46 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
         (is equal first-play replay)
         ;; A control: at absolute beats the values differ.
         (isnt equal first-play absolute)))))
+
+;;; A transformed passage keeps its length, so it plays from its start by
+;;; default; an empty trial logs one warning per call.
+
+(defun euclid-passage ()
+  "A four-beat passage with fields merged in: onsets on beats 0, 3/2 and 3."
+  (nami-patterns:!> (nami-patterns:passage (nami-patterns:euclid 3 8) 4) (tone 1)))
+
+(defun empty-trial-count (s name)
+  "How many empty-trial warnings S's log holds for player NAME."
+  (or (cdr (assoc (list name :empty-trial) (log-counts (nami-play::scheduler-log s))
+                  :test #'equal))
+      0))
+
+(define-test transformed-passage-plays-from-start
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      (true (< 8 (nami-play::scheduler-horizon s)))
+      (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'x (euclid-passage))))
+      (step-through s backend 46/10 12)
+      (is equal '(12 27/2 15) (onset-beats s backend))
+      (is = 0 (empty-trial-count s 'x)))))
+
+(define-test empty-trial-warns-once-per-call
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      ;; With absolute beats, the passage's beats [0, 4) are long sent.
+      (is equal '(:scheduled 12)
+          (multiple-value-list (play-pattern 'x (euclid-passage) :from-start nil)))
+      (is = 1 (empty-trial-count s 'x))
+      ;; Another call logs again, once.
+      (play-pattern 'x (euclid-passage) :from-start nil)
+      (is = 2 (empty-trial-count s 'x))
+      ;; A trial with notes logs nothing.
+      (play-pattern 'y (euclid-passage))
+      (play-pattern 'z (tone 1))
+      (is = 0 (empty-trial-count s 'y))
+      (is = 0 (empty-trial-count s 'z))
+      (is = 2 (empty-trial-count s 'x)))))

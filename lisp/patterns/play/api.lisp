@@ -32,6 +32,18 @@ logged and not sent until a later PLAY-PATTERN builds it."
         (log-error (scheduler-log scheduler)
                    (list nil (type-of c) (princ-to-string c)) c)))))
 
+(defun warn-empty-trial (log name events start)
+  "Logs a warning on LOG under (NAME :EMPTY-TRIAL) when the trial EVENTS, from
+beat START, hold no onset, so no note: most often a passage played at beats
+that have already gone by. Never signals."
+  (unless (some #'event-onset-p events)
+    (safe-log log (list name :empty-trial)
+              (make-condition
+               'simple-warning
+               :format-control "the trial cycle, beats ~A–~A, has no notes; a passage whose beats have gone by plays nothing: make PASSAGE the outermost function, or play it with :FROM-START T"
+               :format-arguments (list start (+ start *trial-beats*)))
+              name)))
+
 (defun passage-pattern-p (pattern)
   "True when PATTERN is a passage: a pattern whose meta holds a :LENGTH."
   (and (pattern-p pattern) (getf (pattern-meta pattern) :length) t))
@@ -68,6 +80,7 @@ hook installed and no thread. Returns PLAY-PATTERN's values."
                          (log-error log (list name (type-of c) (princ-to-string c)) c
                                     :player name)
                          (return-from play-on (values :kept nil c))))))
+        (warn-empty-trial log name events start)
         (when launch
           ;; Checked under the API lock, which PLAY-PATTERN holds until the
           ;; launch, so no other scheduler can start in between.
@@ -109,7 +122,10 @@ beat: the boundary the trial assumed, or a later one if the scheduler has
 sent past it meanwhile. A new name starts at the swap beat; a replaced
 player plays the old pattern up to it. The trial runs outside the scheduler's
 lock, so a pattern function may call this API. A failed trial does not start
-the scheduler. An instrument whose build fails is only logged: the status is
+the scheduler. A trial that succeeds with no notes logs one warning for the
+call, under (NAME :EMPTY-TRIAL), suggesting PASSAGE outermost or :FROM-START
+T, since the usual cause is a passage played at beats that have gone by; the
+player is still published. An instrument whose build fails is only logged: the status is
 still :SCHEDULED, and the notes that use it are not sent but logged, without
 the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
 the instrument builds it again, so after fixing a synthdef, play the pattern

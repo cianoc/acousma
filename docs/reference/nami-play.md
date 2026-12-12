@@ -115,6 +115,7 @@ uses these shapes: (player condition-type report) for most errors; (player
 BAD-EVENT reason field) for a bad event; (player condition-type) for an error
 sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
 :IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
+(player :EMPTY-TRIAL) for a PLAY-PATTERN whose trial cycle has no notes;
 (:SCHEDULER condition-type report), (:SCHEDULER ENGINE-GONE), (:SCHEDULER
 :QOS), (:SCHEDULER :JOIN-TIMEOUT) and (:SCHEDULER :STALL) for the scheduler
 thread; and (NIL ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind)
@@ -272,7 +273,10 @@ beat: the boundary the trial assumed, or a later one if the scheduler has
 sent past it meanwhile. A new name starts at the swap beat; a replaced
 player plays the old pattern up to it. The trial runs outside the scheduler's
 lock, so a pattern function may call this API. A failed trial does not start
-the scheduler. An instrument whose build fails is only logged: the status is
+the scheduler. A trial that succeeds with no notes logs one warning for the
+call, under (NAME :EMPTY-TRIAL), suggesting PASSAGE outermost or :FROM-START
+T, since the usual cause is a passage played at beats that have gone by; the
+player is still published. An instrument whose build fails is only logged: the status is
 still :SCHEDULED, and the notes that use it are not sent but logged, without
 the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
 the instrument builds it again, so after fixing a synthdef, play the pattern
