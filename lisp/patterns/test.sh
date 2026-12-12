@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run the nami-patterns tests, the documentation tooling tests and the
+# Run the nami-scales and nami-patterns tests, the documentation tooling tests and the
 # nami-play tests that need no engine; with `engine`, the nami-play tests that
 # boot the engine (make engine client first); with `bench`, the garbage
 # benchmark; with `docs`, regenerate docs/reference; with `measure-gc [driver]`,
@@ -61,13 +61,13 @@ elif [ "${1:-}" = measure-memory ]; then
 elif [ "${1:-}" = measure-stall ]; then
   form='(progn (asdf:load-system :nami-play/measure) (uiop:symbol-call :nami-play/measure :stall-run))'
 elif [ "${1:-}" = docs ]; then
-  form='(progn (asdf:load-system :nami-play) (asdf:load-system :nami-syntax) (asdf:load-system :nami-patterns/doc-tools) (dolist (name (list "nami-patterns" "nami-play" "nami-syntax")) (uiop:symbol-call :nami-patterns/doc-tools :write-reference name (merge-pathnames (format nil "docs/reference/~A.md" name) (uiop:getcwd)))))'
+  form='(progn (asdf:load-system :nami-play) (asdf:load-system :nami-syntax) (asdf:load-system :nami-patterns/doc-tools) (dolist (name (list "nami-scales" "nami-patterns" "nami-play" "nami-syntax")) (uiop:symbol-call :nami-patterns/doc-tools :write-reference name (merge-pathnames (format nil "docs/reference/~A.md" name) (uiop:getcwd)))))'
 else
   # Run both suites even when the first fails; exit nonzero on any failure.
-  form='(let ((ok t)) (dolist (s (list :nami-patterns :nami-patterns/doc-tests :nami-play :nami-syntax)) (handler-case (asdf:test-system s) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (setf ok nil)))) (unless ok (finish-output) (sb-ext:exit :code 1 :abort t)))'
+  form='(let ((ok t)) (dolist (s (list :nami-scales :nami-patterns :nami-patterns/doc-tests :nami-play :nami-syntax)) (handler-case (asdf:test-system s) (error (c) (format *error-output* "~&ERROR: ~A~%" c) (setf ok nil)))) (unless ok (finish-output) (sb-ext:exit :code 1 :abort t)))'
 fi
 exec "$SBCL" --noinform --non-interactive \
   --eval '(require :asdf)' \
   --eval '(let ((s (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))) (when (and (probe-file s) (not (find-package :ql))) (load s)))' \
-  --eval '(handler-bind ((error (lambda (c) (format *error-output* "~&ERROR: ~A~%" c) (sb-ext:exit :code 1 :abort t)))) (dolist (f (list "lisp/nami-engine.asd" "lisp/patterns/nami-patterns.asd" "lisp/patterns/nami-play.asd" "lisp/patterns/nami-syntax.asd")) (asdf:load-asd (merge-pathnames f (uiop:getcwd)))))' \
+  --eval '(handler-bind ((error (lambda (c) (format *error-output* "~&ERROR: ~A~%" c) (sb-ext:exit :code 1 :abort t)))) (dolist (f (list "lisp/nami-engine.asd" "lisp/patterns/nami-scales.asd" "lisp/patterns/nami-patterns.asd" "lisp/patterns/nami-play.asd" "lisp/patterns/nami-syntax.asd")) (asdf:load-asd (merge-pathnames f (uiop:getcwd)))))' \
   --eval "(handler-bind ((error (lambda (c) (format *error-output* \"~&ERROR: ~A~%\" c) (sb-ext:exit :code 1 :abort t)))) $form)"
