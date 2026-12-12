@@ -10,7 +10,7 @@
 - the symbolic pitch types, usable as event values and resolved to Hz against an explicit pitch environment;
 - the per-key frequency table the engine's tunings will take.
 
-**Scope:** P2 is split into three plans (roadmap, 2026-12-12). This plan is **P2a**. **P2b** is timelines: lanes (built-in, user and the suggested standard lanes; held, ramped, computed and patterned values), meter with groupings and talas with nadai, tempo, swing, harmony and scale lanes, loops, the position queries, cycle choice, and resolving pitch against the timeline at the event's position. **P2c** is the alignment operators (`land-on`, eduppu offsets, tihai and korvai) and the modifiers inside `{ }` and `#{ }`, which replace mini-notation strings (syntax design amendment, 2026-12-12).
+**Scope:** P2 is split into three plans (`roadmap.md`, 2026-12-12). This plan is **P2a**. **P2b** is timelines: lanes (built-in, user and the suggested standard lanes; held, ramped, computed and patterned values), meter with groupings and talas with nadai, tempo, swing, harmony and scale lanes, loops, the position queries, cycle choice, and resolving pitch against the timeline at the event's position. **P2c** is the alignment operators (`land-on`, eduppu offsets, tihai and korvai) the modifiers inside `{ }` and `#{ }`, which replace mini-notation strings (syntax design amendment, 2026-12-12), and the player extended to timelines, lanes and swing, live and offline (moved from P3).
 
 **Architecture:**
 - `nami-scales` (`lisp/patterns/nami-scales.asd`, sources in `lisp/patterns/scales/`) depends on nothing but SBCL. It owns tunings, scales, modes, chords, pitch types and resolution.
@@ -32,7 +32,7 @@
 - **The client goes through one alias:** only `nami-play`'s `defpackage` nickname and its `.asd` line name `nami-engine`/`nami`.
 - **Pinned SBCL** 2.6.11 with Parachute; `test.sh` refuses any other.
 - **Exactness.** A tuning given as ratios keeps exact rationals end to end: step ratios, mode degrees, chord intervals and `pitch-ratio` results are rationals whenever every input was. Cents, EDO steps and fractional degrees are double-floats. Frequencies returned by `resolve-pitch` are double-floats.
-- **No hidden musical defaults** (anti-goal). Degrees, chord tones and chord roots without an octave never fall back to C major, a default mode or octave 4: each is a `pitch-error` naming what is missing. The one default is the tuning for note names and MIDI numbers (Question 3).
+- **No hidden musical defaults** (anti-goal). Degrees, chord tones and chord roots without an octave never fall back to C major, a default mode or octave 4: each is a `pitch-error` naming what is missing. The one default is the tuning for note names and MIDI numbers: 12-EDO at A = 440 (approved 2026-12-12).
 - **Events stay plain data:** pitch values are immutable structs or keywords; no functions.
 - **Errors** are conditions with full context (the pitch, what was missing or malformed, and for Scala files the file name and line number), as the design's Errors section and the engine spec's Tuning section require.
 - **Garbage target** still holds: ≤ 1300 / ≤ 950 bytes per event (`test.sh bench`). Resolution is not in the bench loop; it allocates only its double-float result in the common case (12-EDO note name, degree in a cached mode).
@@ -55,7 +55,7 @@
 ### Task 1: Spec, roadmap and the empty system
 
 **Files:**
-- Modify: `docs/superpowers/specs/2026-12-05-patterns-design.md` (Proposals A–C below, as approved). The P2 split, the roadmap rows and the mini-notation decision are already committed (2026-12-12).
+- Modify: `docs/superpowers/specs/2026-12-05-patterns-design.md` (Proposals A–C below, approved 2026-12-12). The P2 split, the roadmap rows (matched to `roadmap.md`) and the mini-notation decision are already committed.
 - Create: `lisp/patterns/nami-scales.asd`, `lisp/patterns/scales/package.lisp`, `lisp/patterns/scales/conditions.lisp`, `lisp/patterns/scales/tests/package.lisp`
 - Modify: `lisp/patterns/nami-patterns.asd` (`:depends-on ("nami-scales")`), `lisp/patterns/test.sh` (load `nami-scales.asd`; add `:nami-scales` to the suites and to `docs`), `.github/workflows/patterns.yml` only if it names systems
 
@@ -92,12 +92,12 @@
 - `(make-scale tuning &key reference-step reference-freq names name) → scale`; `(scale-from-kbm tuning kbm) → scale`.
 - `(find-scale name)`; built-in `:12-edo-a440` (12-EDO, reference step 69 = 440 Hz, the usual names with both spellings), and `:just-c` (`:just-5-limit` on C4 = 261.6255653005986 Hz).
 - `(step-freq scale step) → double-float`: `reference-freq × ratio(step) / ratio(reference-step)`.
-- **Note names (Question 4):** keyword = letter `a`–`g`, accidentals, octave digits ≥ 0. Accidentals: `+` sharp, `-` flat, `++` `--` double, `^` up and `v` down (one step of the tuning in an EDO; a quarter-tone, 50 cents, in 12-EDO and in tunings without names for it). Octave numbering: C4 is MIDI 60's octave. Lower octaves are written with `(midi n)` or `(note :c -1)`.
+- **Note names (approved 2026-12-12):** keyword = letter `a`–`g`, accidentals, octave digits ≥ 0. Accidentals: `+` sharp, `-` flat, `++` `--` double; `^` up and `v` down are one step of the current EDO (ups and downs notation), repeatable (`^^`). In 12-EDO, and in any tuning that is not an EDO, `^`/`v` are a `pitch-error` naming the tuning (in 12-EDO a step is just a sharp or flat). A quarter-tone is `^` in 24-EDO. Sharps and flats in an EDO other than 12 move by the EDO's apotome (fifths-based: sharp = 7 fifths − 4 octaves, in steps), as ups and downs notation defines. Octave numbering: C4 is MIDI 60's octave. Lower octaves are written with `(midi n)` or `(note :c -1)`.
 - `(parse-note keyword) → (values letter accidental-count up-down-count octave)` or `pitch-error`.
 - `(note-step scale keyword) → rational step` (fractional for a quarter-tone in 12-EDO). A name the scale has no spelling for is `pitch-error` with `:missing :spelling`.
 - `(step-names scale step) → list of keywords`, preferred spelling first.
 
-- [ ] **Step 1: Failing tests.** `(step-freq (find-scale :12-edo-a440) 69)` = 440d0; `(note-step s :c4)` = 60, `:c+4` = 61, `:d-4` = 61, `:c-4` = 59, `:b+3` = 60 with `(step-names s 60)` → `(:c4 :b+3 :d--4)` preferred first; `:c^4` = 121/2 in 12-EDO; `:c^4` in `:24-edo`-based scale = the next step; `:h4`, `:c`, `:c4+`, `:c-` are `pitch-error`; `:just-c` `:e4` is exactly 5/4 × C4.
+- [ ] **Step 1: Failing tests.** `(step-freq (find-scale :12-edo-a440) 69)` = 440d0; `(note-step s :c4)` = 60, `:c+4` = 61, `:d-4` = 61, `:c-4` = 59, `:b+3` = 60 with `(step-names s 60)` → `(:c4 :b+3 :d--4)` preferred first; `:c^4` in 12-EDO → `pitch-error` naming `:12-edo`; `:c^4` in a 24-EDO scale = step 121 (C4 + 50 cents); `:c^^4` in 31-EDO = 2 steps up; `:c+4` in 19-EDO = 1 step (apotome) and in 31-EDO = 2 steps; `:c^4` in `:just-c` → `pitch-error`; `:h4`, `:c`, `:c4+`, `:c-` are `pitch-error`; `:just-c` `:e4` is exactly 5/4 × C4.
 - [ ] **Steps 2–5:** FAIL, implement, PASS, commit `feat(scales): scales and note names`.
 
 ### Task 4: Modes, subsets, fractional degrees, frequency → note
@@ -128,7 +128,7 @@
 - `(pitch-p x)` is true for all of these and for note keywords.
 - `pitch-env` struct, `(make-pitch-env &key scale mode harmony (transpose 0))`: TRANSPOSE is steps (a number) or a ratio pitch `(ratio 3/2)`.
 - `(resolve-pitch pitch env) → double-float Hz` and `(resolve-step pitch env) → real step` (for MIDI out and notation later). Missing context is a `pitch-error` naming `:mode`, `:harmony`, `:octave` or `:scale`.
-- **Tuning for note names and MIDI with no scale in the env (Question 3):** `:12-edo-a440`. Degrees and chord tones never default.
+- **Tuning for note names and MIDI with no scale in the env:** `:12-edo-a440` (approved). Degrees and chord tones never default.
 - `(pitch+ pitch n) → pitch`: adds N in the pitch's own unit (degrees for `degree`, positions for `chord-tone`, semitones for `midi`, cents for `cents`); a note keyword, `ratio` or `hz` signals `scale-error`. Used by `value-op` in Task 7.
 
 - [ ] **Step 1: Failing tests:** `:a4` with an empty env → 440d0; `(midi 60.5)` → 50 cents above middle C; `(degree 2)` with mode C major → E4; `(degree 2)` with no mode → `pitch-error` `:missing :mode`; `(degree 2 :mode (mode :minor :a3))` ignores the env's mode; `(ratio 3/2 :above :c4)` in `:just-c` is exactly 3/2 × C4 (check with `resolve-step` being exact); transposition by `(ratio 3/2)` and by 2 steps; `(pitch+ (degree 0) 2)` = `(degree 2)`; `(pitch+ :c4 1)` → `scale-error`.
@@ -160,7 +160,7 @@
 - [ ] **Step 1: Failing tests:** `(query (!+ (seq (degree 0) (degree 2)) 2) 0 4)` values are `(degree 2)` and `(degree 4)`; a tuple `[(degree 0) (degree 2)]` plus 1; `(!+ :c4 1)` → `fields-error`; `key-table` of `:12-edo-a440` key 69 = 440d0; with a kbm whose key 61 is `x`, entry 61 = 0d0.
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** Run all suites and `test.sh bench` (target unchanged). **Step 5:** Commit `feat(patterns): pitch values in patterns; key table`.
 
-### Task 8: Playing pitches in nami-play (Question 5)
+### Task 8: Playing pitches in nami-play (interim `:pitch-env`, approved)
 
 **Files:** Modify `play/api.lisp`, `play/notes.lisp`; tests `play/tests/notes-tests.lisp`.
 
@@ -184,7 +184,7 @@
 
 ## Proposals (spec wording, for the user's approval)
 
-**A. Note names** (design, "Symbolic pitch types", after the first bullet): "Accidentals are `+` (sharp) and `-` (flat), doubled for double sharp and flat, and `^` and `v` for one step up or down of an equal tuning (a quarter-tone in 12-EDO). Octave digits are 0 or more, with C4 the octave of MIDI note 60; lower notes are written `(note :c -1)` or as MIDI numbers. In chord symbols the root uses the same accidentals, so minor is written `m`, never `-`."
+**A. Note names** (design, "Symbolic pitch types", after the first bullet; approved 2026-12-12): "Accidentals are `+` (sharp) and `-` (flat), doubled for double sharp and flat. `^` and `v` raise or lower by one step of the current equal division (ups and downs notation), so a quarter-tone is `:c^4` in 24-EDO. In 12-EDO a step is just a sharp or flat, so `^` and `v` there are an error naming the tuning, as they are in a tuning that is not an equal division. Octave digits are 0 or more, with C4 the octave of MIDI note 60; lower notes are written `(note :c -1)` or as MIDI numbers. In chord symbols the root uses the same accidentals, so minor is written `m`, never `-`."
 
 **B. Default tuning** (design, "Defaults"): "Note names and MIDI numbers resolve against 12-tone equal temperament at A = 440 Hz when no scale or tuning is set, as the engine's default tuning does. Degrees, chord tones and chord roots have no default."
 

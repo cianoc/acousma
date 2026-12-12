@@ -133,7 +133,7 @@ Rhythm inputs, all producing patterns:
 - step strings (`"x-x_ |x--x"`), as in `sc-sequencers`;
 - rhythm trees (Common Music/OpenMusic style), which also give notation its tuplets directly;
 - Euclidean rhythms with rotation;
-- the bracket syntax of `docs/superpowers/specs/2026-12-11-nami-syntax-design.md` (`{ }`, `#{ }`, `[ ]`), with Tidal-style modifiers on its elements (`:bd*2`, `:sn@3`, `:hh?`, `:bd(3,8)`, `:a!3`, `:a/2`), added in P2c.
+- the bracket syntax of `docs/superpowers/specs/2026-12-11-nami-syntax-design.md` (`{ }`, `#{ }`, `[ ]`), with Tidal-style modifiers on its elements (`:bd*2`, `:sn@3`, `:hh?`, `:bd(3 8)`, `:a!3`, `:a/2`), added in P2c.
 
 Tidal's mini-notation as strings is not included (decided 2026-12-12): the brackets and their modifiers take its place for quick live coding.
 
@@ -289,17 +289,18 @@ ASDF systems under `lisp/patterns/`, each in its own `.asd` file so this track n
 
 These go into `docs/spec.md` (Time, scheduling and clocks; Transport) when the user approves them, before plan 5 is written.
 
-## Plan sequence for this track (proposed)
+## Plan sequence for this track (proposed; the current order is in `roadmap.md`)
 
 | Plan | Contents | Needs the engine? |
 |---|---|---|
 | **P1. Core** | Rational time, spans, events with whole/part, `!>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
 | **P2a. Scales and pitch** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords | No |
 | **P2b. Timelines** | Timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice | No |
-| **P2c. Alignment and bracket modifiers** | Alignment operators (`land-on`, eduppu offsets, tihai and korvai); modifiers inside `{ }` and `#{ }` (`*`, `/`, `@`, `?`, `(k,n)`, `!`; see the syntax design's amendment) in place of mini-notation strings | No |
-| **P3. Scores, MIDI files, interim sound** | Neutral score, SMF writer, interim engine renderer in seconds (live and offline), named players | Uses the current client only |
+| **P2c. Alignment, bracket modifiers and playback** | Alignment operators (`land-on`, eduppu offsets, tihai and korvai); modifiers inside `{ }` and `#{ }` (`*`, `/`, `@`, `?`, `(k n)`, `!`; see the syntax design's amendment) in place of mini-notation strings; the player extended to timelines, lanes and swing, live and offline (moved from P3) | Uses the current client only |
+| **P3. Scores and MIDI files** | Neutral score, SMF writer | No |
 | **P4. Notation** | Notation model, quantiser, MusicXML and LilyPond writers with microtonal accidentals | No |
-| **P5. Engine integration** | After engine plan 5: timelines on engine clocks with loop regions, beat scheduling, step-sequencer interplay, live MIDI when available | Yes |
+| **P5. Patterns on engine clocks** | After engine plans 5 and 5b: timelines on engine clocks with loop regions, beat scheduling, live MIDI input | Yes |
+| **P5b. Step-sequencer interplay** | After engine plan 6: patterns driving and reading engine step sequencers | Yes |
 
 ## Left to the builder
 
