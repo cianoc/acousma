@@ -16,7 +16,7 @@ queried over A's whole (its part when A's event is continuous). Each
 overlapping B event gives an event with A's whole, the intersection of the
 parts, and the value (FN va vb) when A-FIRST is true. With A-FIRST false A's
 value is passed second, (FN vb va), which is how :right calls it with the
-roles swapped."
+roles swapped. The result keeps A's passage length."
   (%make-pattern
    (lambda (start end ctx emit)
      (%query a start end ctx
@@ -35,7 +35,7 @@ roles swapped."
                                  (if a-first
                                      (funcall fn va (third o))
                                      (funcall fn (third o) va)))))))))))
-   nil nil))
+   (length-meta (pattern-length a)) nil))
 
 (defun combine-both (fn a b)
   "Tidal's appBoth: the whole is the intersection of the wholes (the other
@@ -71,6 +71,8 @@ TO-PATTERN. STRUCTURE says whose wholes the result has, as in Tidal: :left
 (A's, one event per overlap with B, so an A event is fragmented where B
 changes), :right (B's, likewise), or :both (the intersection of the two
 wholes, and of the parts). FN returning a function signals FIELDS-ERROR.
+A passage's length is kept from the side whose structure is kept: with :both,
+the shorter of two lengths, or the one there is.
 
 Examples:
 (mapcar #'event-value
@@ -79,13 +81,21 @@ Examples:
 (query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
 => (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
 (query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :right) 0 2)
-=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)"
+=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)
+(passage-length (combine #'+ (passage (seq 1 2) 4) (passage 10 2)))
+=> 2"
   (let ((a (to-pattern a))
         (b (to-pattern b)))
     (ecase structure
       (:left (combine-driven fn a b t))
       (:right (combine-driven fn b a nil))
-      (:both (combine-both fn a b)))))
+      (:both (let* ((la (pattern-length a))
+                    (lb (pattern-length b))
+                    (length (if (and la lb) (min la lb) (or la lb)))
+                    (both (combine-both fn a b)))
+               ;; Clipped, since a continuous event on one side takes the
+               ;; other side's whole.
+               (if length (clip-to-length both length) both))))))
 
 ;;; Merging fields
 
@@ -219,9 +229,21 @@ Examples:
   (reduce (lambda (a b) (combine fn a b :structure structure))
           (mapcar #'to-pattern patterns)))
 
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun bang-doc (doc structure)
+    "DOC with a sentence on the passage length for STRUCTURE put before its
+Examples line."
+    (let ((at (search (format nil "~%~%Examples:") doc))
+          (sentence (ecase structure
+                      (:left "The result keeps the length of a passage on the left.")
+                      (:right "The result keeps the length of a passage on the right.")
+                      (:both (format nil "The result has the shorter length of two passages, or~%the length of the one passage among them.")))))
+      (concatenate 'string (subseq doc 0 at) (string #\Newline) sentence
+                   (subseq doc at)))))
+
 (defmacro define-bang (name structure fn doc)
   `(defun ,name (&rest patterns)
-     ,doc
+     ,(bang-doc doc structure)
      (fold-patterns ',name ,structure ,fn patterns)))
 
 (define-bang !> :left #'merge-values
@@ -240,7 +262,9 @@ Examples:
 (query (!> (seq (fields :note 60) (fields :note 64))
            (fields :instrument :bells :amp 1/2))
        0 4)
-=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)")
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!> (passage (euclid 3 8) 4) (fields :note 60)))
+=> 4")
 
 (define-bang >! :right #'merge-values
   "Merge the fields of PATTERNS, the right side winning where both have a
@@ -257,7 +281,9 @@ Examples:
 (query (>! (seq (fields :note 60) (fields :note 64))
            (fields :instrument :bells :amp 1/2))
        0 4)
-=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [2, 4)>)")
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [2, 4)>)
+(passage-length (>! (fields :amp 1/2) (passage (euclid 3 8) 4)))
+=> 4")
 
 (define-bang !>! :both #'merge-values
   "Merge the fields of PATTERNS, the right side winning where both have a
@@ -274,7 +300,9 @@ Examples:
 (query (!>! (seq (fields :note 60) (fields :note 64))
             (fields :instrument :bells :amp 1/2))
        0 4)
-=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)")
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!>! (passage (fields :a 1) 4) (passage (fields :b 2) 2)))
+=> 2")
 
 (define-bang !< :left #'merge-values-left
   "Merge the fields of PATTERNS, the left side winning where both have a field,
@@ -543,7 +571,8 @@ Examples:
   "Return P with each tuple value turned into one event per element, with
 the same whole and part. A fields value with tuple fields gives as many events
 as its longest tuple, event i taking element i (wrapping) of each tuple field.
-Other values pass through. P is made a pattern by TO-PATTERN.
+Other values pass through. P is made a pattern by TO-PATTERN. A passage keeps
+its length.
 
 Examples:
 (mapcar #'event-value (query (expand-tuples (pure (tuple 60 64 67))) 0 4))
@@ -559,22 +588,25 @@ Examples:
                  (if (needs-expansion-p v)
                      (expand-value v (lambda (x) (funcall emit ws we ps pe x)))
                      (funcall emit ws we ps pe v)))))
-     nil (pattern-ordered p))))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
 
 ;;; Fields helpers
 
 (defun as-field (key p)
   "Return P with each value v replaced by (fields KEY v). A KEY that is not
-a keyword signals FIELDS-ERROR when the pattern is queried.
+a keyword signals FIELDS-ERROR when the pattern is queried. A passage keeps its
+length.
 
 Examples:
 (mapcar #'event-value (query (as-field :note (seq 60 62)) 0 4))
-=> (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)"
+=> (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)
+(passage-length (as-field :note (passage (seq 60 62) 4)))
+=> 4"
   (pmap (lambda (v) (fields key v)) p))
 
 (defun structure-only (p)
   "Return P with every value replaced by an empty fields map, keeping its
-structure.
+structure, and a passage's length.
 
 Examples:
 (mapcar #'event-value (query (structure-only (seq 60 62)) 0 4))

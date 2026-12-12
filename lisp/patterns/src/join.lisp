@@ -135,13 +135,16 @@ Examples:
 (defun fast (factor p)
   "Return P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
 silence) or a pattern of them, applied with an inner BIND. A negative FACTOR
-signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a passage's length is
+divided by FACTOR; by a pattern, the result is endless.
 
 Examples:
 (mapcar #'event-part-start (query (fast 2 (seq :a :b)) 0 4))
 => (0 1 2 3)
 (mapcar #'event-value (query (fast 2 (seq :a :b)) 0 4))
-=> (:A :B :A :B)"
+=> (:A :B :A :B)
+(passage-length (fast 2 (passage (seq :a :b) 4)))
+=> 2"
   (if (pattern-p factor)
       (let ((p (to-pattern p)))
         (bind factor (lambda (f) (%fast f p)) :mode :inner))
@@ -150,11 +153,14 @@ Examples:
 (defun slow (factor p)
   "Return P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0
 gives silence) or a pattern of them, applied with an inner BIND. A negative
-FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a passage's
+length is multiplied by FACTOR; by a pattern, the result is endless.
 
 Examples:
 (query (slow 2 (seq :a :b)) 0 8)
-=> (#<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :B whole [4, 8) part [4, 8)>)"
+=> (#<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :B whole [4, 8) part [4, 8)>)
+(passage-length (slow 2 (passage (seq :a :b) 4)))
+=> 8"
   (if (pattern-p factor)
       (let ((p (to-pattern p)))
         (bind factor (lambda (f) (%slow f p)) :mode :inner))
@@ -163,13 +169,20 @@ Examples:
 (defun shift (amount p)
   "Return P moved later by AMOUNT beats (earlier when negative). AMOUNT is a
 rational or a pattern of them, applied with an inner BIND. A float AMOUNT
-signals TIME-NOT-RATIONAL.
+signals TIME-NOT-RATIONAL. By a number, a passage's length changes by AMOUNT:
+a negative AMOUNT cuts the passage's start, and when no length remains the
+result is silence. By a pattern, the result is endless.
 
 Examples:
 (query (shift 1 (pure :a)) 0 4)
 => (#<EVENT :A whole [-3, 1) part [0, 1)> #<EVENT :A whole [1, 5) part [1, 4)>)
 (mapcar #'event-part-start (query (shift -1 (seq :a :b)) 0 4))
-=> (0 1 3)"
+=> (0 1 3)
+(passage-length (shift 1 (passage (seq :a :b) 4)))
+=> 5
+(let ((p (shift -2 (passage (seq :a :b) 4))))
+  (list (passage-length p) (query p 0 8)))
+=> (2 (#<EVENT :B whole [0, 2) part [0, 2)>))"
   (if (pattern-p amount)
       (let ((p (to-pattern p)))
         (bind amount (lambda (a) (%shift a p)) :mode :inner))

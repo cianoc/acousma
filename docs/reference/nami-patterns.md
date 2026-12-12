@@ -12,6 +12,7 @@ Take the earlier values of PATTERNS modulo the later (a pitch class, say),
 keeping the rhythm of the left pattern. The ! marks the side whose structure
 is kept, and !%! keeps both. Takes two or more patterns, folded left to
 right. See also %! and !%!.
+The result keeps the length of a passage on the left.
 
 Examples:
 
@@ -30,6 +31,8 @@ Take the earlier values of PATTERNS modulo the later (a pitch class, say),
 keeping the rhythm of both patterns. The ! marks the side whose structure is
 kept, and !%! keeps both. Takes two or more patterns, folded left to right.
 See also !% and %!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
 
 Examples:
 
@@ -48,6 +51,7 @@ Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
 rhythm of the left pattern. The ! marks the side whose structure is kept,
 and !*! keeps both. Takes two or more patterns, folded left to right. See
 also *! and !*!.
+The result keeps the length of a passage on the left.
 
 Examples:
 
@@ -67,6 +71,8 @@ Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
 rhythm of both patterns. The ! marks the side whose structure is kept, and
 !*! keeps both. Takes two or more patterns, folded left to right. See also
 !* and *!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
 
 Examples:
 
@@ -86,6 +92,7 @@ Add the values of PATTERNS (a melody and a transposition, say), keeping the
 rhythm of the left pattern. The ! marks the side whose structure is kept,
 and !+! keeps both. Takes two or more patterns, folded left to right. See
 also +! and !+!.
+The result keeps the length of a passage on the left.
 
 Examples:
 
@@ -107,6 +114,8 @@ Add the values of PATTERNS (a melody and a transposition, say), keeping the
 rhythm of both patterns. The ! marks the side whose structure is kept, and
 !+! keeps both. Takes two or more patterns, folded left to right. See also
 !+ and +!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
 
 Examples:
 
@@ -128,6 +137,7 @@ Subtract the later values of PATTERNS from the earlier, keeping the rhythm
 of the left pattern. The ! marks the side whose structure is kept, and !-!
 keeps both. Takes two or more patterns, folded left to right. See also -!
 and !-!.
+The result keeps the length of a passage on the left.
 
 Examples:
 
@@ -146,6 +156,8 @@ Subtract the later values of PATTERNS from the earlier, keeping the rhythm
 of both patterns. The ! marks the side whose structure is kept, and !-!
 keeps both. Takes two or more patterns, folded left to right. See also !-
 and -!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
 
 Examples:
 
@@ -164,6 +176,7 @@ Divide the earlier values of PATTERNS by the later (integers give exact
 rationals), keeping the rhythm of the left pattern. The ! marks the side
 whose structure is kept, and !/! keeps both. Takes two or more patterns,
 folded left to right. See also /! and !/!.
+The result keeps the length of a passage on the left.
 
 Examples:
 
@@ -182,6 +195,8 @@ Divide the earlier values of PATTERNS by the later (integers give exact
 rationals), keeping the rhythm of both patterns. The ! marks the side whose
 structure is kept, and !/! keeps both. Takes two or more patterns, folded
 left to right. See also !/ and /!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
 
 Examples:
 
@@ -200,6 +215,7 @@ Merge the fields of PATTERNS, the left side winning where both have a field,
 keeping the rhythm of the left pattern. The ! marks the side whose structure
 is kept, and !<! keeps both. Takes two or more patterns, folded left to
 right. See also <! and !<!. To build the values, see FIELDS and AS-FIELD.
+The result keeps the length of a passage on the left.
 
 Examples:
 
@@ -223,6 +239,8 @@ Merge the fields of PATTERNS, the left side winning where both have a field,
 keeping the rhythm of both patterns. The ! marks the side whose structure is
 kept, and !<! keeps both. Takes two or more patterns, folded left to right.
 See also !< and <!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
 
 Examples:
 
@@ -247,6 +265,7 @@ field, keeping the rhythm of the left pattern. The ! marks the side whose
 structure is kept, and !>! keeps both. Takes two or more patterns, folded
 left to right. See also >! and !>!. To build the values, see FIELDS and
 AS-FIELD.
+The result keeps the length of a passage on the left.
 
 Examples:
 
@@ -260,6 +279,8 @@ Examples:
            (fields :instrument :bells :amp 1/2))
        0 4)
 => (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!> (passage (euclid 3 8) 4) (fields :note 60)))
+=> 4
 ```
 
 ### !>!
@@ -270,6 +291,8 @@ Merge the fields of PATTERNS, the right side winning where both have a
 field, keeping the rhythm of both patterns. The ! marks the side whose
 structure is kept, and !>! keeps both. Takes two or more patterns, folded
 left to right. See also !> and >!.
+The result has the shorter length of two passages, or
+the length of the one passage among them.
 
 Examples:
 
@@ -283,6 +306,8 @@ Examples:
             (fields :instrument :bells :amp 1/2))
        0 4)
 => (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)
+(passage-length (!>! (passage (fields :a 1) 4) (passage (fields :b 2) 2)))
+=> 2
 ```
 
 ### %!
@@ -293,6 +318,7 @@ Take the earlier values of PATTERNS modulo the later (a pitch class, say),
 keeping the rhythm of the right pattern. The ! marks the side whose
 structure is kept, and !%! keeps both. Takes two or more patterns, folded
 left to right. See also !% and !%!.
+The result keeps the length of a passage on the right.
 
 Examples:
 
@@ -311,6 +337,7 @@ Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
 rhythm of the right pattern. The ! marks the side whose structure is kept,
 and !*! keeps both. Takes two or more patterns, folded left to right. See
 also !* and !*!.
+The result keeps the length of a passage on the right.
 
 Examples:
 
@@ -330,6 +357,7 @@ Add the values of PATTERNS (a melody and a transposition, say), keeping the
 rhythm of the right pattern. The ! marks the side whose structure is kept,
 and !+! keeps both. Takes two or more patterns, folded left to right. See
 also !+ and !+!.
+The result keeps the length of a passage on the right.
 
 Examples:
 
@@ -351,6 +379,7 @@ Subtract the later values of PATTERNS from the earlier, keeping the rhythm
 of the right pattern. The ! marks the side whose structure is kept, and !-!
 keeps both. Takes two or more patterns, folded left to right. See also !-
 and !-!.
+The result keeps the length of a passage on the right.
 
 Examples:
 
@@ -369,6 +398,7 @@ Divide the earlier values of PATTERNS by the later (integers give exact
 rationals), keeping the rhythm of the right pattern. The ! marks the side
 whose structure is kept, and !/! keeps both. Takes two or more patterns,
 folded left to right. See also !/ and !/!.
+The result keeps the length of a passage on the right.
 
 Examples:
 
@@ -387,6 +417,7 @@ Merge the fields of PATTERNS, the left side winning where both have a field,
 keeping the rhythm of the right pattern. The ! marks the side whose
 structure is kept, and !<! keeps both. Takes two or more patterns, folded
 left to right. See also !< and !<!.
+The result keeps the length of a passage on the right.
 
 Examples:
 
@@ -410,6 +441,7 @@ Merge the fields of PATTERNS, the right side winning where both have a
 field, keeping the rhythm of the right pattern. The ! marks the side whose
 structure is kept, and !>! keeps both. Takes two or more patterns, folded
 left to right. See also !> and !>!.
+The result keeps the length of a passage on the right.
 
 Examples:
 
@@ -423,6 +455,8 @@ Examples:
            (fields :instrument :bells :amp 1/2))
        0 4)
 => (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [2, 4)>)
+(passage-length (>! (fields :amp 1/2) (passage (euclid 3 8) 4)))
+=> 4
 ```
 
 ### almost-always
@@ -460,13 +494,16 @@ Examples:
 `(key p)`
 
 Return P with each value v replaced by (fields KEY v). A KEY that is not
-a keyword signals FIELDS-ERROR when the pattern is queried.
+a keyword signals FIELDS-ERROR when the pattern is queried. A passage keeps its
+length.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value (query (as-field :note (seq 60 62)) 0 4))
 => (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)
+(passage-length (as-field :note (passage (seq 60 62) 4)))
+=> 4
 ```
 
 ### bind
@@ -577,6 +614,8 @@ TO-PATTERN. STRUCTURE says whose wholes the result has, as in Tidal: :left
 (A's, one event per overlap with B, so an A event is fragmented where B
 changes), :right (B's, likewise), or :both (the intersection of the two
 wholes, and of the parts). FN returning a function signals FIELDS-ERROR.
+A passage's length is kept from the side whose structure is kept: with :both,
+the shorter of two lengths, or the one there is.
 
 Examples:
 
@@ -588,6 +627,8 @@ Examples:
 => (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
 (query (combine #'+ (seq 1 2) (seq 10 20 30) :structure :right) 0 2)
 => (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)
+(passage-length (combine #'+ (passage (seq 1 2) 4) (passage 10 2)))
+=> 2
 ```
 
 ### context-cycle
@@ -914,7 +955,8 @@ Examples:
 Return P with each tuple value turned into one event per element, with
 the same whole and part. A fields value with tuple fields gives as many events
 as its longest tuple, event i taking element i (wrapping) of each tuple field.
-Other values pass through. P is made a pattern by TO-PATTERN.
+Other values pass through. P is made a pattern by TO-PATTERN. A passage keeps
+its length.
 
 Examples:
 
@@ -932,7 +974,8 @@ Examples:
 
 Return P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
 silence) or a pattern of them, applied with an inner BIND. A negative FACTOR
-signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a passage's length is
+divided by FACTOR; by a pattern, the result is endless.
 
 Examples:
 
@@ -941,6 +984,8 @@ Examples:
 => (0 1 2 3)
 (mapcar #'event-value (query (fast 2 (seq :a :b)) 0 4))
 => (:A :B :A :B)
+(passage-length (fast 2 (passage (seq :a :b) 4)))
+=> 2
 ```
 
 ### fastcat
@@ -1297,7 +1342,7 @@ Return P with the field :nudge set to AMOUNT, a rational number of beats,
 in every value. Every value must be a fields map, else FIELDS-ERROR is
 signalled when the pattern is queried. A float AMOUNT signals
 TIME-NOT-RATIONAL. The events of P do not move; the renderer applies the
-nudge.
+nudge. A passage keeps its length.
 
 Examples:
 
@@ -1315,7 +1360,9 @@ Examples:
 Return P stacked with (FN (shift AMOUNT P)): the copy moved later by
 AMOUNT beats, a rational or a pattern of them, before FN is applied. FN is
 called once, with the shifted pattern. Events of the shifted copy that began
-before the query span show with their parts clipped to it.
+before the query span show with their parts clipped to it. A passage P keeps
+its length, the copy cut at its end, unless AMOUNT is a pattern: then the
+result is endless.
 
 Examples:
 
@@ -1400,6 +1447,16 @@ event's whole and part are clipped to [0, LENGTH), and events outside are
 dropped. The result is a pattern whose meta holds :LENGTH. P is made a pattern
 by TO-PATTERN. A LENGTH that is not positive signals BAD-SPAN.
 
+The length survives transformation. The ! operators, COMBINE, PMAP, AS-FIELD,
+STRUCTURE-ONLY and NUDGE keep the length of the side whose structure is kept;
+with structure from both sides, the shorter of two lengths, or the one there
+is. FAST and SLOW by a number scale it, and SHIFT by a number changes it by
+the amount (a negative amount cuts the start; with no length left, the result
+is silence). REV reverses the whole passage. The other transformations keep
+the length, cutting at its end any event they move past it. A patterned
+amount (FAST, SLOW, SHIFT, PLY, OFF, SWING-BY, SEGMENT) makes the result
+endless.
+
 Examples:
 
 ```lisp
@@ -1407,6 +1464,10 @@ Examples:
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 3) part [2, 3)>)
 (pattern-meta (passage (seq :a :b) 3))
 => (:LENGTH 3)
+(passage-length (fast 2 (!> (passage (euclid 3 8) 4) (fields :note 60))))
+=> 2
+(pattern-meta (fast (seq 1 2) (passage (seq :a :b) 4)))
+=> NIL
 ```
 
 ### passage-length
@@ -1414,7 +1475,7 @@ Examples:
 `(x)`
 
 Return the length in beats of the passage X. Signal PATTERN-ERROR when X is
-not a passage.
+not a passage. Transformations keep or change the length; see PASSAGE.
 
 Examples:
 
@@ -1478,7 +1539,7 @@ Examples:
 `(pred p)`
 
 Return the events of P whose value satisfies the predicate PRED. P is made
-a pattern by TO-PATTERN.
+a pattern by TO-PATTERN. A passage keeps its length.
 
 Examples:
 
@@ -1493,7 +1554,7 @@ Examples:
 
 Return the events of P that are onsets: they have a whole that starts where
 the part does. P is made a pattern by TO-PATTERN. Fragments cut off by the
-query span, and continuous events, are dropped.
+query span, and continuous events, are dropped. A passage keeps its length.
 
 Examples:
 
@@ -1511,7 +1572,8 @@ Examples:
 Return P with each event repeated N times within its whole, as N equal
 events. N is a positive integer or a pattern of them, applied with an inner
 BIND; any other N signals PATTERN-ERROR. A continuous event is left as it
-is. P is made a pattern by TO-PATTERN.
+is. P is made a pattern by TO-PATTERN. A passage keeps its length, unless N is
+a pattern: then the result is endless.
 
 Examples:
 
@@ -1529,13 +1591,16 @@ Examples:
 `(fn p)`
 
 Return P with each value replaced by (FN value). P is made a pattern by
-TO-PATTERN. A function result signals FIELDS-ERROR.
+TO-PATTERN. A function result signals FIELDS-ERROR. A passage keeps its
+length.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value (query (pmap #'1+ (seq 1 2)) 0 4))
 => (2 3)
+(passage-length (pmap #'1+ (passage (seq 1 2) 4)))
+=> 4
 ```
 
 ### pmax
@@ -1691,7 +1756,7 @@ Examples:
 `(p)`
 
 Return P queried with pass 0, so every pass repeats the first. P is made a
-pattern by TO-PATTERN.
+pattern by TO-PATTERN. A passage keeps its length.
 
 Examples:
 
@@ -1705,10 +1770,15 @@ Examples:
 
 ### rev
 
-`(p)`
+`(p &key over)`
 
-Return P with each cycle played backwards. Wholes and parts are mirrored
-about the middle of the cycle. P is made a pattern by TO-PATTERN.
+Return P played backwards. A passage is reversed whole: its wholes and parts
+are mirrored about the middle of the passage, and it keeps its length. An
+endless pattern has each cycle reversed, mirrored about the middle of the
+cycle; with OVER, a positive rational number of beats, each OVER-beat span
+from beat 0 is reversed instead. The result of an endless pattern is endless.
+OVER with a passage signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a
+float OVER TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
 Examples:
 
@@ -1717,6 +1787,16 @@ Examples:
 => (3 2 1)
 (mapcar #'event-value (query (rev (seq 1 (seq 2 3))) 0 4))
 => (3 2 1)
+(let ((p (rev (passage (seq 1 2) 3))))
+  (list (passage-length p) (query p 0 4)))
+=> (3 (#<EVENT 2 whole [0, 1) part [0, 1)> #<EVENT 1 whole [1, 3) part [1, 3)>))
+(mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4))) 0 8))
+=> (2 1 4 3)
+(mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4)) :over 8) 0 8))
+=> (4 3 2 1)
+(handler-case (rev (passage (seq 1 2) 4) :over 2)
+  (pattern-error () :signalled))
+=> :SIGNALLED
 ```
 
 ### rhythm-tree
@@ -1772,7 +1852,8 @@ Examples:
 Return P sampled N times per cycle, each sample at the midpoint of its
 slot. The events have wholes, the slots, so a continuous P becomes discrete.
 P is made a pattern by TO-PATTERN. A discrete P is sampled too: each slot
-takes the value of P at its midpoint.
+takes the value of P at its midpoint. A passage keeps its length, the slots
+cut at its end, unless N is a pattern: then the result is endless.
 
 Examples:
 
@@ -1808,7 +1889,9 @@ Examples:
 
 Return P moved later by AMOUNT beats (earlier when negative). AMOUNT is a
 rational or a pattern of them, applied with an inner BIND. A float AMOUNT
-signals TIME-NOT-RATIONAL.
+signals TIME-NOT-RATIONAL. By a number, a passage's length changes by AMOUNT:
+a negative AMOUNT cuts the passage's start, and when no length remains the
+result is silence. By a pattern, the result is endless.
 
 Examples:
 
@@ -1817,6 +1900,11 @@ Examples:
 => (#<EVENT :A whole [-3, 1) part [0, 1)> #<EVENT :A whole [1, 5) part [1, 4)>)
 (mapcar #'event-part-start (query (shift -1 (seq :a :b)) 0 4))
 => (0 1 3)
+(passage-length (shift 1 (passage (seq :a :b) 4)))
+=> 5
+(let ((p (shift -2 (passage (seq :a :b) 4))))
+  (list (passage-length p) (query p 0 8)))
+=> (2 (#<EVENT :B whole [0, 2) part [0, 2)>))
 ```
 
 ### slow
@@ -1825,13 +1913,16 @@ Examples:
 
 Return P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0
 gives silence) or a pattern of them, applied with an inner BIND. A negative
-FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL.
+FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a passage's
+length is multiplied by FACTOR; by a pattern, the result is endless.
 
 Examples:
 
 ```lisp
 (query (slow 2 (seq :a :b)) 0 8)
 => (#<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :B whole [4, 8) part [4, 8)>)
+(passage-length (slow 2 (passage (seq :a :b) 4)))
+=> 8
 ```
 
 ### some-cycles-by
@@ -1939,7 +2030,7 @@ Examples:
 `(p)`
 
 Return P with every value replaced by an empty fields map, keeping its
-structure.
+structure, and a passage's length.
 
 Examples:
 
@@ -1972,7 +2063,9 @@ the cycle moved later by AMOUNT, a fraction of a slice (a rational or a
 pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
 an Nth of the context's cycle, whatever its length. N must be a positive
 integer. A moved event can start in the next slice, and the moved copy of the
-last event of the previous cycle can appear at the start of the span.
+last event of the previous cycle can appear at the start of the span. A
+passage keeps its length, an event moved past its end cut there, unless
+AMOUNT is a pattern: then the result is endless.
 
 Examples:
 
@@ -2311,7 +2404,7 @@ Examples:
 
 Return P queried with the context's cycle replaced by CYCLE, a positive
 rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN.
+CYCLE signals BAD-SPAN. A passage keeps its length.
 
 Examples:
 

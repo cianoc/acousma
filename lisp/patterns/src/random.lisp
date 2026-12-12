@@ -195,15 +195,18 @@ Examples:
   "Return P sampled N times per cycle, each sample at the midpoint of its
 slot. The events have wholes, the slots, so a continuous P becomes discrete.
 P is made a pattern by TO-PATTERN. A discrete P is sampled too: each slot
-takes the value of P at its midpoint.
+takes the value of P at its midpoint. A passage keeps its length, the slots
+cut at its end, unless N is a pattern: then the result is endless.
 
 Examples:
 (query (segment 2 saw) 0 4)
 => (#<EVENT 0.25d0 whole [0, 2) part [0, 2)> #<EVENT 0.75d0 whole [2, 4) part [2, 4)>)
 (mapcar #'event-value (query (segment 2 (seq 1 2 3)) 0 4))
 => (1 2 2 3)"
-  (combine (lambda (a b) (declare (ignore a)) b)
-           (fast n (pure nil)) p :structure :left))
+  (let* ((p (to-pattern p))
+         (result (combine (lambda (a b) (declare (ignore a)) b)
+                          (fast n (pure nil)) p :structure :left)))
+    (if (pattern-p n) result (keep-length result p))))
 
 (defun range (lo hi p)
   "Return P scaled from [0, 1) to [LO, HI): p * (hi - lo) + lo. LO and HI are
@@ -239,7 +242,7 @@ midpoint of the event's whole (its part, if continuous)."
                                    (rand-at seed pass (/ (+ (or ws ps) (or we pe)) 2)
                                             salt))
                       (funcall emit ws we ps pe v))))))
-      nil (pattern-ordered p))
+      (length-meta (pattern-length p)) (pattern-ordered p))
      repeat-each-pass)))
 
 (defun degrade-by (x p &key (salt 0) repeat-each-pass)
@@ -284,9 +287,11 @@ Examples:
 (mapcar #'event-value
         (query (sometimes-by 9/10 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)"
-  (maybe-repeat (stack (degrade-by x p :salt salt)
-                       (funcall fn (undegrade-by x p :salt salt)))
-                repeat-each-pass))
+  (let ((p (to-pattern p)))
+    (maybe-repeat (keep-length (stack (degrade-by x p :salt salt)
+                                      (funcall fn (undegrade-by x p :salt salt)))
+                               p)
+                  repeat-each-pass)))
 
 (defmacro define-sometimes (name x doc)
   `(defun ,name (fn p &key (salt 0) repeat-each-pass)
@@ -347,16 +352,18 @@ Examples:
   (let* ((p (to-pattern p))
          (q (to-pattern (funcall fn p))))
     (maybe-repeat
-     (%make-pattern
-      (lambda (start end ctx emit)
-        (let ((seed (context-seed ctx))
-              (pass (context-pass ctx)))
-          (map-cycles
-           (lambda (n s e)
-             (%query (if (< (rand-at seed pass (cycle-start ctx n) salt) x) q p)
-                     s e ctx emit))
-           ctx start end)))
-      nil (and (pattern-ordered p) (pattern-ordered q)))
+     (keep-length
+      (%make-pattern
+       (lambda (start end ctx emit)
+         (let ((seed (context-seed ctx))
+               (pass (context-pass ctx)))
+           (map-cycles
+            (lambda (n s e)
+              (%query (if (< (rand-at seed pass (cycle-start ctx n) salt) x) q p)
+                      s e ctx emit))
+            ctx start end)))
+       nil (and (pattern-ordered p) (pattern-ordered q)))
+      p)
      repeat-each-pass)))
 
 (setf (documentation 'saw 'variable)

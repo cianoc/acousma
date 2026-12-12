@@ -162,7 +162,7 @@ Examples:
 
 (defun passage-length (x)
   "Return the length in beats of the passage X. Signal PATTERN-ERROR when X is
-not a passage.
+not a passage. Transformations keep or change the length; see PASSAGE.
 
 Examples:
 (passage-length (passage (seq :a :b) 3))
@@ -182,32 +182,31 @@ Examples:
                      :detail "a passage length must be a positive rational"))
   length)
 
-(defun clip-to-length (p length)
-  "P with every whole and part clipped to [0, LENGTH), as a passage."
-  (%make-pattern
-   (lambda (start end ctx emit)
-     (let ((qs (max start 0))
-           (qe (min end length)))
-       (when (< qs qe)
-         (%query p qs qe ctx
-                 (lambda (ws we ps pe v)
-                   (funcall emit
-                            (and ws (max ws 0)) (and we (min we length))
-                            ps pe v))))))
-   (list :length length)
-   (pattern-ordered p)))
-
 (defun passage (p length)
   "Return P as a finished piece of LENGTH beats (a rational > 0): every
 event's whole and part are clipped to [0, LENGTH), and events outside are
 dropped. The result is a pattern whose meta holds :LENGTH. P is made a pattern
 by TO-PATTERN. A LENGTH that is not positive signals BAD-SPAN.
 
+The length survives transformation. The ! operators, COMBINE, PMAP, AS-FIELD,
+STRUCTURE-ONLY and NUDGE keep the length of the side whose structure is kept;
+with structure from both sides, the shorter of two lengths, or the one there
+is. FAST and SLOW by a number scale it, and SHIFT by a number changes it by
+the amount (a negative amount cuts the start; with no length left, the result
+is silence). REV reverses the whole passage. The other transformations keep
+the length, cutting at its end any event they move past it. A patterned
+amount (FAST, SLOW, SHIFT, PLY, OFF, SWING-BY, SEGMENT) makes the result
+endless.
+
 Examples:
 (query (passage (seq :a :b) 3) 0 8)
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 3) part [2, 3)>)
 (pattern-meta (passage (seq :a :b) 3))
-=> (:LENGTH 3)"
+=> (:LENGTH 3)
+(passage-length (fast 2 (!> (passage (euclid 3 8) 4) (fields :note 60))))
+=> 2
+(pattern-meta (fast (seq 1 2) (passage (seq :a :b) 4)))
+=> NIL"
   (check-length length)
   (clip-to-length (to-pattern p) length))
 

@@ -49,6 +49,7 @@
                (:file "transform-tests")
                (:file "rhythm-tests")
                (:file "generator-tests")
+               (:file "length-tests")
                (:file "bench-tests")
                (:file "doc-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and
