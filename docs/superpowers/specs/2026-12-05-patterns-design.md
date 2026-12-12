@@ -121,6 +121,9 @@ Within the core, three pattern models were considered:
   - Other transformations keep the length.
   - A patterned amount, such as `(fast (seq 1 2) p)`, drops the length: the result is endless.
 - **`rev`** on a passage reverses the whole passage. On an endless pattern it reverses each cycle, and takes an optional `:over n` to reverse each n-beat span instead: `(rev (slow 2 (seq 1 2 3 4)) :over 8)` gives 4 3 2 1. The result stays endless.
+- **Bar-by-bar functions stay bar by bar on a passage.**
+  - `palindrome` on a passage plays it forwards, then the whole passage backwards, as one passage of twice the length. On an endless pattern it stays per cycle: forwards in even cycles, `rev` in odd ones.
+  - The functions that choose cycles (`every-n`, `whenmod`, `when-cycle`, `chunk`, `within`, `some-cycles-by`, `iter`) give their function an endless view of a passage, so `(every-n 2 #'rev passage)` reverses each chosen bar in place. The passage length is restored on the result.
 - **Tidal's standard transformations,** with the same meanings: `rev`, `every`, `whenmod`, `sometimesBy` and its family, `degradeBy`, `iter`, `palindrome`, `off`, `superimpose`, `jux` (once panning exists), `ply`, `linger`, `chunk`, `segment`, `range`, `swingBy`, `nudge`, and continuous signals (`sine`, `saw`, `tri`, `square`, `rand`, `perlin`) sampled at event times. Sample-slicing ones (`chop`, `striate`, `slice`) come once samples exist (engine plan 7).
 - **Multichannel tuples** for chords are kept from `sc-sequencers`: a tuple value expands into simultaneous events. The wrap rule is SuperCollider's, as in the engine's language.
 

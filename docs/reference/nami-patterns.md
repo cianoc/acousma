@@ -593,8 +593,9 @@ Examples:
 
 Return P with FN applied, in cycle c, to the (mod c N)-th of N equal parts
 of the cycle, from 0, chosen by whole start. N must be a positive integer,
-else PATTERN-ERROR is signalled. FN is called once, with P, and its result is
-made a pattern by TO-PATTERN.
+else PATTERN-ERROR is signalled. FN is called once, with P (a passage without
+its length, so FN works cycle by cycle), and its result is made a pattern by
+TO-PATTERN; a passage keeps its length.
 
 Examples:
 
@@ -935,8 +936,9 @@ Examples:
 `(n fn p &key (offset 0))`
 
 Return P with FN applied to it in the cycles c where (mod (- c OFFSET) N)
-is 0. FN is called once, with P, and its result is made a pattern by
-TO-PATTERN. N must be a positive integer and OFFSET an integer, else
+is 0. FN is called once, with P (a passage without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a passage
+keeps its length. N must be a positive integer and OFFSET an integer, else
 PATTERN-ERROR is signalled.
 
 Examples:
@@ -1393,17 +1395,21 @@ Examples:
 
 `(p)`
 
-Return P in even cycles and (rev P) in odd ones. Cycle c plays source cycle
-c, so a pattern that varies by cycle plays its own cycles in order. For such
-patterns this differs from Tidal's slowcat-based code, which plays source
-cycle (floor c 2) in both; it matches Tidal's documentation of palindrome and
-Strudel's palindrome.
+Return the passage P followed by (rev P), the whole passage backwards, as a
+passage of twice the length. An endless P plays P in even cycles and (rev P)
+in odd ones. Cycle c plays source cycle c, so a pattern that varies by cycle
+plays its own cycles in order. For such patterns this differs from Tidal's
+slowcat-based code, which plays source cycle (floor c 2) in both; it matches
+Tidal's documentation of palindrome and Strudel's palindrome.
 
 Examples:
 
 ```lisp
 (mapcar #'event-value (query (palindrome (seq 1 2 3)) 0 12))
 => (1 2 3 3 2 1 1 2 3)
+(let ((p (palindrome (passage (seq 1 2 3 4) 4))))
+  (list (passage-length p) (mapcar #'event-value (query p 0 8))))
+=> (8 (1 2 3 4 4 3 2 1))
 ```
 
 ### par
@@ -1931,7 +1937,9 @@ Examples:
 
 Return P with FN applied to whole cycles: cycle n plays (FN P) when
 (rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P, and its result is made a pattern by TO-PATTERN. With
+called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length. With
 REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
@@ -2373,8 +2381,9 @@ Examples:
 `(pred fn p)`
 
 Return P with FN applied to it in the cycles c where (PRED c) is true. PRED
-takes the cycle number, an integer. FN is called
-once, with P, and its result is made a pattern by TO-PATTERN.
+takes the cycle number, an integer. FN is called once, with P (a passage
+without its length, so FN works cycle by cycle), and its result is made a
+pattern by TO-PATTERN; a passage keeps its length.
 
 Examples:
 
@@ -2389,7 +2398,9 @@ Examples:
 
 Return P with FN applied to it in the cycles c where (mod c A) >= B. A
 must be a positive integer and B an integer, else PATTERN-ERROR is signalled.
-FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+FN is called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length.
 
 Examples:
 
@@ -2422,7 +2433,9 @@ Examples:
 Return P with FN applied to the events whose whole starts at a position
 in the cycle within [START, END), given as fractions of a cycle (rationals);
 the other events are unchanged. For a continuous event the part start counts.
-FN is called once, with P, and its result is made a pattern by TO-PATTERN.
+FN is called once, with P (a passage without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+length.
 
 Examples:
 

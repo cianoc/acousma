@@ -135,7 +135,6 @@ whole when it has one, inside [0, length)."
           (list 'every-n (every-n 2 (lambda (q) (slow 2 q)) p))
           (list 'when-cycle (when-cycle #'oddp (lambda (q) (shift 3 q)) p))
           (list 'whenmod (whenmod 2 1 #'rev p))
-          (list 'palindrome (palindrome p))
           (list 'superimpose (superimpose (lambda (q) (shift 1 q)) p))
           (list 'off (off 1 add10 p))
           (list 'ply (ply 2 p))
@@ -186,3 +185,45 @@ whole when it has one, inside [0, length)."
   ;; every-n's slowed copy is cut at the length.
   (is evs= '((0 2 0 2 1) (2 4 2 4 2))
       (evs (every-n 1 (lambda (q) (slow 2 q)) (p4)) -4 8 :cycle 4)))
+
+;;; Bar-by-bar functions on a passage (design doc, "Bar-by-bar functions stay
+;;; bar by bar on a passage").
+
+(defun two-bars ()
+  "A two-bar (8-beat) passage: 1 2 in bar 0, 3 4 in bar 1."
+  (passage (slow 2 (seq 1 2 3 4)) 8))
+
+(defun bar-values (p from to)
+  "The values of P's events over [FROM, TO), by onset."
+  (mapcar #'event-value
+          (sort (query p from to) #'< :key #'event-part-start)))
+
+(define-test palindrome-on-a-passage
+  :parent nami-patterns/tests
+  (let ((p (palindrome (two-bars))))
+    (is eql 16 (len p))
+    (is equal '(1 2 3 4 4 3 2 1) (bar-values p 0 16))
+    (is equal '(1 2 3 4 4 3 2 1) (bar-values p -8 24))
+    (true (inside-length-p p)))
+  ;; An endless pattern stays per cycle.
+  (is equal '(1 2 2 1 1 2) (bar-values (palindrome (seq 1 2)) 0 12)))
+
+(define-test cycle-choosers-see-bars
+  :parent nami-patterns/tests
+  (flet ((check (name p expected)
+           (is eql 8 (len p) "~A keeps the length" name)
+           (is equal expected (bar-values p 0 16) "~A works bar by bar" name)
+           (true (inside-length-p p) "~A stays inside the length" name)))
+    (check 'every-n (every-n 2 #'rev (two-bars)) '(2 1 3 4))
+    (check 'whenmod (whenmod 2 1 #'rev (two-bars)) '(1 2 4 3))
+    (check 'when-cycle (when-cycle #'oddp #'rev (two-bars)) '(1 2 4 3))
+    (check 'chunk (chunk 2 #'rev (two-bars)) '(2 2 3 3))
+    (check 'within (within 0 1/2 #'rev (two-bars)) '(2 2 4 4))
+    (check 'some-cycles-by (some-cycles-by 1 #'rev (two-bars)) '(2 1 4 3))
+    ;; iter shows bar 1 from its middle on into the next bar; past the
+    ;; passage's end there is nothing, so 3 is not heard.
+    (check 'iter (iter 2 (two-bars)) '(1 2 4)))
+  ;; The function sees an endless view: it is not a passage.
+  (let (seen)
+    (every-n 1 (lambda (q) (setf seen (len q)) q) (two-bars))
+    (is eql nil seen)))
