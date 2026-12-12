@@ -131,7 +131,8 @@ FIELDS-ERROR. A non-empty list becomes a tuple, so it plays as a chord; nil
 stays nil, the empty fields map; a vector stays one array value. A list with
 a pattern among its elements is instead the STACK of its elements made
 patterns, so [60 (seq 62 64)] holds 60 for the cycle while the sequence plays
-over it.
+over it. Patterns are recognised only at the top level of a list, so a
+pattern nested in an inner list is not stacked.
 
 Examples:
 (mapcar #'event-value (query (to-pattern 5) 0 8))

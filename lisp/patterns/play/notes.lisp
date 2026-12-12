@@ -253,7 +253,7 @@ narrower type to catch."
       (dolist (key (fields-keys v))
         (unless (member key *reserved-fields*)
           (let ((x (field v key)))
-            (when (vectorp x)
+            (when (and (vectorp x) (not (stringp x)))
               (signal-bad-event
                event
                (format nil "~S is a vector, which is one array value, and synth parameters can't take arrays yet: array parameters arrive with engine plan 3b (write a list for a chord)"
