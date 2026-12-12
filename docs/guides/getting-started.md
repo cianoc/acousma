@@ -124,7 +124,8 @@ tuple, which plays as a chord, and a list that holds patterns is a stack. A
 A vector is not a list: it stays one value, and `nami-play` rejects a vector
 field until the engine takes array parameters.
 
-SLIME and Sly pick up the readtable from the `in-readtable` form. Paredit and
+Evaluate the `in-readtable` form (or compile the file) once, and SLIME and Sly
+then read the file's forms with it. Paredit and
 smartparens pair `{ }` and `[ ]`.
 
 ## Play it

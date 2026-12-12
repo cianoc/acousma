@@ -119,8 +119,8 @@ sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
 :QOS), (:SCHEDULER :JOIN-TIMEOUT) and (:SCHEDULER :STALL) for the scheduler
 thread; and (NIL ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind)
 for the engine's notifications. The first occurrence prints a line with the
-player, the condition's type and its report. Later ones within the log's interval are
-only counted; the next one after it prints "(repeated N times)" for the
+player, the condition's type and its report. Later ones within the log's
+interval are only counted; the next one after it prints "(repeated N times)" for the
 suppressed ones, then starts a new interval. It is safe to call from several
 threads at once. Returns NIL.
 

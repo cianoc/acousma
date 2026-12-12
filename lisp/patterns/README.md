@@ -33,11 +33,13 @@ Then, in SBCL from the repository root:
 (asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-patterns.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-play.asd" (uiop:getcwd)))
-(ql:quickload :nami-play)
+(asdf:load-asd (merge-pathnames "lisp/patterns/nami-syntax.asd" (uiop:getcwd)))
+(ql:quickload '(:nami-play :nami-syntax))
 ```
 
 `nami-play` depends on `nami-patterns` and on `acousma`, the engine's Lisp
-client. To use the patterns alone, load only `nami-patterns.asd` and
+client. `nami-syntax` is optional and needs only `named-readtables`. To use the
+patterns alone, load only `nami-patterns.asd` and
 `(asdf:load-system :nami-patterns)`.
 
 ## Usage
@@ -78,7 +80,7 @@ renders.
 ## Shorter syntax
 
 `nami-syntax` is an optional system with a readtable for the common forms.
-Load it after `nami-patterns` and opt in with `in-readtable`; nothing else
+Load it after `nami-patterns` (the Installation block above does) and opt in with `in-readtable`; nothing else
 depends on it, and every form has a plain equivalent.
 
 ```lisp
@@ -91,15 +93,16 @@ depends on it, and every form has a plain equivalent.
 - `{a b}` reads as `(seq a b)`, and `#{a b}` as `(cat a b)`.
 - `_` at the top level of braces is silence. `{}` is silence too.
 
-A vector `#(a b)` is not a list: it stays one value. SLIME and Sly pick up the
-readtable from the `in-readtable` form. Paredit and smartparens pair `{ }` and
+A vector `#(a b)` is not a list: it stays one value. Evaluate the
+`in-readtable` form (or compile the file) once, and SLIME and Sly then read the
+file's forms with it. Paredit and smartparens pair `{ }` and
 `[ ]`.
 
 ## Tests
 
 From the repository root:
 
-    lisp/patterns/test.sh            # nami-patterns, nami-play and nami-syntax, no engine
+    lisp/patterns/test.sh            # the three systems, no engine
     lisp/patterns/test.sh engine     # tests that boot the engine
     lisp/patterns/test.sh docs       # regenerate docs/reference
 
