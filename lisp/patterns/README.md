@@ -38,8 +38,8 @@ Then, in SBCL from the repository root:
 ```
 
 `nami-play` depends on `nami-patterns` and on `acousma`, the engine's Lisp
-client. `nami-syntax` is optional and needs only `named-readtables`. To use the
-patterns alone, load only `nami-patterns.asd` and
+client. `nami-syntax` is optional and needs only `named-readtables`. To use
+the patterns alone, load only `nami-patterns.asd` and
 `(asdf:load-system :nami-patterns)`.
 
 ## Usage
@@ -80,8 +80,9 @@ renders.
 ## Shorter syntax
 
 `nami-syntax` is an optional system with a readtable for the common forms.
-Load it after `nami-patterns` (the Installation block above does) and opt in with `in-readtable`; nothing else
-depends on it, and every form has a plain equivalent.
+Load it after `nami-patterns` (the Installation block above does) and opt in
+with `in-readtable`; nothing else depends on it, and every form has a plain
+equivalent.
 
 ```lisp
 (named-readtables:in-readtable nami-syntax:syntax)
@@ -95,8 +96,7 @@ depends on it, and every form has a plain equivalent.
 
 A vector `#(a b)` is not a list: it stays one value. Evaluate the
 `in-readtable` form (or compile the file) once, and SLIME and Sly then read the
-file's forms with it. Paredit and smartparens pair `{ }` and
-`[ ]`.
+file's forms with it. Paredit and smartparens pair `{ }` and `[ ]`.
 
 ## Tests
 

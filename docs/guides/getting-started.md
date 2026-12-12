@@ -125,8 +125,8 @@ A vector is not a list: it stays one value, and `nami-play` rejects a vector
 field until the engine takes array parameters.
 
 Evaluate the `in-readtable` form (or compile the file) once, and SLIME and Sly
-then read the file's forms with it. Paredit and
-smartparens pair `{ }` and `[ ]`.
+then read the file's forms with it. Paredit and smartparens pair `{ }` and
+`[ ]`.
 
 ## Play it
 
