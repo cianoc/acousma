@@ -30,9 +30,9 @@ BAD-EVENT reason field) for a bad event; (player condition-type) for an error
 sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
 :IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
 (:SCHEDULER condition-type report), (:SCHEDULER ENGINE-GONE), (:SCHEDULER
-:QOS) and (:SCHEDULER :JOIN-TIMEOUT) for the scheduler thread; and (NIL
-ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind) for the engine's
-notifications. The first occurrence prints a line with the player, the
+:QOS), (:SCHEDULER :JOIN-TIMEOUT) and (:SCHEDULER :STALL) for the scheduler
+thread; and (NIL ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind)
+for the engine's notifications. The first occurrence prints a line with the player, the
 condition's type and its report. Later ones within the log's interval are
 only counted; the next one after it prints \"(repeated N times)\" for the
 suppressed ones, then starts a new interval. It is safe to call from several

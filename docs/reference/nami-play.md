@@ -60,7 +60,7 @@ Examples:
 
 `nil`
 
-Returns four values from the scheduler (zeros and NIL when none has run):
+Returns six values from the scheduler (zeros and NIL when none has run):
 LATE, notes sent less than the backend's lead before their onset, or reported
 late by the engine although sent in time; each note counts once. DROPPED,
 notes more than *LOOKAHEAD* past their onset when their window rendered,
@@ -74,14 +74,19 @@ smallest margin of the notes sent, in seconds: onset minus the backend's lead
 minus the time it was sent, negative for a late note; NIL when none was sent.
 The engine backend's lead is the engine's required lead (its device latency
 plus one callback period). A note exactly one
-*LOOKAHEAD* late counts as LATE, not DROPPED. The values of a stopped
-scheduler stay readable until a new one starts.
+*LOOKAHEAD* late counts as LATE, not DROPPED. STALLED-BEATS (a rational) and
+STALLED-SECONDS (a real), the spans the scheduler skipped after stalls,
+summed: when a step finds the first beat not yet sent more than four
+lookaheads behind the clock (the computer slept, say), it resumes from now on
+the same beat grid without querying the missed span, logs one line, and adds
+the span here; no note in it counts as LATE or DROPPED. The values of a
+stopped scheduler stay readable until a new one starts.
 
 Examples:
 
 ```lisp
 (multiple-value-list (late-count))
-=> (0 0 0 NIL)
+=> (0 0 0 NIL 0 0)
 ```
 
 ### log-counts
@@ -111,9 +116,9 @@ BAD-EVENT reason field) for a bad event; (player condition-type) for an error
 sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
 :IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
 (:SCHEDULER condition-type report), (:SCHEDULER ENGINE-GONE), (:SCHEDULER
-:QOS) and (:SCHEDULER :JOIN-TIMEOUT) for the scheduler thread; and (NIL
-ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind) for the engine's
-notifications. The first occurrence prints a line with the player, the
+:QOS), (:SCHEDULER :JOIN-TIMEOUT) and (:SCHEDULER :STALL) for the scheduler
+thread; and (NIL ENGINE-LATE-NOTE) and (NIL ENGINE-NOTIFICATION-ERROR kind)
+for the engine's notifications. The first occurrence prints a line with the player, the
 condition's type and its report. Later ones within the log's interval are
 only counted; the next one after it prints "(repeated N times)" for the
 suppressed ones, then starts a new interval. It is safe to call from several
@@ -384,7 +389,8 @@ Examples:
 
 `nil`
 
-Sets the three counts of LATE-COUNT to zero and its MIN-MARGIN to NIL.
+Sets the three counts and the two stall totals of LATE-COUNT to zero and
+its MIN-MARGIN to NIL.
 Notes sent on time before the reset are still counted late if the engine
 reports them late afterwards. Returns NIL.
 
@@ -394,7 +400,7 @@ Examples:
 (reset-late-count)
 => NIL
 (progn (reset-late-count) (multiple-value-list (late-count)))
-=> (0 0 0 NIL)
+=> (0 0 0 NIL 0 0)
 ```
 
 ### seconds->beat

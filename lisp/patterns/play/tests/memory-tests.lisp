@@ -19,3 +19,19 @@
               "~S: ~:D cache states" (getf run :loop) (getf end :cache))
         (true (< (getf end :growth) 1000000)
               "~S: ~:D bytes of heap growth" (getf run :loop) (getf end :growth))))))
+
+(define-test stall-run-smoke
+  :parent nami-play/tests
+  ;; STALL-RUN (test.sh measure-stall) reports, for each density, the first
+  ;; step after a stall. Only its keys and the skip are checked here: the
+  ;; measured numbers are reported, never asserted.
+  (let ((reports (nami-play/measure:stall-run :densities '(16) :gap 10 :quiet t)))
+    (is = 1 (length reports))
+    (let ((r (first reports)))
+      (is = 16 (getf r :events-per-second))
+      (is = 10 (getf r :gap))
+      (true (realp (getf r :first-step-seconds)))
+      (true (integerp (getf r :bytes-consed)))
+      (true (plusp (getf r :notes-sent)))
+      (true (plusp (getf r :stalled-beats)))
+      (is = 0 (getf r :dropped)))))

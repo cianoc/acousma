@@ -25,6 +25,11 @@ Examples:
   *lookahead*
   => 1/5")
 
+(defconstant +stall-lookaheads+ 4
+  "How many lookaheads behind its clock the scheduler may fall before a step
+is a stall: a step whose horizon is more than this many lookaheads (4/5 s at
+the default 1/5) before its clock reading skips ahead (see SCHEDULER-STEP).")
+
 (defvar *tick* 1/50
   "The time between the scheduler's steps, in seconds (an exact rational):
 1/50 by default. A scheduler reads it when it starts.
@@ -77,6 +82,7 @@ so beat times never hold a float or an enormous denominator."
   (players (make-player-table))
   (built (make-hash-table :test 'eq))    ; instrument -> t, or :failed if its build failed
   (late 0) (dropped 0)
+  (stalled-beats 0) (stalled-seconds 0)  ; the spans stalls skipped, summed
   (engine-late 0 :type sb-ext:word)      ; incremented atomically by the hook
   (min-margin nil)                       ; smallest send margin since the reset
   (sent-on-time (make-hash-table))       ; note id -> onset, for engine :LATE
@@ -187,6 +193,15 @@ caller holds SCHEDULER's lock."
 
 ;;; Stepping
 
+(defun log-stall (scheduler seconds from to)
+  "Logs a stall that skipped SECONDS, the beats [FROM, TO), on SCHEDULER's
+log under the key (:SCHEDULER :STALL). Never signals."
+  (safe-log (scheduler-log scheduler) (list :scheduler :stall)
+            (make-condition 'simple-warning
+                            :format-control "stalled ~,1F s; skipped beats ~A–~A"
+                            :format-arguments (list seconds from to))
+            :scheduler))
+
 (defun scheduler-step (scheduler)
   "Renders SCHEDULER's next window live: from its horizon to the beat at the
 backend's time now plus the lookahead, then moves the horizon there. A clock
@@ -197,21 +212,52 @@ in the past is not sent and is counted dropped (exactly one lookahead is
 late). The smallest margin (onset - lead - now) of the notes sent is kept
 for LATE-COUNT. Notes sent on time are remembered by id until their onset is
 more than a second before a step's now, so that an engine :LATE for one
-counts it late. Errors in patterns, events or the
-backend are logged; ENGINE-GONE is signalled. Returns the number of notes
-sent, the window's start and its end (the new horizon)."
+counts it late.
+
+A step whose horizon is more than +STALL-LOOKAHEADS+ lookaheads (4/5 s at the
+default 1/5) before its clock reading is a stall (the computer slept, or a
+pattern function stopped in the debugger): it skips ahead. The horizon moves to
+the beat at that reading, on the same transport, so every player stays on its
+beat grid, and the window from there is rendered as usual; the skipped span is
+never queried, and none of its notes counts as late or dropped. The span is
+added to the stall totals that LATE-COUNT returns, in beats and in seconds,
+and one line, \"stalled X s; skipped beats A–B\", is logged under the key
+(:SCHEDULER :STALL). A replacement whose swap beat falls in the span has taken
+over after the step. Errors in patterns, events or the backend are logged;
+ENGINE-GONE is signalled. Returns the number of notes sent, the window's start
+and its end (the new horizon).
+
+Examples:
+  (let* ((backend (make-recording-backend))
+         (s (make-scheduler backend :log (make-rate-limited-log
+                                          :stream (make-broadcast-stream)))))
+    (setf (backend-now backend) 10)
+    (multiple-value-list (scheduler-step s)))
+  => (0 98/5 20)"
   (let ((now (clock-seconds (backend-now (scheduler-backend scheduler)))))
-    (multiple-value-bind (from to transport players)
+    (multiple-value-bind (from to transport players stall)
         (with-scheduler-lock (scheduler)
           (let* ((from (scheduler-horizon scheduler))
                  (transport (scheduler-transport scheduler))
-                 (to (max from (seconds->beat transport
-                                              (+ now (scheduler-lookahead scheduler))))))
-            (setf (scheduler-horizon scheduler) to)
-            (values from to transport
-                    (when (< from to)
-                      (mapcar #'snapshot-player
-                              (player-list (scheduler-players scheduler)))))))
+                 (lookahead (scheduler-lookahead scheduler))
+                 (stall nil))
+            (let ((behind (- now (beat->seconds transport from))))
+              (when (> behind (* +stall-lookaheads+ lookahead))
+                ;; A stall: skip to the beat at now, on the same transport.
+                (let ((beat (seconds->beat transport now)))
+                  (setf stall (list behind from beat))
+                  (incf (scheduler-stalled-beats scheduler) (- beat from))
+                  (incf (scheduler-stalled-seconds scheduler) behind)
+                  (setf from beat))))
+            (let ((to (max from (seconds->beat transport (+ now lookahead)))))
+              (setf (scheduler-horizon scheduler) to)
+              (values from to transport
+                      (when (< from to)
+                        (mapcar #'snapshot-player
+                                (player-list (scheduler-players scheduler))))
+                      stall))))
+      (when stall
+        (apply #'log-stall scheduler stall))
       (if (= from to)
           (values 0 from to)
           (let* ((backend (make-instance 'checked-backend :scheduler scheduler))
