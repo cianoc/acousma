@@ -199,6 +199,12 @@ Examples:
 => (3 5)")
 
 ;;; The ! operators
+;;;
+;;; Each operator joins two or more patterns, folding left to right: (!+ a b c)
+;;; is (!+ (!+ a b) c). The ! sits on the side whose structure (rhythm) is
+;;; kept: !+ keeps the left pattern's, +! the right's, !+! both. The families
+;;; are > and < (merge fields, right or left winning) and + - * / % (VALUE-OP).
+;;; Fewer than two patterns signal PATTERN-ERROR.
 
 (defun merge-values-left (a b)
   "The union of two fields values, A winning. nil is an empty map."
@@ -219,172 +225,299 @@ Examples:
      (fold-patterns ',name ,structure ,fn patterns)))
 
 (define-bang !> :left #'merge-values
-  "Return PATTERNS combined by merging their fields, the right side's fields winning, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!> a b c) is (!> (!> a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+  "Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of the left pattern. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also >! and !>!. To build the values, see FIELDS and
+AS-FIELD.
 
 Examples:
-(query (!> (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
-=> (#<EVENT #<FIELDS :A 5 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :B 2 :A 5 :C 6> whole [2, 4) part [2, 4)>)")
+(mapcar #'event-value
+        (query (!> (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (!> (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)")
 
 (define-bang >! :right #'merge-values
-  "Return PATTERNS combined by merging their fields, the right side's fields winning, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (>! a b c) is (>! (>! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+  "Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also !> and !>!.
 
 Examples:
-(query (>! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
-=> (#<EVENT #<FIELDS :A 5 :C 6> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :B 2 :A 5 :C 6> whole [0, 4) part [2, 4)>)")
+(mapcar #'event-value
+        (query (>! (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (>! (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 4) part [2, 4)>)")
 
 (define-bang !>! :both #'merge-values
-  "Return PATTERNS combined by merging their fields, the right side's fields winning, with the structure of both: an event's whole is the intersection of the two wholes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!>! a b c) is (!>! (!>! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+  "Merge the fields of PATTERNS, the right side winning where both have a
+field, keeping the rhythm of both patterns. The ! marks the side whose
+structure is kept, and !>! keeps both. Takes two or more patterns, folded
+left to right. See also !> and >!.
 
 Examples:
-(query (!>! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
-=> (#<EVENT #<FIELDS :A 5 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :B 2 :A 5 :C 6> whole [2, 4) part [2, 4)>)")
+(mapcar #'event-value
+        (query (!>! (fields :note 60 :amp 1)
+                    (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :NOTE 60 :AMP 1/2 :INSTRUMENT :BELLS>)
+(query (!>! (seq (fields :note 60) (fields :note 64))
+            (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :NOTE 60 :INSTRUMENT :BELLS :AMP 1/2> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :NOTE 64 :INSTRUMENT :BELLS :AMP 1/2> whole [2, 4) part [2, 4)>)")
 
 (define-bang !< :left #'merge-values-left
-  "Return PATTERNS combined by merging their fields, the left side's fields winning, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!< a b c) is (!< (!< a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+  "Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of the left pattern. The ! marks the side whose structure
+is kept, and !<! keeps both. Takes two or more patterns, folded left to
+right. See also <! and !<!. To build the values, see FIELDS and AS-FIELD.
 
 Examples:
-(query (!< (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
-=> (#<EVENT #<FIELDS :A 1 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 5 :C 6 :B 2> whole [2, 4) part [2, 4)>)")
+(mapcar #'event-value
+        (query (!< (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (!< (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [2, 4) part [2, 4)>)")
 
 (define-bang <! :right #'merge-values-left
-  "Return PATTERNS combined by merging their fields, the left side's fields winning, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (<! a b c) is (<! (<! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+  "Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !<! keeps both. Takes two or more patterns, folded
+left to right. See also !< and !<!.
 
 Examples:
-(query (<! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
-=> (#<EVENT #<FIELDS :A 1 :C 6> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 5 :C 6 :B 2> whole [0, 4) part [2, 4)>)")
+(mapcar #'event-value
+        (query (<! (fields :note 60 :amp 1)
+                   (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (<! (seq (fields :note 60) (fields :note 64))
+           (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [0, 4) part [2, 4)>)")
 
 (define-bang !<! :both #'merge-values-left
-  "Return PATTERNS combined by merging their fields, the left side's fields winning, with the structure of both: an event's whole is the intersection of the two wholes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!<! a b c) is (!<! (!<! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+  "Merge the fields of PATTERNS, the left side winning where both have a field,
+keeping the rhythm of both patterns. The ! marks the side whose structure is
+kept, and !<! keeps both. Takes two or more patterns, folded left to right.
+See also !< and <!.
 
 Examples:
-(query (!<! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
-=> (#<EVENT #<FIELDS :A 1 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 5 :C 6 :B 2> whole [2, 4) part [2, 4)>)")
+(mapcar #'event-value
+        (query (!<! (fields :note 60 :amp 1)
+                    (fields :amp 1/2 :instrument :bells))
+               0 4))
+=> (#<FIELDS :AMP 1 :INSTRUMENT :BELLS :NOTE 60>)
+(query (!<! (seq (fields :note 60) (fields :note 64))
+            (fields :instrument :bells :amp 1/2))
+       0 4)
+=> (#<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 60> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :INSTRUMENT :BELLS :AMP 1/2 :NOTE 64> whole [2, 4) part [2, 4)>)")
 
 (define-bang !+ :left (lambda (va vb) (value-op #'+ va vb))
-  "Return PATTERNS combined by adding their values with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!+ a b c) is (!+ (!+ a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of the left pattern. The ! marks the side whose structure is kept,
+and !+! keeps both. Takes two or more patterns, folded left to right. See
+also +! and !+!.
 
 Examples:
-(query (!+ (seq 1 2) (seq 10 20 30)) 0 2)
-=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!+ (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (!+ (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 2) part [0, 4/3)> #<EVENT 67 whole [0, 2) part [4/3, 2)>)")
 
 (define-bang +! :right (lambda (va vb) (value-op #'+ va vb))
-  "Return PATTERNS combined by adding their values with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (+! a b c) is (+! (+! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of the right pattern. The ! marks the side whose structure is kept,
+and !+! keeps both. Takes two or more patterns, folded left to right. See
+also !+ and !+!.
 
 Examples:
-(query (+! (seq 1 2) (seq 10 20 30)) 0 2)
-=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (+! (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (+! (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 4/3) part [0, 4/3)> #<EVENT 67 whole [4/3, 8/3) part [4/3, 2)>)")
 
 (define-bang !+! :both (lambda (va vb) (value-op #'+ va vb))
-  "Return PATTERNS combined by adding their values with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!+! a b c) is (!+! (!+! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Add the values of PATTERNS (a melody and a transposition, say), keeping the
+rhythm of both patterns. The ! marks the side whose structure is kept, and
+!+! keeps both. Takes two or more patterns, folded left to right. See also
+!+ and +!.
 
 Examples:
-(query (!+! (seq 1 2) (seq 10 20 30)) 0 2)
-=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!+! (seq 60 62 64) 12)
+               0 4))
+=> (72 74 76)
+(query (!+! (seq 60 62) (seq 0 7 12))
+       0 2)
+=> (#<EVENT 60 whole [0, 4/3) part [0, 4/3)> #<EVENT 67 whole [4/3, 2) part [4/3, 2)>)")
 
 (define-bang !- :left (lambda (va vb) (value-op #'- va vb))
-  "Return PATTERNS combined by subtracting the right values from the left with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!- a b c) is (!- (!- a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of the left pattern. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also -!
+and !-!.
 
 Examples:
-(query (!- (seq 10 20) (seq 1 2 3)) 0 2)
-=> (#<EVENT 9 whole [0, 2) part [0, 4/3)> #<EVENT 8 whole [0, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!- (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)")
 
 (define-bang -! :right (lambda (va vb) (value-op #'- va vb))
-  "Return PATTERNS combined by subtracting the right values from the left with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (-! a b c) is (-! (-! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of the right pattern. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also !-
+and !-!.
 
 Examples:
-(query (-! (seq 10 20) (seq 1 2 3)) 0 2)
-=> (#<EVENT 9 whole [0, 4/3) part [0, 4/3)> #<EVENT 8 whole [4/3, 8/3) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (-! (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)")
 
 (define-bang !-! :both (lambda (va vb) (value-op #'- va vb))
-  "Return PATTERNS combined by subtracting the right values from the left with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!-! a b c) is (!-! (!-! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Subtract the later values of PATTERNS from the earlier, keeping the rhythm
+of both patterns. The ! marks the side whose structure is kept, and !-!
+keeps both. Takes two or more patterns, folded left to right. See also !-
+and -!.
 
 Examples:
-(query (!-! (seq 10 20) (seq 1 2 3)) 0 2)
-=> (#<EVENT 9 whole [0, 4/3) part [0, 4/3)> #<EVENT 8 whole [4/3, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!-! (seq 72 74 76) 12)
+               0 4))
+=> (60 62 64)")
 
 (define-bang !* :left (lambda (va vb) (value-op #'* va vb))
-  "Return PATTERNS combined by multiplying their values with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!* a b c) is (!* (!* a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of the left pattern. The ! marks the side whose structure is kept,
+and !*! keeps both. Takes two or more patterns, folded left to right. See
+also *! and !*!.
 
 Examples:
-(query (!* (seq 1 2) (seq 10 20 30)) 0 2)
-=> (#<EVENT 10 whole [0, 2) part [0, 4/3)> #<EVENT 20 whole [0, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!* (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                   1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)")
 
 (define-bang *! :right (lambda (va vb) (value-op #'* va vb))
-  "Return PATTERNS combined by multiplying their values with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (*! a b c) is (*! (*! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of the right pattern. The ! marks the side whose structure is kept,
+and !*! keeps both. Takes two or more patterns, folded left to right. See
+also !* and !*!.
 
 Examples:
-(query (*! (seq 1 2) (seq 10 20 30)) 0 2)
-=> (#<EVENT 10 whole [0, 4/3) part [0, 4/3)> #<EVENT 20 whole [4/3, 8/3) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (*! (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                   1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)")
 
 (define-bang !*! :both (lambda (va vb) (value-op #'* va vb))
-  "Return PATTERNS combined by multiplying their values with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!*! a b c) is (!*! (!*! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Multiply the values of PATTERNS (to scale an amplitude, say), keeping the
+rhythm of both patterns. The ! marks the side whose structure is kept, and
+!*! keeps both. Takes two or more patterns, folded left to right. See also
+!* and *!.
 
 Examples:
-(query (!*! (seq 1 2) (seq 10 20 30)) 0 2)
-=> (#<EVENT 10 whole [0, 4/3) part [0, 4/3)> #<EVENT 20 whole [4/3, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!*! (seq (fields :s :bd :amp 1) (fields :s :sn :amp 3/4))
+                    1/2)
+               0 4))
+=> (#<FIELDS :S :BD :AMP 1/2> #<FIELDS :S :SN :AMP 3/8>)")
 
 (define-bang !/ :left (lambda (va vb) (value-op #'/ va vb))
-  "Return PATTERNS combined by dividing the left values by the right with VALUE-OP (integers give exact rationals), with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!/ a b c) is (!/ (!/ a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of the left pattern. The ! marks the side
+whose structure is kept, and !/! keeps both. Takes two or more patterns,
+folded left to right. See also /! and !/!.
 
 Examples:
-(query (!/ (seq 6 9) (seq 2 3 4)) 0 2)
-=> (#<EVENT 3 whole [0, 2) part [0, 4/3)> #<EVENT 2 whole [0, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!/ (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)")
 
 (define-bang /! :right (lambda (va vb) (value-op #'/ va vb))
-  "Return PATTERNS combined by dividing the left values by the right with VALUE-OP (integers give exact rationals), with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (/! a b c) is (/! (/! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of the right pattern. The ! marks the side
+whose structure is kept, and !/! keeps both. Takes two or more patterns,
+folded left to right. See also !/ and !/!.
 
 Examples:
-(query (/! (seq 6 9) (seq 2 3 4)) 0 2)
-=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 8/3) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (/! (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)")
 
 (define-bang !/! :both (lambda (va vb) (value-op #'/ va vb))
-  "Return PATTERNS combined by dividing the left values by the right with VALUE-OP (integers give exact rationals), with the structure of both: an event's whole is the intersection of the two wholes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!/! a b c) is (!/! (!/! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Divide the earlier values of PATTERNS by the later (integers give exact
+rationals), keeping the rhythm of both patterns. The ! marks the side whose
+structure is kept, and !/! keeps both. Takes two or more patterns, folded
+left to right. See also !/ and /!.
 
 Examples:
-(query (!/! (seq 6 9) (seq 2 3 4)) 0 2)
-=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!/! (seq 1 3) 2)
+               0 4))
+=> (1/2 3/2)")
 
 (define-bang !% :left (lambda (va vb) (value-op #'mod va vb))
-  "Return PATTERNS combined by taking the left values modulo the right with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!% a b c) is (!% (!% a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of the left pattern. The ! marks the side whose structure
+is kept, and !%! keeps both. Takes two or more patterns, folded left to
+right. See also %! and !%!.
 
 Examples:
-(query (!% (seq 7 9) (seq 4 5 6)) 0 2)
-=> (#<EVENT 3 whole [0, 2) part [0, 4/3)> #<EVENT 2 whole [0, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!% (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)")
 
 (define-bang %! :right (lambda (va vb) (value-op #'mod va vb))
-  "Return PATTERNS combined by taking the left values modulo the right with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (%! a b c) is (%! (%! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of the right pattern. The ! marks the side whose
+structure is kept, and !%! keeps both. Takes two or more patterns, folded
+left to right. See also !% and !%!.
 
 Examples:
-(query (%! (seq 7 9) (seq 4 5 6)) 0 2)
-=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 8/3) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (%! (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)")
 
 (define-bang !%! :both (lambda (va vb) (value-op #'mod va vb))
-  "Return PATTERNS combined by taking the left values modulo the right with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
-Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!%! a b c) is (!%! (!%! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+  "Take the earlier values of PATTERNS modulo the later (a pitch class, say),
+keeping the rhythm of both patterns. The ! marks the side whose structure is
+kept, and !%! keeps both. Takes two or more patterns, folded left to right.
+See also !% and %!.
 
 Examples:
-(query (!%! (seq 7 9) (seq 4 5 6)) 0 2)
-=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 2) part [4/3, 2)>)")
+(mapcar #'event-value
+        (query (!%! (seq 60 62 64) 12)
+               0 4))
+=> (0 2 4)")
 
 ;;; Tuples
 

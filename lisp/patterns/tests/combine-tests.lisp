@@ -172,12 +172,46 @@
     (true (events= (evs (merge-patterns :left l r) 0 1) (evs (!> l r) 0 1)))
     (true (events= (evs (merge-patterns :right l r) 0 1) (evs (>! l r) 0 1)))
     (true (events= (evs (merge-patterns :both l r) 0 1) (evs (!>! l r) 0 1)))
-    (is equal (mapcar (lambda (e) (subseq e 0 4)) (evs (!<  l r) 0 1))
+    (is equal (mapcar (lambda (e) (subseq e 0 4)) (evs (!< l r) 0 1))
         (mapcar (lambda (e) (subseq e 0 4)) (evs (!> l r) 0 1)))
     (is equal (mapcar (lambda (e) (subseq e 0 4)) (evs (<! l r) 0 1))
         (mapcar (lambda (e) (subseq e 0 4)) (evs (>! l r) 0 1)))
     (is equal (mapcar (lambda (e) (subseq e 0 4)) (evs (!<! l r) 0 1))
         (mapcar (lambda (e) (subseq e 0 4)) (evs (!>! l r) 0 1)))))
+
+;; keys on both sides, several events: the left side must win on :a
+(define-test bang-left-wins
+  :parent nami-patterns/tests
+  (let ((l (seq (fields :a 1 :b 1) (fields :a 2 :b 2)))
+        (r (seq (fields :a 10 :c 3) (fields :a 20 :c 4) (fields :a 30 :c 5))))
+    (flet ((check (expected pattern)
+             (let ((es (evs pattern 0 1)))
+               (is = (length expected) (length es))
+               (loop for (ws we ps pe v) in expected
+                     for e in es
+                     do (is equal (list ws we ps pe) (subseq e 0 4))
+                        (true (value= v (fifth e)))))))
+      (check (list (list 0 1/2 0 1/3 (fields :a 1 :b 1 :c 3))
+                   (list 0 1/2 1/3 1/2 (fields :a 1 :b 1 :c 4))
+                   (list 1/2 1 1/2 2/3 (fields :a 2 :b 2 :c 4))
+                   (list 1/2 1 2/3 1 (fields :a 2 :b 2 :c 5)))
+             (!< l r))
+      (check (list (list 0 1/3 0 1/3 (fields :a 1 :b 1 :c 3))
+                   (list 1/3 2/3 1/3 1/2 (fields :a 1 :b 1 :c 4))
+                   (list 1/3 2/3 1/2 2/3 (fields :a 2 :b 2 :c 4))
+                   (list 2/3 1 2/3 1 (fields :a 2 :b 2 :c 5)))
+             (<! l r))
+      (check (list (list 0 1/3 0 1/3 (fields :a 1 :b 1 :c 3))
+                   (list 1/3 1/2 1/3 1/2 (fields :a 1 :b 1 :c 4))
+                   (list 1/2 2/3 1/2 2/3 (fields :a 2 :b 2 :c 4))
+                   (list 2/3 1 2/3 1 (fields :a 2 :b 2 :c 5)))
+             (!<! l r))
+      ;; and the right side wins on :a for the mirror operators
+      (check (list (list 0 1/2 0 1/3 (fields :a 10 :b 1 :c 3))
+                   (list 0 1/2 1/3 1/2 (fields :a 20 :b 1 :c 4))
+                   (list 1/2 1 1/2 2/3 (fields :a 20 :b 2 :c 4))
+                   (list 1/2 1 2/3 1 (fields :a 30 :b 2 :c 5)))
+             (!> l r)))))
 
 (define-test bang-arithmetic-family
   :parent nami-patterns/tests
