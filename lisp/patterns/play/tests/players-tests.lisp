@@ -173,7 +173,42 @@
     (is = 0 (render-in-windows table 0 16 4 (make-transport) (make-recording-backend)
                                log :live t))
     (is = 1 (length (log-counts log)))
-    (is = 4 (cdr (first (log-counts log))))))
+    (is = 4 (cdr (first (log-counts log)))))
+  ;; Distinct bad values share one key, so the rate limit holds and the log's
+  ;; table does not grow with them: values that are not fields maps,
+  ;; non-numeric and non-positive fields, and instruments that are not
+  ;; symbols. Four windows of one cycle each: every event is counted.
+  (flet ((one-key (pattern events)
+           (let ((log (quiet-log))
+                 (table (nami-play::make-player-table)))
+             (install table 'p pattern)
+             (is = 0 (render-in-windows table 0 16 4 (make-transport)
+                                        (make-recording-backend) log :live t))
+             (is = 1 (length (log-counts log)))
+             (is = events (cdr (first (log-counts log))))))
+         (eight (make-value)
+           ;; Eight events a cycle, each with a different bad value.
+           (apply #'nami-patterns:seq (loop for i from 1 to 8 collect (funcall make-value i)))))
+    (one-key (apply #'nami-patterns:seq (loop for i from 1 to 16 collect i)) 64)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument 'sine
+                                                      :freq (format nil "~D" i))))
+             32)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument 'sine
+                                                      :legato (format nil "~D" i))))
+             32)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument 'sine :legato (- i))))
+             32)
+    (one-key (eight (lambda (i) (nami-patterns:fields :instrument (format nil "~D" i))))
+             32))
+  ;; The value stays in the condition and in its report.
+  (let ((c (handler-case (event-notes (nami-patterns:make-event
+                                       :whole-start 0 :whole-end 1
+                                       :part-start 0 :part-end 1
+                                       :value (nami-patterns:fields :instrument 'sine :freq "x"))
+                                      (make-transport))
+             (bad-event (c) c))))
+    (is equal "x" (nami-patterns:offending-value c))
+    (true (search "\"x\"" (princ-to-string c)))))
 
 (define-test empty-and-reversed-windows
   :parent nami-play/tests

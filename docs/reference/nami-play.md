@@ -852,7 +852,9 @@ a fields map, it has no :instrument (or the instrument has no synthdef), a
 field is not a number, or :legato is not positive. The readers BAD-EVENT-EVENT,
 BAD-EVENT-PLAYER, BAD-EVENT-REASON and BAD-EVENT-FIELD give the event, the
 player (nil when not known), the reason text and the offending field (nil when
-the value is not a fields map).
+the value is not a fields map). OFFENDING-VALUE gives the bad value itself,
+which the report prints; the reason text does not hold it, so the live log
+keeps one rate-limited key for every bad value of the same kind.
 
 Examples:
 
