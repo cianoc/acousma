@@ -210,39 +210,47 @@ Examples:
                  (t (setf prev-note nil)))))
     items))
 
-(defun resolve-tree (payload s e last)
-  (ecase (first payload)
-    (:note (let ((leaf (list s e :x))) (values (list leaf) leaf)))
-    (:rest (values nil nil))
-    (:tie (setf (second last) e) (values nil last))
-    (:group (values (lay-out (second payload) s e #'resolve-tree) nil))))
+(defun tree-resolver (value)
+  "Return the lay-out resolver whose notes have the value VALUE."
+  (labels ((resolve (payload s e last)
+             (ecase (first payload)
+               (:note (let ((leaf (list s e value))) (values (list leaf) leaf)))
+               (:rest (values nil nil))
+               (:tie (setf (second last) e) (values nil last))
+               (:group (values (lay-out (second payload) s e #'resolve) nil)))))
+    #'resolve))
 
-(defun rhythm-tree (tree &key length)
+(defun rhythm-tree (tree &key length (value (fields)))
   "Return a pattern from the rhythm tree TREE, a list of elements, one cycle
 long (or, with LENGTH, a passage of LENGTH beats). Elements: a positive
 integer n is a note of proportion n; a negative one a rest of proportion |n|;
 (:tie n) extends the previous note by proportion n; (n (children...)) is a
-group of proportion n, divided among its children. Notes have the value :x.
+group of proportion n, divided among its children. Notes have the value
+VALUE, by default the empty fields map, so merge fields into them, as in
+(!> (rhythm-tree '(1 -1 2)) (fields :freq 48)).
 The tree is kept in the pattern's meta (see RHYTHM-TREE-OF). A bad element
 signals RHYTHM-TREE-ERROR; ERROR-POSITION gives the element's path, a list of
 indices.
 
 Examples:
 (query (rhythm-tree '(1 -1 2)) 0 4)
-=> (#<EVENT :X whole [0, 1) part [0, 1)> #<EVENT :X whole [2, 4) part [2, 4)>)
+=> (#<EVENT #<FIELDS> whole [0, 1) part [0, 1)> #<EVENT #<FIELDS> whole [2, 4) part [2, 4)>)
 (query (rhythm-tree '(1 (:tie 1) 2)) 0 4)
-=> (#<EVENT :X whole [0, 2) part [0, 2)> #<EVENT :X whole [2, 4) part [2, 4)>)
+=> (#<EVENT #<FIELDS> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS> whole [2, 4) part [2, 4)>)
 (query (rhythm-tree '(2 (1 (1 1)))) 0 4)
-=> (#<EVENT :X whole [0, 8/3) part [0, 8/3)> #<EVENT :X whole [8/3, 10/3) part [8/3, 10/3)> #<EVENT :X whole [10/3, 4) part [10/3, 4)>)
+=> (#<EVENT #<FIELDS> whole [0, 8/3) part [0, 8/3)> #<EVENT #<FIELDS> whole [8/3, 10/3) part [8/3, 10/3)> #<EVENT #<FIELDS> whole [10/3, 4) part [10/3, 4)>)
+(query (!> (rhythm-tree '(1 -1 2)) (fields :freq 48)) 0 4)
+=> (#<EVENT #<FIELDS :FREQ 48> whole [0, 1) part [0, 1)> #<EVENT #<FIELDS :FREQ 48> whole [2, 4) part [2, 4)>)
 (handler-case (rhythm-tree '(1 0)) (rhythm-tree-error (e) (error-position e)))
 => (1)"
   (when length (check-length length))
+  (setf value (check-value value))
   (let* ((items (tree-items tree '()))
          (meta (list :rhythm-tree (copy-tree tree))))
     (if (null items)
         (let ((p (if length (passage silence length) silence)))
           (%make-pattern (pattern-fn p) (append (pattern-meta p) meta) t))
-        (leaves-pattern (lay-out items 0 1 #'resolve-tree) length meta))))
+        (leaves-pattern (lay-out items 0 1 (tree-resolver value)) length meta))))
 
 (defun rhythm-tree-of (pattern)
   "Return the rhythm tree PATTERN was made from by RHYTHM-TREE, or nil when
@@ -274,10 +282,11 @@ Examples:
                          j (- j i)))))
     (append (apply #'append xs) (apply #'append ys))))
 
-(defun euclid (k n &key (rotate 0) (value :x))
+(defun euclid (k n &key (rotate 0) (value (fields)))
   "Return a pattern of K notes spread as evenly as possible over N equal
 steps per cycle (Tidal's Bjorklund), each note one step long with the value
-VALUE. ROTATE r starts the sequence at step r. A negative K gives the
+VALUE, by default the empty fields map, so merge fields into them, as in
+(!> (euclid 3 8) (fields :freq 48)). ROTATE r starts the sequence at step r. A negative K gives the
 complement of (euclid |K| N). K = 0 is silence. K, N and ROTATE must be
 integers with N positive and |K| <= N, else PATTERN-ERROR is signalled.
 
@@ -288,6 +297,8 @@ Examples:
 => (1/2 2 3)
 (mapcar #'event-whole-start (query (euclid -3 8) 0 4))
 => (1/2 1 2 5/2 7/2)
+(query (!> (euclid 3 8) (fields :freq 48)) 0 4)
+=> (#<EVENT #<FIELDS :FREQ 48> whole [0, 1/2) part [0, 1/2)> #<EVENT #<FIELDS :FREQ 48> whole [3/2, 2) part [3/2, 2)> #<EVENT #<FIELDS :FREQ 48> whole [3, 7/2) part [3, 7/2)>)
 (mapcar #'event-value (query (euclid 2 4 :value :hit) 0 4))
 => (:HIT :HIT)
 (handler-case (euclid 5 4) (pattern-error () :signalled))
