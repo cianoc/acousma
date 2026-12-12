@@ -24,6 +24,8 @@ Synthdef export as a plugin, the engine as a plugin, Ableton Link, AU and LV2 ho
 Release form: one Lisp image per platform with everything loaded, bundling the engine executable, the client library and the Odin toolchain (needed to compile synthdefs at runtime). **Out of scope**\
 video, visual patching, serial/HID sensors (these belong in Lisp).
 
+**License:** GPL-3.0-or-later, for the engine, the client library and all Lisp systems. Third-party code keeps its own license, noted where it is used.
+
 \
 **Terminology**
 
@@ -303,11 +305,7 @@ Like hardware sequencers (Elektron, Push, Eurorack step sequencers), a step sequ
 
 ### Patterns in Lisp
 
-Lisp has a pattern library on sclang's model: composable, lazy generators (sequences, random choices, arithmetic on patterns, event patterns that bind parameter names to value patterns) producing event streams, played by players on a clock. They can be played three ways:
-
-1. **Scheduled directly.** The player sends timestamped events through the clock mirror. This is the most flexible, but exposed to Lisp's garbage-collection pauses, so the client latency must stay above the worst pause.
-2. **Filling a step sequencer ahead.** The pattern writes the next bar or pattern into a sequence buffer, and the engine plays it. Generative logic stays in Lisp, timing is the engine's, and the result can be inspected and edited as steps.
-3. **Compiled to demand streams,** for patterns that use only operations the engine has, so they run entirely in the engine.
+Patterns are a separate Common Lisp library (`nami-patterns`, with the `nami-syntax` reader and the `nami-play` player) that drives the engine as a client. Its design is in `docs/superpowers/specs/2026-12-05-patterns-design.md`, including the engine changes it needs, and its syntax in `docs/superpowers/specs/2026-12-11-nami-syntax-design.md`.
 
 ## Nodes: ABI, lifecycle, voices and spawning
 
