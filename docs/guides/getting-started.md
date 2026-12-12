@@ -73,12 +73,12 @@ pattern first uses it, so the first `play-pattern` takes a moment.
 ## Write a pattern
 
 `seq` puts its steps into one cycle, which is 4 beats. `as-field` turns each
-number into a fields map with a `:freq`, and `<>` adds the instrument and
+number into a fields map with a `:freq`, and `!>` adds the instrument and
 amplitude to every event:
 
 ```lisp
 (defparameter *tune*
-  (<> (as-field :freq (seq 220 330 440 330))
+  (!> (as-field :freq (seq 220 330 440 330))
       (fields :instrument 'sine-tone :amp 1/4)))
 ```
 
@@ -117,7 +117,7 @@ the old version plays out its cycle and no note is played by both:
 
 ```lisp
 (play-pattern 'lead
-              (<> (as-field :freq (seq 220 330 440 550 660 550 440 330))
+              (!> (as-field :freq (seq 220 330 440 550 660 550 440 330))
                   (fields :instrument 'sine-tone :amp 1/4)))
 => :SCHEDULED
 ```

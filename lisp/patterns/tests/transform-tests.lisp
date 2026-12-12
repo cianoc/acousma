@@ -52,7 +52,7 @@
 (define-test off
   :parent nami-patterns/tests
   (is equal '((-3/4 1/4 0 1/4 12) (0 1 0 1 0) (1/4 5/4 1/4 1 12))
-      (evs (off 1/4 (lambda (q) (p+ q 12 :structure :left)) 0) 0 1)))
+      (evs (off 1/4 (lambda (q) (!+ q 12)) 0) 0 1)))
 
 (define-test superimpose
   :parent nami-patterns/tests

@@ -4,21 +4,298 @@ Nami patterns: TidalCycles-style functions of exact time.
 
 ## Functions
 
-### <>
+### !%
 
-`(&rest ps)`
+`(&rest patterns)`
 
-Return the patterns PS merged as fields with the structure of the first:
-events of the first pattern are fragmented where later ones change, and later
-fields win. This is (merge-patterns :left ...).
+Return PATTERNS combined by taking the left values modulo the right with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!% a b c) is (!% (!% a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
 
 Examples:
 
 ```lisp
-(query (<> (seq (fields :a 1) (fields :a 2)) (fields :b 3)) 0 4)
-=> (#<EVENT #<FIELDS :A 1 :B 3> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 2 :B 3> whole [2, 4) part [2, 4)>)
-(query (<> (fields :a 1) (seq (fields :a 5) (fields :b 6))) 0 4)
-=> (#<EVENT #<FIELDS :A 5> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 1 :B 6> whole [0, 4) part [2, 4)>)
+(query (!% (seq 7 9) (seq 4 5 6)) 0 2)
+=> (#<EVENT 3 whole [0, 2) part [0, 4/3)> #<EVENT 2 whole [0, 2) part [4/3, 2)>)
+```
+
+### !%!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by taking the left values modulo the right with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!%! a b c) is (!%! (!%! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!%! (seq 7 9) (seq 4 5 6)) 0 2)
+=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 2) part [4/3, 2)>)
+```
+
+### !*
+
+`(&rest patterns)`
+
+Return PATTERNS combined by multiplying their values with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!* a b c) is (!* (!* a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!* (seq 1 2) (seq 10 20 30)) 0 2)
+=> (#<EVENT 10 whole [0, 2) part [0, 4/3)> #<EVENT 20 whole [0, 2) part [4/3, 2)>)
+```
+
+### !*!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by multiplying their values with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!*! a b c) is (!*! (!*! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!*! (seq 1 2) (seq 10 20 30)) 0 2)
+=> (#<EVENT 10 whole [0, 4/3) part [0, 4/3)> #<EVENT 20 whole [4/3, 2) part [4/3, 2)>)
+```
+
+### !+
+
+`(&rest patterns)`
+
+Return PATTERNS combined by adding their values with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!+ a b c) is (!+ (!+ a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!+ (seq 1 2) (seq 10 20 30)) 0 2)
+=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
+```
+
+### !+!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by adding their values with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!+! a b c) is (!+! (!+! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!+! (seq 1 2) (seq 10 20 30)) 0 2)
+=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 2) part [4/3, 2)>)
+```
+
+### !-
+
+`(&rest patterns)`
+
+Return PATTERNS combined by subtracting the right values from the left with VALUE-OP, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!- a b c) is (!- (!- a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!- (seq 10 20) (seq 1 2 3)) 0 2)
+=> (#<EVENT 9 whole [0, 2) part [0, 4/3)> #<EVENT 8 whole [0, 2) part [4/3, 2)>)
+```
+
+### !-!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by subtracting the right values from the left with VALUE-OP, with the structure of both: an event's whole is the intersection of the two wholes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!-! a b c) is (!-! (!-! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!-! (seq 10 20) (seq 1 2 3)) 0 2)
+=> (#<EVENT 9 whole [0, 4/3) part [0, 4/3)> #<EVENT 8 whole [4/3, 2) part [4/3, 2)>)
+```
+
+### !/
+
+`(&rest patterns)`
+
+Return PATTERNS combined by dividing the left values by the right with VALUE-OP (integers give exact rationals), with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!/ a b c) is (!/ (!/ a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!/ (seq 6 9) (seq 2 3 4)) 0 2)
+=> (#<EVENT 3 whole [0, 2) part [0, 4/3)> #<EVENT 2 whole [0, 2) part [4/3, 2)>)
+```
+
+### !/!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by dividing the left values by the right with VALUE-OP (integers give exact rationals), with the structure of both: an event's whole is the intersection of the two wholes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!/! a b c) is (!/! (!/! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!/! (seq 6 9) (seq 2 3 4)) 0 2)
+=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 2) part [4/3, 2)>)
+```
+
+### !<
+
+`(&rest patterns)`
+
+Return PATTERNS combined by merging their fields, the left side's fields winning, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!< a b c) is (!< (!< a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!< (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
+=> (#<EVENT #<FIELDS :A 1 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 5 :C 6 :B 2> whole [2, 4) part [2, 4)>)
+```
+
+### !<!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by merging their fields, the left side's fields winning, with the structure of both: an event's whole is the intersection of the two wholes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!<! a b c) is (!<! (!<! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!<! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
+=> (#<EVENT #<FIELDS :A 1 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 5 :C 6 :B 2> whole [2, 4) part [2, 4)>)
+```
+
+### !>
+
+`(&rest patterns)`
+
+Return PATTERNS combined by merging their fields, the right side's fields winning, with the structure of the left pattern: each of its events keeps its whole and is fragmented where the right changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!> a b c) is (!> (!> a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!> (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
+=> (#<EVENT #<FIELDS :A 5 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :B 2 :A 5 :C 6> whole [2, 4) part [2, 4)>)
+```
+
+### !>!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by merging their fields, the right side's fields winning, with the structure of both: an event's whole is the intersection of the two wholes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (!>! a b c) is (!>! (!>! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (!>! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
+=> (#<EVENT #<FIELDS :A 5 :C 6> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :B 2 :A 5 :C 6> whole [2, 4) part [2, 4)>)
+```
+
+### %!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by taking the left values modulo the right with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (%! a b c) is (%! (%! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (%! (seq 7 9) (seq 4 5 6)) 0 2)
+=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 8/3) part [4/3, 2)>)
+```
+
+### *!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by multiplying their values with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (*! a b c) is (*! (*! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (*! (seq 1 2) (seq 10 20 30)) 0 2)
+=> (#<EVENT 10 whole [0, 4/3) part [0, 4/3)> #<EVENT 20 whole [4/3, 8/3) part [4/3, 2)>)
+```
+
+### +!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by adding their values with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (+! a b c) is (+! (+! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (+! (seq 1 2) (seq 10 20 30)) 0 2)
+=> (#<EVENT 11 whole [0, 4/3) part [0, 4/3)> #<EVENT 21 whole [4/3, 8/3) part [4/3, 2)>)
+```
+
+### -!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by subtracting the right values from the left with VALUE-OP, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (-! a b c) is (-! (-! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (-! (seq 10 20) (seq 1 2 3)) 0 2)
+=> (#<EVENT 9 whole [0, 4/3) part [0, 4/3)> #<EVENT 8 whole [4/3, 8/3) part [4/3, 2)>)
+```
+
+### /!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by dividing the left values by the right with VALUE-OP (integers give exact rationals), with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (/! a b c) is (/! (/! a b) c). At least two are needed, else PATTERN-ERROR is signalled. Values that VALUE-OP does not accept signal FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (/! (seq 6 9) (seq 2 3 4)) 0 2)
+=> (#<EVENT 3 whole [0, 4/3) part [0, 4/3)> #<EVENT 2 whole [4/3, 8/3) part [4/3, 2)>)
+```
+
+### <!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by merging their fields, the left side's fields winning, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (<! a b c) is (<! (<! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (<! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
+=> (#<EVENT #<FIELDS :A 1 :C 6> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :A 5 :C 6 :B 2> whole [0, 4) part [2, 4)>)
+```
+
+### >!
+
+`(&rest patterns)`
+
+Return PATTERNS combined by merging their fields, the right side's fields winning, with the structure of the right pattern: each of its events keeps its whole and is fragmented where the left changes.
+Each argument is made a pattern by TO-PATTERN. The patterns fold left to right, so (>! a b c) is (>! (>! a b) c). At least two are needed, else PATTERN-ERROR is signalled. A value that is neither a fields map nor nil signals FIELDS-ERROR when queried.
+
+Examples:
+
+```lisp
+(query (>! (seq (fields :a 1) (fields :b 2)) (fields :a 5 :c 6)) 0 4)
+=> (#<EVENT #<FIELDS :A 5 :C 6> whole [0, 4) part [0, 2)> #<EVENT #<FIELDS :B 2 :A 5 :C 6> whole [0, 4) part [2, 4)>)
 ```
 
 ### almost-always
@@ -32,7 +309,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (almost-always (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-always (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)
 ```
 
@@ -47,7 +324,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (almost-never (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-never (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (1 2 3 4)
 ```
 
@@ -159,7 +436,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (chunk 4 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 16))
+        (query (chunk 4 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 16))
 => (11 2 3 4 1 12 3 4 1 2 13 4 1 2 3 14)
 ```
 
@@ -912,7 +1189,7 @@ Examples:
 (query (off 1/2 #'identity (pure :a)) 0 4)
 => (#<EVENT :A whole [-7/2, 1/2) part [0, 1/2)> #<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :A whole [1/2, 9/2) part [1/2, 4)>)
 (mapcar #'event-value
-        (query (off 1 (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (off 1 (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 12 11 2 12)
 ```
 
@@ -927,67 +1204,8 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (often (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (often (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 104)
-```
-
-### p*
-
-`(a b &key (structure :both))`
-
-Return A multiplied by B with VALUE-OP. Arguments and STRUCTURE are as for
-P+.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p* (seq 1 2) 3) 0 4))
-=> (3 6)
-```
-
-### p+
-
-`(a b &key (structure :both))`
-
-Return A and B added with VALUE-OP. A and B are made patterns by
-TO-PATTERN. STRUCTURE is :left, :right or :both, as in COMBINE. Values that
-VALUE-OP does not accept signal FIELDS-ERROR when queried.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p+ (seq 1 2) 10) 0 4))
-=> (11 12)
-(query (p+ (seq 1 2) (seq 10 20 30) :structure :left) 0 2)
-=> (#<EVENT 11 whole [0, 2) part [0, 4/3)> #<EVENT 21 whole [0, 2) part [4/3, 2)>)
-```
-
-### p-
-
-`(a b &key (structure :both))`
-
-Return B subtracted from A with VALUE-OP. Arguments and STRUCTURE are as
-for P+.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p- (seq 10 20) 1) 0 4))
-=> (9 19)
-```
-
-### p/
-
-`(a b &key (structure :both))`
-
-Return A divided by B with VALUE-OP. Integers give exact rationals.
-Arguments and STRUCTURE are as for P+.
-
-Examples:
-
-```lisp
-(mapcar #'event-value (query (p/ (seq 1 2) 4) 0 4))
-=> (1/4 1/2)
 ```
 
 ### palindrome
@@ -1191,7 +1409,7 @@ Examples:
 `(a b &key (structure :both))`
 
 Return the larger of A and B with VALUE-OP. Arguments and STRUCTURE are as
-for P+.
+for PMIN.
 
 Examples:
 
@@ -1205,7 +1423,7 @@ Examples:
 `(a b &key (structure :both))`
 
 Return the smaller of A and B with VALUE-OP. Arguments and STRUCTURE are
-as for P+.
+as for COMBINE, with STRUCTURE defaulting to :both.
 
 Examples:
 
@@ -1329,7 +1547,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (rarely (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (rarely (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 ```
 
@@ -1490,7 +1708,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (some-cycles-by 1/4 (lambda (p) (p+ p 100)) (pure 1)) 0 32))
+        (query (some-cycles-by 1/4 (lambda (p) (!+! p 100)) (pure 1)) 0 32))
 => (101 101 101 1 1 1 1 1)
 ```
 
@@ -1505,7 +1723,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (sometimes (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 ```
 
@@ -1522,10 +1740,10 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (sometimes-by 1/2 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 1/2 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 (mapcar #'event-value
-        (query (sometimes-by 9/10 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 9/10 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)
 ```
 
@@ -1602,7 +1820,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (superimpose (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (superimpose (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 11 2 12)
 ```
 
@@ -1965,7 +2183,7 @@ Examples:
 
 ```lisp
 (mapcar #'event-value
-        (query (within 1/2 1 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 4))
+        (query (within 1/2 1 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 4))
 => (1 2 13 14)
 ```
 

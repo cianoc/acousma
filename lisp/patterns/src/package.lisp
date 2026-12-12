@@ -29,8 +29,8 @@
    #:seq #:fastcat #:cat #:timecat #:stack
    #:passage #:passage-length #:then #:par #:fit #:loop-passage
    ;; combining values
-   #:combine #:<> #:merge-patterns #:value-op
-   #:p+ #:p- #:p* #:p/ #:pmin #:pmax
+   #:combine #:merge-patterns #:value-op #:pmin #:pmax
+   #:!> #:>! #:!>! #:!< #:<! #:!<! #:!+ #:+! #:!+! #:!- #:-! #:!-! #:!* #:*! #:!*! #:!/ #:/! #:!/! #:!% #:%! #:!%!
    #:expand-tuples #:as-field #:structure-only
    ;; signals and randomness
    #:saw #:isaw #:sine #:cosine #:tri #:square

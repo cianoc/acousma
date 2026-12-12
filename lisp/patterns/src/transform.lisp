@@ -206,7 +206,7 @@ is made a pattern by TO-PATTERN.
 
 Examples:
 (mapcar #'event-value
-        (query (superimpose (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (superimpose (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 11 2 12)"
   (let ((p (to-pattern p)))
     (stack p (to-pattern (funcall fn p)))))
@@ -221,7 +221,7 @@ Examples:
 (query (off 1/2 #'identity (pure :a)) 0 4)
 => (#<EVENT :A whole [-7/2, 1/2) part [0, 1/2)> #<EVENT :A whole [0, 4) part [0, 4)> #<EVENT :A whole [1/2, 9/2) part [1/2, 4)>)
 (mapcar #'event-value
-        (query (off 1 (lambda (p) (p+ p 10)) (seq 1 2)) 0 4))
+        (query (off 1 (lambda (p) (!+! p 10)) (seq 1 2)) 0 4))
 => (1 12 11 2 12)"
   (superimpose (lambda (q) (funcall fn (shift amount q))) p))
 
@@ -313,7 +313,7 @@ FN is called once, with P, and its result is made a pattern by TO-PATTERN.
 
 Examples:
 (mapcar #'event-value
-        (query (within 1/2 1 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 4))
+        (query (within 1/2 1 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 4))
 => (1 2 13 14)"
   (check-time start)
   (check-time end)
@@ -331,7 +331,7 @@ made a pattern by TO-PATTERN.
 
 Examples:
 (mapcar #'event-value
-        (query (chunk 4 (lambda (p) (p+ p 10)) (seq 1 2 3 4)) 0 16))
+        (query (chunk 4 (lambda (p) (!+! p 10)) (seq 1 2 3 4)) 0 16))
 => (11 2 3 4 1 12 3 4 1 2 13 4 1 2 3 14)"
   (check-count n "chunk")
   (let ((p (to-pattern p)))

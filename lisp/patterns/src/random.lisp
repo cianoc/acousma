@@ -218,7 +218,7 @@ Examples:
 (mapcar #'event-value (query (range 1 3 (seq 0 1/2)) 0 4))
 => (1 2)"
   (if (or (pattern-p lo) (pattern-p hi))
-      (p+ (p* p (p- hi lo) :structure :left) lo :structure :left)
+      (!+ (!* p (!-! hi lo)) lo)
       (let ((width (- hi lo)))
         (pmap (lambda (v) (value-op #'+ (value-op #'* v width) lo)) p))))
 
@@ -279,10 +279,10 @@ REPEAT-EACH-PASS the whole result, FN's output included, repeats pass 0.
 
 Examples:
 (mapcar #'event-value
-        (query (sometimes-by 1/2 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 1/2 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)
 (mapcar #'event-value
-        (query (sometimes-by 9/10 (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes-by 9/10 (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)"
   (maybe-repeat (stack (degrade-by x p :salt salt)
                        (funcall fn (undegrade-by x p :salt salt)))
@@ -299,7 +299,7 @@ SOMETIMES-BY with X = 1/2; SALT and REPEAT-EACH-PASS are as there.
 
 Examples:
 (mapcar #'event-value
-        (query (sometimes (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (sometimes (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)")
 (define-sometimes often 3/4
   "Return P with FN applied to each event with probability 3/4. This is
@@ -307,7 +307,7 @@ SOMETIMES-BY with X = 3/4.
 
 Examples:
 (mapcar #'event-value
-        (query (often (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (often (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 104)")
 (define-sometimes rarely 1/4
   "Return P with FN applied to each event with probability 1/4. This is
@@ -315,7 +315,7 @@ SOMETIMES-BY with X = 1/4.
 
 Examples:
 (mapcar #'event-value
-        (query (rarely (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (rarely (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 2 3 4)")
 (define-sometimes almost-never 1/10
   "Return P with FN applied to each event with probability 1/10. This is
@@ -323,7 +323,7 @@ SOMETIMES-BY with X = 1/10.
 
 Examples:
 (mapcar #'event-value
-        (query (almost-never (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-never (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (1 2 3 4)")
 (define-sometimes almost-always 9/10
   "Return P with FN applied to each event with probability 9/10. This is
@@ -331,7 +331,7 @@ SOMETIMES-BY with X = 9/10.
 
 Examples:
 (mapcar #'event-value
-        (query (almost-always (lambda (p) (p+ p 100)) (seq 1 2 3 4)) 0 4))
+        (query (almost-always (lambda (p) (!+! p 100)) (seq 1 2 3 4)) 0 4))
 => (101 102 103 104)")
 
 (defun some-cycles-by (x fn p &key (salt 0) repeat-each-pass)
@@ -342,7 +342,7 @@ REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
 (mapcar #'event-value
-        (query (some-cycles-by 1/4 (lambda (p) (p+ p 100)) (pure 1)) 0 32))
+        (query (some-cycles-by 1/4 (lambda (p) (!+! p 100)) (pure 1)) 0 32))
 => (101 101 101 1 1 1 1 1)"
   (let* ((p (to-pattern p))
          (q (to-pattern (funcall fn p))))
