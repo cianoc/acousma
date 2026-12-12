@@ -261,7 +261,10 @@ it (a later :LATE for the same node, its free's, counts in ENGINE-LATE only)."
   "The engine client's notification hook as it was when nami-play loaded: its
 default hook, which prints each notification. While the scheduler runs, :LATE
 and :ERROR notifications go to the scheduler's log and are not passed on to
-it (a previous hook that is any other function still gets them).")
+it (a previous hook that is any other function still gets them). It is
+captured at load time, so a hook the user set before loading nami-play is
+taken for the default: while the scheduler runs, it gets no :LATE or :ERROR
+notifications.")
 
 (defun handle-notification (scheduler notification chain)
   "Handles a :LATE or :ERROR NOTIFICATION for SCHEDULER's hook, on the

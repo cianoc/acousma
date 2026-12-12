@@ -67,7 +67,9 @@ notes more than *LOOKAHEAD* past their onset when their window rendered,
 which were not sent. ENGINE-LATE, the engine's :LATE notifications while the
 scheduler ran (a note's play and its free may each send one); each is also
 logged to *LOG*, rate-limited, as an ENGINE-LATE-NOTE, instead of being
-printed by the engine client. MIN-MARGIN, the
+printed by the engine client. The hook sees the engine client's
+notifications from every server, so a :LATE from a RENDER-PATTERN during live
+play, or from a second server, is counted in ENGINE-LATE too. MIN-MARGIN, the
 smallest margin of the notes sent, in seconds: onset minus the backend's lead
 minus the time it was sent, negative for a late note; NIL when none was sent.
 The engine backend's lead is the engine's required lead (its device latency
@@ -248,8 +250,11 @@ so no onset is played by both versions. SEED is the integer seed of the
 pattern's random choices. The scheduler starts on the engine client's current
 server if it is not running; with no server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
-beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. Called
-by a pattern function in the scheduler's own thread, it never starts a
+beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. The
+scheduler keeps the server it started on: after the engine client boots
+another server, PLAY-PATTERN goes on sending to the old one until
+SHUTDOWN-SCHEDULER, and the next PLAY-PATTERN then starts on the new one.
+Called by a pattern function in the scheduler's own thread, it never starts a
 scheduler: with none running (it is shutting down), the call is logged as a
 PLAY-ERROR and the values are :KEPT, NIL and the condition.
 

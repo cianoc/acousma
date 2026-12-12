@@ -226,7 +226,9 @@ dense pattern begins (up to a cycle after the call): the run waits until the
 engine's clock reaches that beat (for at most 10 real seconds; the :NULL
 clock never does), then resets the late counts and the note count, starts
 recording GCs, and runs for SECONDS. If a scheduler is already running,
-GC-PAUSE-RUN refuses with PLAY-ERROR rather than stopping it.
+GC-PAUSE-RUN refuses with PLAY-ERROR rather than stopping it. The engine it
+boots becomes the engine client's *SERVER*, and quitting it at the end leaves
+*SERVER* NIL, even if another server was running before.
 
 Returns, and prints, a plist: :EVENTS notes sent in the window, :GCS
 collections seen, :WORST-PAUSE and :MEAN-PAUSE in seconds, :LOOKAHEAD in
@@ -416,7 +418,8 @@ Examples:
   "Measures what one note costs to send through the engine backend's
 BACKEND-NOTE (the engine client's PLAY at the onset and FREE at the end; not
 the scheduler's own checks around it), on a freshly booted :NULL engine (no
-audio device).
+audio device). That engine becomes the engine client's *SERVER*, and quitting
+it at the end leaves *SERVER* NIL, even if another server was running before.
 Notes go out in segments of SEGMENT, one a millisecond, onsets as exact
 rationals starting a little ahead of the engine's clock, each freed half a
 millisecond after its onset; after each segment the engine renders past it
