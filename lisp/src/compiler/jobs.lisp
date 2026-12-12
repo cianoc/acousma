@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Parallel synthdef builds. Each `odin build` is single-threaded and runs
 ;;;; at low priority (see PRIORITY-COMMAND); BUILD-SYNTHDEFS runs several at
@@ -153,7 +153,7 @@ Example: (build-synthdefs '(kick snare) :block-size 64)
            (failed-batches '())         ; (names . synth-build-error), each batch of two or more
            (single-failures '())        ; SYNTH-BUILD-ERROR of each failed batch of one
            (other-error nil)            ; (names . condition), a build thread's first other error
-           (lock (bt2:make-lock :name "acousma batch builds")))
+           (lock (bt2:make-lock :name "nami batch builds")))
       (flet ((build (batch)
                (let ((batch-names (mapcar #'cdr batch)))
                  (handler-case
@@ -184,7 +184,7 @@ something affecting the hash is bound differently in build threads"
                                   (bt2:with-lock-held (lock)
                                     (setf other-error
                                           (or other-error (cons (mapcar #'cdr batch) e)))))))
-                            :name "acousma synthdef batch build")
+                            :name "nami synthdef batch build")
                            threads))
                 ;; Joined even if starting a later thread failed.
                 (mapc #'bt2:join-thread threads)))
@@ -245,7 +245,7 @@ environment snapshot (default: read now)."
          (results (make-hash-table :test 'equal)) ; hash -> library
          (failures '())
          (other-error nil)             ; (name . condition), the first non-build error
-         (lock (bt2:make-lock :name "acousma build queue")))
+         (lock (bt2:make-lock :name "nami build queue")))
     (loop for name in names for hash in hashes
           do (pushnew (cons hash name) unique :key #'car :test #'string=))
     (setf unique (nreverse unique))
@@ -276,7 +276,7 @@ something affecting the hash is bound differently in build threads" hash (car jo
                          do (push (bt2:make-thread
                                    (with-build-thread-specials
                                      (work))
-                                   :name "acousma synthdef build")
+                                   :name "nami synthdef build")
                                   threads))
                 ;; Joined even if starting a later thread failed.
                 (mapc #'bt2:join-thread threads))))))
@@ -304,7 +304,7 @@ same, bit for bit. Reads the build environment first (see
 REFRESH-BUILD-ENVIRONMENT).
 
 Example: (build-synthdef 'test-tone :block-size 64)
-  => #P\"/Users/me/.cache/acousma/synthdefs/8130af67.../synth.dylib\", \"8130af67...\""
+  => #P\"/Users/me/.cache/nami/synthdefs/8130af67.../synth.dylib\", \"8130af67...\""
   (check-type block-size (integer 1))
   (let ((*simd* (and simd t)))
     (build-synthdef-1 name block-size (resolve-compile-jobs (profile-setting :compile-jobs))

@@ -1,7 +1,7 @@
 package harness
 
-// Offline synthdef harness (build/libacousma_harness.<ext>), loaded by the Lisp
-// system acousma/measure. It opens a synthdef library with the engine's own
+// Offline synthdef harness (build/libnami_harness.<ext>), loaded by the Lisp
+// system nami-engine/measure. It opens a synthdef library with the engine's own
 // loader (core.load_library) and calls the synthdef procs directly, block by
 // block, with the contract the engine uses: the same Process_Ctx layout, the
 // same packed EVENT_PARAM events (core.pack_param_event) and the same rules

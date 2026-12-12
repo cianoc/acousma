@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; The ugen registry. A ugen is defined with DEFUGEN (defugen.lisp): its
 ;;;; inputs (with ranges and defaults), a body in the synth language, which is
@@ -120,10 +120,10 @@ digits becomes _, and a leading digit gets a s_ prefix."
 they work from any package. Synchronized: read from any thread (PLAY);
 written only under *DEFINITION-LOCK*.")
 
-(defvar *ugens-lock* (bt2:make-lock :name "acousma ugen registry")
+(defvar *ugens-lock* (bt2:make-lock :name "nami ugen registry")
   "Held while the registry or a template cache changes.")
 
-(defvar *definition-lock* (bt2:make-recursive-lock :name "acousma definitions")
+(defvar *definition-lock* (bt2:make-recursive-lock :name "nami definitions")
   "Serialises definitions: DEFUGEN (with the propagation it starts),
 DEFSYNTH and PROPAGATE-UGEN each hold it from start to end, so each sees the
 registries as the one before left them. Taken before *UGENS-LOCK* and a

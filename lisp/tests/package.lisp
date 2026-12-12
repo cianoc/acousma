@@ -1,3 +1,2 @@
-(defpackage #:acousma/tests
-  (:use #:cl #:parachute)
-  (:local-nicknames (#:ac #:acousma)))
+(defpackage #:nami-engine/tests
+  (:use #:cl #:parachute))

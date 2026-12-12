@@ -1,6 +1,5 @@
-(defpackage #:acousma/measure
+(defpackage #:nami-engine/measure
   (:use #:cl)
-  (:local-nicknames (#:ac #:acousma))
   (:export
    ;; The harness (harness.lisp)
    #:*harness-library-path*

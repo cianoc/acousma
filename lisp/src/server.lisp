@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Server lifecycle: launch the engine process, attach to its shared region
 ;;;; through the client library, send commands, and resolve their futures
@@ -21,7 +21,7 @@
    (node-id :initarg :node-id :initform 0 :reader engine-error-node-id)
    (message :initarg :message :initform "" :reader engine-error-message))
   (:report (lambda (c s)
-             (format s "Acousma engine error ~S~:[~; (node ~:*~D)~]: ~A"
+             (format s "Nami engine error ~S~:[~; (node ~:*~D)~]: ~A"
                      (engine-error-kind c)
                      (let ((n (engine-error-node-id c))) (and n (plusp n) n))
                      (engine-error-message c)))))
@@ -29,19 +29,19 @@
 (define-condition engine-gone (error)
   ((pid :initarg :pid :initform nil :reader engine-gone-pid))
   (:report (lambda (c s)
-             (format s "The Acousma engine~@[ (pid ~D)~] is gone." (engine-gone-pid c)))))
+             (format s "The Nami engine~@[ (pid ~D)~] is gone." (engine-gone-pid c)))))
 
 (define-condition command-ring-full (error)
   ((seconds :initarg :seconds :reader command-ring-full-seconds))
   (:report (lambda (c s)
-             (format s "The Acousma command ring stayed full for ~A s." (command-ring-full-seconds c)))))
+             (format s "The Nami command ring stayed full for ~A s." (command-ring-full-seconds c)))))
 
 (define-condition engine-start-failed (error)
   ((message :initarg :message :reader engine-start-failed-message)
    (exit-code :initarg :exit-code :initform nil :reader engine-start-failed-exit-code)
    (stderr :initarg :stderr :initform nil :reader engine-start-failed-stderr))
   (:report (lambda (c s)
-             (format s "The Acousma engine did not start: ~A~@[ (exit code ~D)~]~@[~%engine stderr:~%~A~]"
+             (format s "The Nami engine did not start: ~A~@[ (exit code ~D)~]~@[~%engine stderr:~%~A~]"
                      (engine-start-failed-message c)
                      (engine-start-failed-exit-code c)
                      (engine-start-failed-stderr c)))))
@@ -52,7 +52,7 @@
   "Every server BOOT started that has not shut down, newest first; guarded by
 *SERVERS-LOCK*. Propagation (propagate.lisp) loads changed synthdefs on each.")
 
-(defvar *servers-lock* (bt2:make-lock :name "acousma servers"))
+(defvar *servers-lock* (bt2:make-lock :name "nami servers"))
 
 (defun live-servers ()
   "The servers of *SERVERS* that are alive."
@@ -75,7 +75,7 @@ float, monotonic. The late printer reads it; tests replace it.")
 (defstruct (late-printer (:constructor make-late-printer ()))
   "The default hook's rate limiter for :late lines. Guarded by LOCK, which
 nothing else takes and which is never held while writing."
-  (lock (bt2:make-lock :name "acousma late printer"))
+  (lock (bt2:make-lock :name "nami late printer"))
   (window-start nil)                    ; when the current one-second window opened
   (pending 0 :type fixnum)              ; late events since the last printed line
   (worst-ms 0d0 :type double-float))
@@ -85,10 +85,10 @@ nothing else takes and which is never held while writing."
 servers' receivers can be printed out of order.")
 
 (defun write-late-line (line)
-  "Writes LINE, a string, as an acousma line to the late print stream. Call
+  "Writes LINE, a string, as an nami line to the late print stream. Call
 without the printer's lock held."
   (let ((stream (or *late-print-stream* *error-output*)))
-    (format stream "~&acousma: ~A~%" line)
+    (format stream "~&nami: ~A~%" line)
     (force-output stream)))
 
 (defun take-late-summary (printer now)
@@ -151,8 +151,8 @@ failure instead of signalled. For the receiver thread and QUIT."
 
 (defun default-notification-hook (notification)
   "The default value of *NOTIFICATION-HOOK*. A :late notification prints the
-first line at once, \"acousma: late by X ms (node N)\", then at most one line
-per second: \"acousma: K late events in the last T s, worst X ms late\". The
+first line at once, \"nami: late by X ms (node N)\", then at most one line
+per second: \"nami: K late events in the last T s, worst X ms late\". The
 receiver prints a pending summary when its second has passed, and QUIT prints
 it too. (ENGINE-STATUS) gives the exact count. The limit, the summary and
 QUIT's flush apply across all servers in the process, not to each server.
@@ -160,11 +160,11 @@ Anything else is printed as is.
 
 Example, after BOOT, when no late line was printed in the last second:
   (funcall #'default-notification-hook '(:late :node-id 3 :late-ms 2.5))
-prints acousma: late by 2.50 ms (node 3)"
+prints nami: late by 2.50 ms (node 3)"
   (if (eq (first notification) :late)
       (note-late-event (getf (rest notification) :late-ms 0) (getf (rest notification) :node-id))
       (progn
-        (format *error-output* "~&acousma: ~S~%" notification)
+        (format *error-output* "~&nami: ~S~%" notification)
         (force-output *error-output*))))
 
 (defvar *notification-hook* #'default-notification-hook
@@ -198,13 +198,13 @@ sees every late notification, with no rate limit.")
   socket-path
   (handle nil)
   (log *error-output*)
-  (send-lock (bt2:make-lock :name "acousma send"))
+  (send-lock (bt2:make-lock :name "nami send"))
   ;; Guards the handle for NOW's timing reads, so NOW never waits behind a
   ;; sender. Lock order: send-lock, then timing-lock.
-  (timing-lock (bt2:make-lock :name "acousma timing"))
+  (timing-lock (bt2:make-lock :name "nami timing"))
   (last-now nil)                        ; the last value NOW returned (under timing-lock)
   (last-client-time nil)                ; the last value CLIENT-TIME returned (under timing-lock)
-  (state-lock (bt2:make-lock :name "acousma state"))
+  (state-lock (bt2:make-lock :name "nami state"))
   (pending (make-hash-table))
   (next-id 0 :type (unsigned-byte 64))
   (alive t)
@@ -229,7 +229,7 @@ sees every late notification, with no rate limit.")
   client-id
   ;; Nodes and synthdefs (nodes.lisp): NODES-LOCK guards the counter, the
   ;; node table, the free times and their heap; LOAD-LOCK the name bindings.
-  (nodes-lock (bt2:make-lock :name "acousma nodes"))
+  (nodes-lock (bt2:make-lock :name "nami nodes"))
   (node-counter 0 :type (unsigned-byte 48))
   ;; Node id -> synthdef, for the nodes PLAY started that are not yet past
   ;; their free time.
@@ -246,7 +246,7 @@ sees every late notification, with no rate limit.")
   (free-heap-times (make-array 64) :type simple-vector)
   (free-heap-nodes (make-array 64) :type simple-vector)
   (free-heap-size 0 :type fixnum)
-  (load-lock (bt2:make-lock :name "acousma synthdef loads"))
+  (load-lock (bt2:make-lock :name "nami synthdef loads"))
   ;; Display name -> the hash last sent in a LOAD_SYNTHDEF for it.
   (def-hashes (make-hash-table :test 'equal)))
 
@@ -295,7 +295,7 @@ Example:
 (defun log-message (server format-control &rest args)
   (ignore-errors
    (let ((s (server-log server)))
-     (format s "~&acousma: ~?~%" format-control args)
+     (format s "~&nami: ~?~%" format-control args)
      (force-output s))))
 
 (defun server-pid (server)
@@ -304,11 +304,11 @@ Example:
 ;;; Shm names
 
 (defvar *shm-counter* 0)
-(defvar *shm-counter-lock* (bt2:make-lock :name "acousma shm counter"))
+(defvar *shm-counter-lock* (bt2:make-lock :name "nami shm counter"))
 
 (defun next-shm-name ()
-  "A fresh name /acm-<lisp pid>-<counter> (at most 31 characters)."
-  (format nil "/acm-~D-~D" (%getpid)
+  "A fresh name /nmi-<lisp pid>-<counter> (at most 31 characters)."
+  (format nil "/nmi-~D-~D" (%getpid)
           (bt2:with-lock-held (*shm-counter-lock*) (incf *shm-counter*))))
 
 ;;; Releasing the engine's resources
@@ -476,7 +476,7 @@ ENGINE-GONE instead of waiting forever."
                      (ignore-errors
                       (write-line line (server-log server))
                       (force-output (server-log server))))))
-         :name "acousma engine stderr")))
+         :name "nami engine stderr")))
 
 (defun stderr-text (server)
   (let ((lines (bt2:with-lock-held ((server-state-lock server))
@@ -496,7 +496,7 @@ ENGINE-GONE instead of waiting forever."
                  (fulfil f line)
                  (fail f (make-condition 'engine-start-failed :message "the engine exited before READY"))))
          (error (e) (fail f e))))
-     :name "acousma READY reader")
+     :name "nami READY reader")
     (handler-case (await f :timeout +ready-timeout-seconds+)
       (future-timeout ()
         (error 'engine-start-failed
@@ -599,7 +599,7 @@ Examples:
                           :message (format nil "ac_attach failed for ~A ~A" name (third words))))
                  (setf (server-handle server) handle))
                (setf (server-receiver server)
-                     (bt2:make-thread (lambda () (receiver-loop server)) :name "acousma receiver"))
+                     (bt2:make-thread (lambda () (receiver-loop server)) :name "nami receiver"))
                (let ((hello (await (send-command server :hello +protocol-version+) :timeout 5)))
                  (setf (server-client-id server) (getf hello :client-id)
                        (server-sample-rate server) (getf hello :sample-rate)

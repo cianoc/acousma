@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Offline rendering: a score to a WAV file through a :NULL engine.
 

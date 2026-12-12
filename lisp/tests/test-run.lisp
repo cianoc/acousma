@@ -1,5 +1,5 @@
 ;;;; How the test systems run their suites (see their test-op in
-;;;; lisp/acousma.asd). Under the suites a batched build that falls back
+;;;; lisp/nami-engine.asd). Under the suites a batched build that falls back
 ;;;; (AC:BATCHED-BUILD-FALLBACK: the batch failed, but each of its synthdefs
 ;;;; built on its own) is a bug. It fails the test it happens in, through
 ;;;; Parachute's own results, and the run goes on; one outside any test is
@@ -12,9 +12,8 @@
 ;;;; and not be recorded. JOIN-TEST-THREAD signals the thread's fallbacks
 ;;;; again in the joining thread, where they fail the running test.
 
-(defpackage #:acousma/test-run
+(defpackage #:nami-engine/test-run
   (:use #:cl #:parachute)
-  (:local-nicknames (#:ac #:acousma))
   (:export #:run-suites
            #:run-named-suites
            #:make-test-thread
@@ -23,7 +22,7 @@
            #:*batched-build-fallbacks*
            #:no-batched-build-fallback-outside-tests))
 
-(in-package #:acousma/test-run)
+(in-package #:nami-engine/test-run)
 
 (defvar *batched-build-fallbacks* '()
   "Each batched-build fallback seen by CALL-WITH-BATCHED-BUILD-FALLBACKS-RECORDED,
@@ -39,8 +38,8 @@ any test).")
   "The handler of CALL-WITH-BATCHED-BUILD-FALLBACKS-RECORDED: records C,
 fails the current test (if any) with a result naming the batch's synthdefs
 and its error, and muffles C."
-  (let* ((names (ac:batched-build-fallback-names c))
-         (error-text (princ-to-string (ac:batched-build-fallback-error c)))
+  (let* ((names (nami:batched-build-fallback-names c))
+         (error-text (princ-to-string (nami:batched-build-fallback-error c)))
          (test (current-test-result))
          (report (princ-to-string c)))
     (push (list names error-text (and test (name (expression test))))
@@ -64,7 +63,7 @@ NOTE-BATCHED-BUILD-FALLBACK (recorded, failing the current test, muffled);
 other warnings pass. *BATCHED-BUILD-FALLBACKS* starts empty for the call.
 Returns THUNK's values."
   (let ((*batched-build-fallbacks* '()))
-    (handler-bind ((ac:batched-build-fallback #'note-batched-build-fallback))
+    (handler-bind ((nami:batched-build-fallback #'note-batched-build-fallback))
       (funcall thunk))))
 
 ;;; Test threads
@@ -73,7 +72,7 @@ Returns THUNK's values."
   thread
   (fallbacks '()))                      ; collected in the thread, newest first
 
-(defun make-test-thread (function &key (name "acousma test thread"))
+(defun make-test-thread (function &key (name "nami test thread"))
   "Starts a thread calling FUNCTION, for a test; join it with JOIN-TEST-THREAD.
 Each AC:BATCHED-BUILD-FALLBACK signalled in the thread is collected and
 muffled there, to be signalled again by JOIN-TEST-THREAD in the joining
@@ -82,7 +81,7 @@ thread. Every test thread that builds synthdefs is started this way."
     (setf (test-thread-thread tt)
           (bt2:make-thread
            (lambda ()
-             (handler-bind ((ac:batched-build-fallback
+             (handler-bind ((nami:batched-build-fallback
                               (lambda (c)
                                 (push c (test-thread-fallbacks tt))
                                 (muffle-warning c))))
@@ -132,10 +131,10 @@ printed to *ERROR-OUTPUT* and the remaining suites and the check still run."
            (append failed (list "no batched-build fallback outside tests")))))))
 
 (defparameter *suites*
-  (list (list "acousma/tests" (lambda () (test :acousma/tests)))
-        (list "acousma/measure-tests" (lambda () (test :acousma/measure-tests)))
-        (list "acousma/contract-tests"
-              (lambda () (uiop:symbol-call :acousma/contract-tests :run))))
+  (list (list "nami-engine/tests" (lambda () (test :nami-engine/tests)))
+        (list "nami-engine/measure-tests" (lambda () (test :nami-engine/measure-tests)))
+        (list "nami-engine/contract-tests"
+              (lambda () (uiop:symbol-call :nami-engine/contract-tests :run))))
   "The suites by name: (name thunk), as RUN-SUITES takes them. The system
 holding a suite must be loaded before it runs.")
 

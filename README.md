@@ -1,4 +1,4 @@
-# Acousma
+# Nami
 
 A Common Lisp front end for an audio engine written in Odin. The engine runs as
 a separate process; Lisp starts it, defines synths with `defsynth`, and talks to
@@ -16,8 +16,8 @@ it through shared-memory rings.
   with a message naming both versions; `SBCL=/path/to/sbcl` selects another
   binary.
 - Quicklisp, with these libraries available: `cffi` and `bordeaux-threads`
-  (needed by `acousma`), and `parachute` (needed by the tests and, at run
-  time, by `acousma/measure`, whose `deftest-ugen` and contract tests are
+  (needed by `nami`), and `parachute` (needed by the tests and, at run
+  time, by `nami-engine/measure`, whose `deftest-ugen` and contract tests are
   Parachute tests). `ironclad` is not used.
 - Real-time audio (the `:miniaudio` driver) works on macOS arm64 and on
   Linux, where miniaudio picks PulseAudio, ALSA or JACK. On Linux `make`
@@ -38,8 +38,8 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
 ## Build and test
 
     make                 # builds into build/: the engine, the client library,
-                         # the offline harness (libacousma_harness) and the
-                         # miniaudio helper libacousma_ma_info.a (cc and ar)
+                         # the offline harness (libnami_harness) and the
+                         # miniaudio helper libnami_ma_info.a (cc and ar)
     make test            # engine and Lisp tests; opens no audio device
     make test-realtime   # plays a one-second tone through the speakers
     make test-loopback   # latency through a loopback device (macOS, BlackHole 2ch:
@@ -47,7 +47,7 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
     make bench-build     # best-of-5 clean build times of synthdef libraries
 
 On Linux, `tools/linux-check.sh` runs `make && make test`, starts PulseAudio
-with a null sink (`acousma_null`) and runs `make test-realtime` against it, so
+with a null sink (`nami_null`) and runs `make test-realtime` against it, so
 it needs no sound card; it prints `LINUX CHECK PASSED` or the failing step.
 
 ### Continuous integration
@@ -64,20 +64,20 @@ but not asserted when the `CI` environment variable is set.
 
 From the repository root, in an SBCL REPL:
 
-    (asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))
-    (asdf:load-system :acousma)
-    (acousma:defsynth test-tone ((freq 220) (cutoff 1000) (q 0.707) (amp 0.25))
+    (asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))
+    (asdf:load-system :nami-engine)
+    (nami:defsynth test-tone ((freq 220) (cutoff 1000) (q 0.707) (amp 0.25))
       (out 0 (list (* amp (lpf (saw freq) cutoff q)) (* amp (lpf (saw freq) cutoff q)))))
-    (acousma:boot)
-    (acousma:play 'test-tone :args '(:freq 330))   ; you should hear a tone
+    (nami:boot)
+    (nami:play 'test-tone :args '(:freq 330))   ; you should hear a tone
     (sleep 2)
-    (acousma:quit)
+    (nami:quit)
 
 `boot` uses the real-time `:miniaudio` driver by default; pass
-`:driver :null` to open no audio device. `(acousma:boot :device "BlackHole")`
+`:driver :null` to open no audio device. `(nami:boot :device "BlackHole")`
 picks the playback device by a case-insensitive match on its name (a name
 equal to it, else the one name containing it); the engine's own flag is
-`build/acousma-engine --driver miniaudio --device NAME`. If the name matches
+`build/nami-engine --driver miniaudio --device NAME`. If the name matches
 no device, or several, the engine's message lists the device names.
 
 ### Arithmetic, loading and `now`
@@ -86,10 +86,10 @@ no device, or several, the engine's message lists the device names.
 a constant-zero divisor is a compile error. Arithmetic on constants is never
 folded in Lisp: the emitted Odin computes it.
 
-The client protocol is version 4. HELLO_OK now reports the device latency D and
+The client protocol is version 5. HELLO_OK now reports the device latency D and
 the callback period, and STATUS / `(engine-status)` returns device health and
 late-event totals. `LOAD_SYNTHDEF` carries a list of entries
-`{path, descriptor, display name}` (`acousma:load-synthdef-entries`; for a
+`{path, descriptor, display name}` (`nami:load-synthdef-entries`; for a
 compiled synthdef the descriptor is its hash). The engine checks every entry
 first and, if any fails, binds nothing and answers with one `invalid_argument`
 error naming each failing entry; otherwise it binds all the display names in
@@ -104,7 +104,7 @@ Ugens are written in Lisp with `defugen`; the built-ins (`saw`, `sin-osc`,
 `pulse`, `lpf`, `hpf`, `bpf`, `onepole`) are defined this way in
 `lisp/src/compiler/ugen-library.lisp`. A one-pole lowpass:
 
-    (acousma:defugen leaky (in (coef :range (0d0 1d0) :default 0.5d0))
+    (nami:defugen leaky (in (coef :range (0d0 1d0) :default 0.5d0))
       :description "One-pole lowpass."
       :version 1
       (state (z 0d0))
@@ -144,18 +144,18 @@ docstrings of `boot`, `profile-setting` and `*server-profiles*`.
 
 ## Measuring ugens
 
-The system `acousma/measure` runs synthdef libraries offline through the
-harness (`build/libacousma_harness`, built by `make`), with no engine process
+The system `nami-engine/measure` runs synthdef libraries offline through the
+harness (`build/libnami_harness`, built by `make`), with no engine process
 and no audio device, and measures them: frequency response, THD, THD+N,
 alias energy, latency, cost. It also defines `deftest-ugen` and the contract
 tests generated from ugen metadata (as Parachute tests, so it needs
 `parachute`). From the repository root:
 
-    (asdf:load-asd (merge-pathnames "lisp/acousma.asd" (uiop:getcwd)))
-    (asdf:load-system :acousma/measure)
-    (let ((r (acousma/measure:measure-response '(lpf :freq 1000 :q 0.707d0))))
-      (acousma/measure:magnitude-at r 1000))   ; about -3.01 dB
+    (asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))
+    (asdf:load-system :nami-engine/measure)
+    (let ((r (nami-engine/measure:measure-response '(lpf :freq 1000 :q 0.707d0))))
+      (nami-engine/measure:magnitude-at r 1000))   ; about -3.01 dB
 
 The package has no global nickname; give it a package-local one, e.g.
-`(:local-nicknames (#:am #:acousma/measure))`. `(asdf:test-system
-:acousma/measure)` runs its tests and the contract tests.
+`(:local-nicknames (#:am #:nami-engine/measure))`. `(asdf:test-system
+:nami-engine/measure)` runs its tests and the contract tests.

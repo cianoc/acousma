@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; DEFUGEN: ugens written in the synth language (spec, "Ugens are a
 ;;;; function library"). A ugen's body is compiled once, when it is defined,
@@ -518,7 +518,7 @@ the new synthdefs on every live server where any of them is loaded, whatever
 that server's profile. Definitions are serialised: concurrent DEFUGEN and
 DEFSYNTH forms run one at a time.
 
-Metadata, for the test framework (acousma/measure): DESCRIPTION; VERSION,
+Metadata, for the test framework (nami-engine/measure): DESCRIPTION; VERSION,
 part of the hash of every synthdef using the ugen; LATENCY in samples;
 CHARACTERISTIC, NIL or (:fundamental input), (:cutoff input) or (:center
 input); MAX-OUTPUT, the bound on |output| (default 1e6); MIN-BLOCK-SIZE,

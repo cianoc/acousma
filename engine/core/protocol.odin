@@ -2,7 +2,7 @@ package core
 
 import "core:encoding/endian"
 
-// Wire protocol v4 (client <-> engine), carried over the SPSC byte rings.
+// Wire protocol v5 (client <-> engine), carried over the SPSC byte rings.
 //
 // Everything is little-endian. A message is a packed byte stream, not a
 // struct image: fields are NOT aligned (after a string the next i64 sits at
@@ -23,7 +23,9 @@ import "core:encoding/endian"
 
 // v3: LOAD_SYNTHDEF carries a list of entries {path, descriptor, display_name}.
 // v4: HELLO_OK adds device_latency and callback_period; STATUS / STATUS_OK.
-PROTOCOL_VERSION :: 4
+// v5: the rename to Nami (shared-memory prefix /nmi-, magic NMI1); the wire
+// layout is unchanged from v4.
+PROTOCOL_VERSION :: 5
 HEADER_SIZE :: 16
 NEW_NODE_PARAM_SIZE :: 10 // index u16 + value f64
 

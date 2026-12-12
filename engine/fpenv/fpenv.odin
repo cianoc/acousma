@@ -4,23 +4,23 @@
 // Synthdefs never import this package.
 package fpenv
 
-foreign import fpenv "../../build/libacousma_fpenv.a"
+foreign import fpenv "../../build/libnami_fpenv.a"
 
 @(default_calling_convention = "c")
 foreign fpenv {
 	// Enables flush-to-zero and returns the previous mode for `restore`.
-	@(link_name = "acousma_fp_enable_ftz")
+	@(link_name = "nami_fp_enable_ftz")
 	enable_ftz :: proc() -> u64 ---
 
 	// Clears flush-to-zero and returns the previous mode for `restore`.
-	@(link_name = "acousma_fp_disable_ftz")
+	@(link_name = "nami_fp_disable_ftz")
 	disable_ftz :: proc() -> u64 ---
 
 	// Restores a mode returned by `enable_ftz`.
-	@(link_name = "acousma_fp_restore")
+	@(link_name = "nami_fp_restore")
 	restore :: proc(old: u64) ---
 
-	@(link_name = "acousma_fp_ftz_enabled")
+	@(link_name = "nami_fp_ftz_enabled")
 	_ftz_enabled :: proc() -> i32 ---
 }
 

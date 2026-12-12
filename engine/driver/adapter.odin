@@ -269,7 +269,7 @@ resolve_callback_period :: proc(
 ) {
 	if period > 0 {return period, false}
 	fmt.eprintf(
-		"acousma-engine: warning: %s; reporting the block size %d instead, so the required lead (D plus one period) may be understated\n",
+		"nami-engine: warning: %s; reporting the block size %d instead, so the required lead (D plus one period) may be understated\n",
 		cause,
 		block_size,
 	)

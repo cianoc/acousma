@@ -8,11 +8,11 @@ import "core:testing"
 import "core:time"
 import "engine:core"
 
-// Smoke tests of build/acousma-engine (run `make engine` first; `make test-odin` does).
+// Smoke tests of build/nami-engine (run `make engine` first; `make test-odin` does).
 // Each test uses its own shm name with this process's pid, so parallel test
 // runs and concurrent test procs never collide.
 
-ENGINE_PATH :: "build/acousma-engine"
+ENGINE_PATH :: "build/nami-engine"
 
 Engine_Proc :: struct {
 	p:        os.Process,
@@ -115,11 +115,11 @@ roundtrip :: proc(cmd, reply: ^core.Ring, sock_path: string, msg: []u8) -> (requ
 
 @(test)
 test_engine_exe_smoke :: proc(t: ^testing.T) {
-	name := fmt.tprintf("/acm-xs%d", posix.getpid())
+	name := fmt.tprintf("/nmi-xs%d", posix.getpid())
 	core.shm_remove(name) // a leftover from a crashed earlier run
 	e, ok := engine_start(t, "--shm", name, "--driver", "null", "--sample-rate", "44100", "--block-size", "128", "--outputs", "3")
 	if !ok {return}
-	sock := fmt.tprintf("/tmp/acm-%d.sock", e.p.pid)
+	sock := fmt.tprintf("/tmp/nmi-%d.sock", e.p.pid)
 	defer {
 		// Never leave names behind, whatever failed above.
 		core.shm_remove(name)
@@ -186,11 +186,11 @@ test_engine_exe_smoke :: proc(t: ^testing.T) {
 
 @(test)
 test_engine_exe_quit :: proc(t: ^testing.T) {
-	name := fmt.tprintf("/acm-xq%d", posix.getpid())
+	name := fmt.tprintf("/nmi-xq%d", posix.getpid())
 	core.shm_remove(name)
 	e, ok := engine_start(t, "--shm", name)
 	if !ok {return}
-	sock := fmt.tprintf("/tmp/acm-%d.sock", e.p.pid)
+	sock := fmt.tprintf("/tmp/nmi-%d.sock", e.p.pid)
 	defer {
 		core.shm_remove(name)
 		os.remove(sock)
@@ -228,7 +228,7 @@ test_engine_exe_quit :: proc(t: ^testing.T) {
 
 @(test)
 test_engine_exe_refuses_existing_shm :: proc(t: ^testing.T) {
-	name := fmt.tprintf("/acm-xe%d", posix.getpid())
+	name := fmt.tprintf("/nmi-xe%d", posix.getpid())
 	core.shm_remove(name)
 	p, cok := core.shm_create(name, 4096)
 	if !testing.expect(t, cok) {return}
@@ -288,11 +288,11 @@ test_engine_exe_bad_flags :: proc(t: ^testing.T) {
 // reports; STATUS on the null driver reports zero device counters.
 @(test)
 test_engine_exe_report_latency_and_status :: proc(t: ^testing.T) {
-	name := fmt.tprintf("/acm-xr%d", posix.getpid())
+	name := fmt.tprintf("/nmi-xr%d", posix.getpid())
 	core.shm_remove(name)
 	e, ok := engine_start(t, "--shm", name, "--report-latency", "512", "--report-period", "256")
 	if !ok {return}
-	sock := fmt.tprintf("/tmp/acm-%d.sock", e.p.pid)
+	sock := fmt.tprintf("/tmp/nmi-%d.sock", e.p.pid)
 	defer {
 		core.shm_remove(name)
 		os.remove(sock)
@@ -335,7 +335,7 @@ test_engine_exe_report_latency_and_status :: proc(t: ^testing.T) {
 test_engine_exe_report_period_none :: proc(t: ^testing.T) {
 	WARNING :: "reports no callback period"
 	for none in ([2]bool{true, false}) {
-		name := fmt.tprintf("/acm-xn%d-%v", posix.getpid(), none)
+		name := fmt.tprintf("/nmi-xn%d-%v", posix.getpid(), none)
 		core.shm_remove(name)
 		e: Engine_Proc
 		ok: bool
@@ -345,7 +345,7 @@ test_engine_exe_report_period_none :: proc(t: ^testing.T) {
 			e, ok = engine_start(t, "--shm", name, "--block-size", "128")
 		}
 		if !ok {return}
-		sock := fmt.tprintf("/tmp/acm-%d.sock", e.p.pid)
+		sock := fmt.tprintf("/tmp/nmi-%d.sock", e.p.pid)
 		testing.expect(t, strings.has_prefix(read_line(e.stdout_r), "READY "))
 		base, size, aok := core.shm_attach(name)
 		if testing.expect(t, aok) {

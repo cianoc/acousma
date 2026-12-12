@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Futures: the result of one command, resolved by the receiver thread.
 ;;;; A future is resolved once, with a value (FULFIL) or a condition (FAIL);
@@ -8,8 +8,8 @@
 (defstruct (future (:constructor make-future (&optional request-id)))
   "The pending result of a command."
   (request-id nil)
-  (lock (bt2:make-lock :name "acousma future"))
-  (condvar (bt2:make-condition-variable :name "acousma future"))
+  (lock (bt2:make-lock :name "nami future"))
+  (condvar (bt2:make-condition-variable :name "nami future"))
   (state :pending :type (member :pending :fulfilled :failed))
   (value nil))
 

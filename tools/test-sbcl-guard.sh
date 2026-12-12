@@ -5,7 +5,7 @@
 # pinned version must pass the guard.
 cd "$(dirname "$0")/.." || exit 1
 pinned=$(cat tools/sbcl-version)
-dir=$(mktemp -d "${TMPDIR:-/tmp}/acousma-fake-sbcl.XXXXXX") || exit 1
+dir=$(mktemp -d "${TMPDIR:-/tmp}/nami-fake-sbcl.XXXXXX") || exit 1
 trap 'rm -rf "$dir"' EXIT
 printf '#!/bin/sh\necho "SBCL 2.2.9.debian"\n' > "$dir/sbcl"
 chmod +x "$dir/sbcl"

@@ -1,6 +1,6 @@
 package client
 
-// C-ABI client library for the Acousma engine process (build/libacousma_client.<ext>),
+// C-ABI client library for the Nami engine process (build/libnami_client.<ext>),
 // loaded by Common Lisp through CFFI. It maps the engine's shared region
 // (engine/core/shm.odin) and moves protocol messages (engine/core/protocol.odin)
 // through the command and reply rings. Message bytes are opaque here.

@@ -1,4 +1,4 @@
-(in-package #:acousma/tests)
+(in-package #:nami-engine/tests)
 
 ;;; End to end: PLAY, SET-PARAM and FREE through RENDER-OFFLINE, checked
 ;;; against the Lisp reference (reference.lisp) and a committed golden file.
@@ -50,7 +50,7 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
                 for p = (+ data-start (* bytes (+ c (* f nchannels))))
                 do (setf (aref channel f)
                          (if (= bits 64)
-                             (ac::bits-double (read-u64 octets p))
+                             (nami::bits-double (read-u64 octets p))
                              (coerce (sb-kernel:make-single-float
                                       (let ((u (read-u32 octets p)))
                                         (if (logbitp 31 u) (- u (ash 1 32)) u)))
@@ -65,7 +65,7 @@ CHANNELS is a list of (simple-array double-float (frames)), one per channel."
 differ; FIRST is (index got want)."
   (let ((count 0) (first nil))
     (loop for x across got for y across want for i from 0
-          unless (= (ac::double-bits x) (ac::double-bits y))
+          unless (= (nami::double-bits x) (nami::double-bits y))
             do (incf count)
                (unless first (setf first (list i x y))))
     (values count first)))
@@ -75,17 +75,17 @@ differ; FIRST is (index got want)."
 (defun render-test-tone (path)
   "Renders the score (see reference.lisp) to PATH (f64) and returns PATH."
   (define-test-tone)
-  (ac:render-offline
+  (nami:render-offline
    (lambda ()
-     (let ((node (ac:play 'test-tone :at (ac:samples 100)
+     (let ((node (nami:play 'test-tone :at (nami:samples 100)
                                      :args '(:freq 220 :cutoff 1000 :q 0.707 :amp 0.25))))
-       (ac:set-param node :cutoff 2000 :at (ac:samples 1000))
-       (ac:free node :at (ac:samples 4000))))
+       (nami:set-param node :cutoff 2000 :at (nami:samples 1000))
+       (nami:free node :at (nami:samples 4000))))
    path
-   :duration (ac:samples 4800) :sample-rate 48000 :block-size 64 :format :f64))
+   :duration (nami:samples 4800) :sample-rate 48000 :block-size 64 :format :f64))
 
 (defun repository-file (relative)
-  (merge-pathnames relative (ac:repository-root)))
+  (merge-pathnames relative (nami:repository-root)))
 
 (defparameter *golden-file* "tests/golden/test-tone-48k-64.wav")
 
@@ -148,18 +148,18 @@ differ; FIRST is (index got want)."
   (with-scratch-synthdef-cache (cache)
     (let* ((lock (bt2:make-lock :name "late test"))
            (received '())
-           (old-hook ac:*notification-hook*)
+           (old-hook nami:*notification-hook*)
            (wav-1 (scratch-wav "late-1"))
            (wav-2 (scratch-wav "late-2"))
-           (s (ac:boot :driver :null)))
+           (s (nami:boot :driver :null)))
       ;; The hook runs on the receiver thread: set the global value.
-      (setf ac:*notification-hook*
+      (setf nami:*notification-hook*
             (lambda (n) (bt2:with-lock-held (lock) (push n received))))
       (unwind-protect
            (progn
-             (is eq t (ac:await (ac:send-command s :render 1024 (namestring wav-1) :f64) :timeout 10))
-             (let ((node (ac:play 'test-tone :at (ac:samples 10))))
-               (is eq t (ac:await (ac:send-command s :render 2048 (namestring wav-2) :f64) :timeout 10))
+             (is eq t (nami:await (nami:send-command s :render 1024 (namestring wav-1) :f64) :timeout 10))
+             (let ((node (nami:play 'test-tone :at (nami:samples 10))))
+               (is eq t (nami:await (nami:send-command s :render 2048 (namestring wav-2) :f64) :timeout 10))
                (let ((late (loop with deadline = (+ (get-internal-real-time)
                                                     (* 5 internal-time-units-per-second))
                                  do (let ((l (bt2:with-lock-held (lock)
@@ -173,12 +173,12 @@ differ; FIRST is (index got want)."
                    (true (>= (getf (rest late) :late-by) 1014)
                          "late by ~S" (getf (rest late) :late-by))
                    ;; Counted by the engine and by the client's receiver.
-                   (let ((status (ac:engine-status s)))
+                   (let ((status (nami:engine-status s)))
                      (is = 1 (getf status :late-events))
                      (is = 0 (getf status :late-notifications-dropped))
                      (is = 1 (getf status :late-notifications-received)))))))
-        (setf ac:*notification-hook* old-hook)
-        (ac:quit s)
+        (setf nami:*notification-hook* old-hook)
+        (nami:quit s)
         (uiop:delete-file-if-exists wav-1)
         (uiop:delete-file-if-exists wav-2)))))
 
@@ -186,22 +186,22 @@ differ; FIRST is (index got want)."
   (define-test-tone)
   (with-scratch-synthdef-cache (cache)
     (with-null-server (s)
-      (let* ((node (ac:play 'test-tone))
-             (sent (ac::server-next-id s)))
-        (fail (ac:set-param node :nope 1) 'ac:unknown-param)
+      (let* ((node (nami:play 'test-tone))
+             (sent (nami::server-next-id s)))
+        (fail (nami:set-param node :nope 1) 'nami:unknown-param)
         ;; Nothing was sent.
-        (is = sent (ac::server-next-id s))
-        (fail (ac:play 'test-tone :args '(:nope 1)) 'ac:unknown-param)
-        (is = sent (ac::server-next-id s))
+        (is = sent (nami::server-next-id s))
+        (fail (nami:play 'test-tone :args '(:nope 1)) 'nami:unknown-param)
+        (is = sent (nami::server-next-id s))
         ;; Known names work.
-        (finish (ac:set-param node :cutoff 500))
-        (finish (ac:free node))))))
+        (finish (nami:set-param node :cutoff 500))
+        (finish (nami:free node))))))
 
 (defun define-swap-tone (level)
   "Defines SWAP-TONE as a constant LEVEL on two channels."
   (ecase level
-    (1 (ac:defsynth swap-tone () (out 0 (list 0.25d0 0.25d0))))
-    (2 (ac:defsynth swap-tone () (out 0 (list 0.5d0 0.5d0))))))
+    (1 (nami:defsynth swap-tone () (out 0 (list 0.25d0 0.25d0))))
+    (2 (nami:defsynth swap-tone () (out 0 (list 0.5d0 0.5d0))))))
 
 (define-test redefined-synthdef-plays-current-version
   ;; The engine maps a synthdef name to the library loaded last under it, so
@@ -211,14 +211,14 @@ differ; FIRST is (index got want)."
     (let ((path (scratch-wav "swap")))
       (unwind-protect
            (progn
-             (ac:render-offline
+             (nami:render-offline
               (lambda ()
                 (loop for level in '(1 2 1)
                       for start from 0 by 64
                       do (define-swap-tone level)
-                         (ac:free (ac:play 'swap-tone :at (ac:samples start))
-                                  :at (ac:samples (+ start 64)))))
-              path :duration (ac:samples 192) :format :f64)
+                         (nami:free (nami:play 'swap-tone :at (nami:samples start))
+                                  :at (nami:samples (+ start 64)))))
+              path :duration (nami:samples 192) :format :f64)
              (let ((channels (read-wav path)))
                (is = 2 (length channels))
                (dolist (ch channels)
@@ -256,18 +256,18 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
           (frames 3200))
       (unwind-protect
            (progn
-             (ac:render-offline
+             (nami:render-offline
               (lambda ()
-                (ac:free (ac:play 'tone-a :at (ac:samples 0) :args '(:freq 220))
-                         :at (ac:samples 1000))
-                (ac:free (ac:play 'tone-b :at (ac:samples 500) :args '(:freq 330))
-                         :at (ac:samples 2000))
-                (ac:defsynth tone-a ((freq 220d0) (amp 0.25d0))
+                (nami:free (nami:play 'tone-a :at (nami:samples 0) :args '(:freq 220))
+                         :at (nami:samples 1000))
+                (nami:free (nami:play 'tone-b :at (nami:samples 500) :args '(:freq 330))
+                         :at (nami:samples 2000))
+                (nami:defsynth tone-a ((freq 220d0) (amp 0.25d0))
                   (out 0 (list (* amp 0.5d0) (* amp 0.5d0))))
-                (ac:free (ac:play 'tone-a :at (ac:samples 2000)) :at (ac:samples 3000))
-                (ac:free (ac:play 'tone-b :at (ac:samples 2000) :args '(:freq 330))
-                         :at (ac:samples 3000)))
-              path :duration (ac:samples frames) :format :f64)
+                (nami:free (nami:play 'tone-a :at (nami:samples 2000)) :at (nami:samples 3000))
+                (nami:free (nami:play 'tone-b :at (nami:samples 2000) :args '(:freq 330))
+                         :at (nami:samples 3000)))
+              path :duration (nami:samples frames) :format :f64)
              (let ((want (make-array frames :element-type 'double-float :initial-element 0d0))
                    (channels (read-wav path)))
                (add-saw-reference want 220d0 0.25d0 0 1000)
@@ -297,24 +297,24 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
   (define-tone-pair)
   (with-scratch-synthdef-cache (cache)
     (with-null-server (s)
-      (let* ((a (ac:play 'tone-a))
-             (b (ac:play 'tone-b))
-             (hash6 (subseq (ac:synthdef-hash 'tone-a (ac:server-block-size s)) 0 6))
-             (bad-index (length (ac:synthdef-params 'tone-a))))
-        (is string= hash6 (subseq (ac:synthdef-hash 'tone-b (ac:server-block-size s)) 0 6))
+      (let* ((a (nami:play 'tone-a))
+             (b (nami:play 'tone-b))
+             (hash6 (subseq (nami:synthdef-hash 'tone-a (nami:server-block-size s)) 0 6))
+             (bad-index (length (nami:synthdef-params 'tone-a))))
+        (is string= hash6 (subseq (nami:synthdef-hash 'tone-b (nami:server-block-size s)) 0 6))
         (loop for node in (list a b)
               for name in '("tone-a" "tone-b")
               do (let ((c (handler-case
-                              (progn (ac:await (ac:send-command s :set-param node -1 0 bad-index 1)
+                              (progn (nami:await (nami:send-command s :set-param node -1 0 bad-index 1)
                                                :timeout 10)
                                      nil)
-                            (ac:engine-error (e) e))))
+                            (nami:engine-error (e) e))))
                    (true c "no engine-error for ~A" name)
                    (when c
-                     (is eq :bad-param (ac:engine-error-kind c))
-                     (is = node (ac:engine-error-node-id c))
-                     (true (search (format nil "~A@~A" name hash6) (ac:engine-error-message c))
-                           "~S does not name ~A@~A" (ac:engine-error-message c) name hash6))))))))
+                     (is eq :bad-param (nami:engine-error-kind c))
+                     (is = node (nami:engine-error-node-id c))
+                     (true (search (format nil "~A@~A" name hash6) (nami:engine-error-message c))
+                           "~S does not name ~A@~A" (nami:engine-error-message c) name hash6))))))))
 
 ;;; NOW and the scheduling conversion (spec: Time, scheduling and clocks)
 
@@ -324,12 +324,12 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
   ;; sample S reaches the speakers.
   (let ((timing (list :seq 2 :sample-time 96000 :host-ns 1000000000 :output-latency 480)))
     (is = (/ (+ 96000 480 480) 48000d0)
-        (ac::timing-now-seconds timing (+ 1000000000 10000000) 48000d0)))
+        (nami::timing-now-seconds timing (+ 1000000000 10000000) 48000d0)))
   ;; H = 0 (the null driver: no wall clock): the render position plus L,
   ;; whatever the host time.
   (let ((timing (list :seq 2 :sample-time 96000 :host-ns 0 :output-latency 480)))
     (dolist (host-now '(0 1000000000 123456789012345))
-      (is = (/ (+ 96000 480) 48000d0) (ac::timing-now-seconds timing host-now 48000d0)))))
+      (is = (/ (+ 96000 480) 48000d0) (nami::timing-now-seconds timing host-now 48000d0)))))
 
 (define-test now-agrees-with-scheduling
   ;; The engine renders an event at speaker time T at render position
@@ -340,13 +340,13 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
   ;; twice (or not at all) would show.
   (let* ((sr 48000d0)
          (latency 480)
-         (server (ac::%make-server :sample-rate sr :output-latency latency))
+         (server (nami::%make-server :sample-rate sr :output-latency latency))
          (timing (list :seq 2 :sample-time 96000 :host-ns 5000000000 :output-latency latency))
          (host-now (+ 5000000000 250000000)) ; 0.25 s after S reached the speakers
          (position (+ 96000 (* 0.25d0 sr)))  ; P = 108000
-         (now (ac::timing-now-seconds timing host-now sr)))
+         (now (nami::timing-now-seconds timing host-now sr)))
     (dolist (d '(0 1/2 3))
-      (multiple-value-bind (wire frac) (ac::wire-time server (+ now d))
+      (multiple-value-bind (wire frac) (nami::wire-time server (+ now d))
         (declare (ignore frac))
         (let ((render (- wire latency)))  ; the engine's speaker_to_render
           (true (<= (abs (- render position (* d sr))) 1)
@@ -354,11 +354,11 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
                 d render (- render position) (* d sr)))))
     ;; With no wall clock (host_ns 0) NOW is the record's sample time plus L.
     (is = (/ (+ 96000 480) 48000d0)
-        (ac::timing-now-seconds (list :seq 2 :sample-time 96000 :host-ns 0 :output-latency latency)
+        (nami::timing-now-seconds (list :seq 2 :sample-time 96000 :host-ns 0 :output-latency latency)
                                 host-now sr))
     ;; (SAMPLES n) addresses render position n directly: the engine's
     ;; subtraction brings the wire time back to n.
-    (is = 1234 (- (ac::wire-time server (ac:samples 1234)) latency))))
+    (is = 1234 (- (nami::wire-time server (nami:samples 1234)) latency))))
 
 (define-test now-never-decreases
   ;; Offline (:NULL) time advances only by rendering: one thread renders 10
@@ -374,21 +374,21 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
               (lambda ()
                 (unwind-protect
                      (dotimes (i 10)
-                       (ac:await (ac:send-command s :render (* 4096 (1+ i)) (uiop:native-namestring wav) :f32)
+                       (nami:await (nami:send-command s :render (* 4096 (1+ i)) (uiop:native-namestring wav) :f32)
                                  :timeout 10)
-                       (let ((before (ac:now s)))
+                       (let ((before (nami:now s)))
                          (sleep 0.2)
-                         (let ((after (ac:now s)))
+                         (let ((after (nami:now s)))
                            (unless (and (= before after) (= before (/ (* 4096 (1+ i)) 48000d0)))
                              (push (list i before after) pause-errors)))))
                   (setf done t)))
               :name "test renderer"))
            (reads 0)
            (decreases 0)
-           (previous (ac:now s)))
+           (previous (nami:now s)))
       (unwind-protect
            (loop until (and done (>= reads 100000))
-                 do (let ((v (ac:now s)))
+                 do (let ((v (nami:now s)))
                       (incf reads)
                       (when (< v previous) (incf decreases))
                       (setf previous v)))
@@ -396,14 +396,14 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
         (uiop:delete-file-if-exists wav))
       (is = 0 decreases)
       (true (null pause-errors) "NOW moved or was wrong during a pause: ~S" (reverse pause-errors))
-      (is = (/ 40960 48000d0) (ac:now s)))))
+      (is = (/ 40960 48000d0) (nami:now s)))))
 
 (define-test now-not-blocked-by-full-ring
   ;; NOW reads the timing record under its own lock: while one thread waits
   ;; for room in a full command ring (engine stopped), NOW on another thread
   ;; returns at once.
   (with-null-server (s)
-    (let* ((pid (uiop:process-info-pid (ac:server-process s)))
+    (let* ((pid (uiop:process-info-pid (nami:server-process s)))
            (sender nil)
            (elapsed nil))
       (sb-unix:unix-kill pid sb-unix:sigstop)
@@ -414,15 +414,15 @@ the double-float array OUT, with the emitted operation order (ugens.lisp)."
                     (lambda ()
                       (ignore-errors
                        (loop repeat 100000
-                             do (ac:send-command s :set-param #x0001000000000063 -1 0 0 1))))
+                             do (nami:send-command s :set-param #x0001000000000063 -1 0 0 1))))
                     :name "test ring filler"))
              ;; Wait until the sender is blocked on the full ring.
              (loop repeat 2000
-                   until (plusp (ac::server-ring-full-retries s))
+                   until (plusp (nami::server-ring-full-retries s))
                    do (sleep 0.001))
-             (true (plusp (ac::server-ring-full-retries s)) "the command ring never filled")
+             (true (plusp (nami::server-ring-full-retries s)) "the command ring never filled")
              (let ((start (get-internal-real-time)))
-               (ac:now s)
+               (nami:now s)
                (setf elapsed (seconds-since start))))
         (sb-unix:unix-kill pid sb-unix:sigcont)
         (when sender (bt2:join-thread sender)))

@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Paths and the C-ABI client library (client/client.odin).
 ;;;;
@@ -18,10 +18,10 @@ Part of the build environment (see REFRESH-BUILD-ENVIRONMENT): a snapshot
 read while it is bound with LET serves that binding only.")
 
 (defvar *engine-path* nil
-  "The engine executable. NIL means build/acousma-engine under the repository.")
+  "The engine executable. NIL means build/nami-engine under the repository.")
 
 (defvar *client-library-path* nil
-  "The client library. NIL means build/libacousma_client.<ext> under the repository.")
+  "The client library. NIL means build/libnami_client.<ext> under the repository.")
 
 (defun shared-library-extension ()
   "The file extension of shared libraries on this platform: \"dylib\" or \"so\"."
@@ -29,8 +29,8 @@ read while it is bound with LET serves that binding only.")
   #-darwin "so")
 
 (defun repository-root ()
-  "The repository directory: the parent of the directory holding acousma.asd."
-  (uiop:pathname-parent-directory-pathname (asdf:system-source-directory "acousma")))
+  "The repository directory: the parent of the directory holding nami-engine.asd."
+  (uiop:pathname-parent-directory-pathname (asdf:system-source-directory "nami-engine")))
 
 (defun odin-path ()
   (or *odin-path*
@@ -39,11 +39,11 @@ read while it is bound with LET serves that binding only.")
       "odin"))
 
 (defun engine-path ()
-  (or *engine-path* (merge-pathnames "build/acousma-engine" (repository-root))))
+  (or *engine-path* (merge-pathnames "build/nami-engine" (repository-root))))
 
 (defun client-library-path ()
   (or *client-library-path*
-      (merge-pathnames (format nil "build/libacousma_client.~A" (shared-library-extension))
+      (merge-pathnames (format nil "build/libnami_client.~A" (shared-library-extension))
                        (repository-root))))
 
 ;;; State set by LOAD-CLIENT-LIBRARY and cleared by CLIENT-LIBRARY-SAVE-HOOK.
@@ -74,7 +74,7 @@ loads the library afresh, from the then current path, at the next BOOT."
   (let ((path (uiop:native-namestring (client-library-path))))
     (unless (equal path *client-library*)
       (unless (probe-file path)
-        (error "Acousma client library ~A not found (run `make client`, or set ~S)."
+        (error "Nami client library ~A not found (run `make client`, or set ~S)."
                path '*client-library-path*))
       (unload-client-library)
       (sb-alien:load-shared-object path :dont-save t)
@@ -82,7 +82,7 @@ loads the library afresh, from the then current path, at the next BOOT."
     (flet ((sym (name)
              (let ((p (cffi:foreign-symbol-pointer name)))
                (when (or (null p) (cffi:null-pointer-p p))
-                 (error "Acousma client library ~A has no symbol ~A." path name))
+                 (error "Nami client library ~A has no symbol ~A." path name))
                p)))
       (setf *ac-attach* (sym "ac_attach")
             *ac-detach* (sym "ac_detach")
@@ -105,7 +105,7 @@ loads the library afresh, from the then current path, at the next BOOT."
 refuses to save while an engine is connected, then unloads the client library
 so the saved image holds no foreign state."
   (when (and (boundp '*server*) *server* (funcall 'server-alive-p *server*))
-    (error "Acousma: call ~S before saving the image (an engine is running)." 'quit))
+    (error "Nami: call ~S before saving the image (an engine is running)." 'quit))
   (unload-client-library))
 
 (pushnew 'client-library-save-hook sb-ext:*save-hooks*)

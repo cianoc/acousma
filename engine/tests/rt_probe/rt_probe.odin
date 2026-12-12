@@ -13,16 +13,16 @@ import "engine:core"
 //   build/rt-probe <shm-name> <socket-path>
 //
 // Takes the two names from the engine's READY line, attaches through the
-// client library (build/libacousma_client.<ext>, as Lisp does), sends HELLO,
+// client library (build/libnami_client.<ext>, as Lisp does), sends HELLO,
 // then reads the timing record twice, one second apart, and prints the
 // sample_time advance next to the expected (≈ sample rate) and the output
 // latency. With the miniaudio driver sample_time advances by about the sample
 // rate per second; with the null driver it stays put while idle.
 
 when ODIN_OS == .Darwin {
-	CLIENT_PATH :: "build/libacousma_client.dylib"
+	CLIENT_PATH :: "build/libnami_client.dylib"
 } else {
-	CLIENT_PATH :: "build/libacousma_client.so"
+	CLIENT_PATH :: "build/libnami_client.so"
 }
 
 main :: proc() {

@@ -1,10 +1,10 @@
-# Acousma — Design Spec
+# Nami — Design Spec
 
 Dec 2, 2026 · @Cian
 
 ## Overview
 
-Acousma is a real-time and offline audio engine written in Odin, controlled from Common Lisp (SBCL), with SuperCollider's node/group model and synthdefs compiled from a Lisp s-expression language to native shared libraries.
+Nami is a real-time and offline audio engine written in Odin, controlled from Common Lisp (SBCL), with SuperCollider's node/group model and synthdefs compiled from a Lisp s-expression language to native shared libraries.
 
 **Goals**
 

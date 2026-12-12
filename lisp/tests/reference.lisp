@@ -1,4 +1,4 @@
-(in-package #:acousma/tests)
+(in-package #:nami-engine/tests)
 
 ;;; A pure-Lisp reference renderer for the end-to-end score: the test-tone
 ;;; synthdef (compiler-tests.lisp) started at sample 100 with :freq 220

@@ -1,17 +1,17 @@
-(defpackage #:acousma/measure-tests
+(defpackage #:nami-engine/measure-tests
   (:use #:cl #:parachute)
-  (:local-nicknames (#:ac #:acousma) (#:am #:acousma/measure) (#:at #:acousma/tests)))
+  (:local-nicknames (#:am #:nami-engine/measure) (#:at #:nami-engine/tests)))
 
-(in-package #:acousma/measure-tests)
+(in-package #:nami-engine/measure-tests)
 
 ;;; The harness library (harness/harness.odin) through its Lisp bindings
 ;;; (lisp/measure/harness.lisp). The test-tone definition, the scratch build
-;;; cache and the reference renderer come from acousma/tests.
+;;; cache and the reference renderer come from nami-engine/tests.
 
 (defmacro with-test-tone-library ((lib block-size) &body body)
   `(at::with-scratch-synthdef-cache (cache)
      (at::define-test-tone)
-     (let ((,lib (am:open-synthdef-library (ac:build-synthdef 'at::test-tone :block-size ,block-size)
+     (let ((,lib (am:open-synthdef-library (nami:build-synthdef 'at::test-tone :block-size ,block-size)
                                            :block-size ,block-size)))
        (unwind-protect (progn ,@body)
          (am:close-synthdef-library ,lib)))))
@@ -34,7 +34,7 @@
           ;; Bit for bit, as the engine matches the reference (e2e-tests.lisp).
           (flet ((mismatches (got want)
                    (loop for i from 100 below 4000
-                         count (/= (ac::double-bits (aref got i)) (ac::double-bits (aref want i))))))
+                         count (/= (nami::double-bits (aref got i)) (nami::double-bits (aref want i))))))
             (is = 0 (mismatches left ref-left) "left: ~D samples differ" (mismatches left ref-left))
             (is = 0 (mismatches right ref-right) "right: ~D samples differ" (mismatches right ref-right))))))))
 
@@ -58,7 +58,7 @@
     (is = 128 (am:library-load-block-size lib)))
   (at::with-scratch-synthdef-cache (cache)
     (at::define-test-tone)
-    (fail (am:open-synthdef-library (ac:build-synthdef 'at::test-tone :block-size 64) :block-size 48)
+    (fail (am:open-synthdef-library (nami:build-synthdef 'at::test-tone :block-size 64) :block-size 48)
         am:harness-error)))
 
 (define-test harness-event-checks
@@ -78,7 +78,7 @@
   ;; A single float parameter value means the double of its decimal, as PLAY
   ;; converts it: :q 0.707 gives 0.707d0, not 0.7070000171661377d0.
   (at::with-scratch-synthdef-cache (cache)
-    (let ((lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'lpf :block-size 64))
+    (let ((lib (am:open-synthdef-library (nth-value 1 (nami:ugen-test-synthdef 'lpf :block-size 64))
                                          :block-size 64))
           (x (test-input-signal 2048)))
       (unwind-protect
@@ -127,9 +127,9 @@
 
 (define-test wrapper-shape
   (at::with-scratch-synthdef-cache (cache)
-    (multiple-value-bind (name path) (ac:ugen-test-synthdef 'lpf :block-size 64)
-      (is equal '("freq" "q") (mapcar #'first (ac:synthdef-params name)))
-      (is = 1 (ac:synthdef-num-outputs name))
+    (multiple-value-bind (name path) (nami:ugen-test-synthdef 'lpf :block-size 64)
+      (is equal '("freq" "q") (mapcar #'first (nami:synthdef-params name)))
+      (is = 1 (nami:synthdef-num-outputs name))
       (let ((lib (am:open-synthdef-library path :block-size 64)))
         (unwind-protect
              (let ((info (aref (am:library-defs lib) 0)))
@@ -142,8 +142,8 @@
                         (is = (getf spec :default) default "~A default" pname)))
           (am:close-synthdef-library lib))))
     ;; A ranged :signal input (saw's freq) is a parameter, not an audio input.
-    (multiple-value-bind (name path) (ac:ugen-test-synthdef 'saw :block-size 64)
-      (is equal '("freq") (mapcar #'first (ac:synthdef-params name)))
+    (multiple-value-bind (name path) (nami:ugen-test-synthdef 'saw :block-size 64)
+      (is equal '("freq") (mapcar #'first (nami:synthdef-params name)))
       (let ((lib (am:open-synthdef-library path :block-size 64)))
         (unwind-protect
              (let ((info (aref (am:library-defs lib) 0)))
@@ -163,10 +163,10 @@
   (at::with-scratch-synthdef-cache (cache)
     (let* ((frames 4096)
            (x (test-input-signal frames))
-           (meta (ac:ugen-metadata 'lpf))
+           (meta (nami:ugen-metadata 'lpf))
            (freq (getf (input-spec 'lpf "freq") :default))
            (q (getf (input-spec 'lpf "q") :default))
-           (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'lpf :block-size 64))
+           (lib (am:open-synthdef-library (nth-value 1 (nami:ugen-test-synthdef 'lpf :block-size 64))
                                           :block-size 64)))
       (unwind-protect
            (let ((got (first (am:run-synthdef lib :frames frames :inputs (list x))))
@@ -175,7 +175,7 @@
              (let ((mismatches
                      (loop for i below frames
                            for want = (funcall ref (list (aref x i) freq q))
-                           unless (= (ac::double-bits want) (ac::double-bits (aref got i)))
+                           unless (= (nami::double-bits want) (nami::double-bits (aref got i)))
                              collect (list i (aref got i) want))))
                (true (null mismatches) "~D samples differ, first ~S" (length mismatches)
                      (first mismatches))
@@ -192,7 +192,7 @@
 
 (defun check-ugen-matches-reference (ugen &key (frames 8192) (event-at 3000) (ftz t))
   (at::with-scratch-synthdef-cache (cache)
-    (let* ((meta (ac:ugen-metadata ugen))
+    (let* ((meta (nami:ugen-metadata ugen))
            (inputs (getf meta :inputs))
            (x (test-input-signal frames))
            (events
@@ -205,7 +205,7 @@
                                (true (< (first range) v (second range)) "~A out of range" name)
                                (true (/= v (getf spec :default)) "~A unchanged" name)
                                (list event-at (intern (symbol-name name) :keyword) v))))
-           (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef ugen :block-size 64))
+           (lib (am:open-synthdef-library (nth-value 1 (nami:ugen-test-synthdef ugen :block-size 64))
                                           :block-size 64)))
       (unwind-protect
            (let* ((num-in (am:synthdef-info-num-in (aref (am:library-defs lib) 0)))
@@ -222,12 +222,12 @@
                                               :key #'second)
                             collect (cond ((and event (>= i event-at)) (third event))
                                           ((getf spec :range)
-                                           (ac::ugen-input-default (cons name spec)))
+                                           (nami::ugen-input-default (cons name spec)))
                                           (t (aref x i))))))
                (let ((mismatches
                        (loop for i below frames
                              for want = (funcall ref (input-values i))
-                             unless (= (ac::double-bits want) (ac::double-bits (aref got i)))
+                             unless (= (nami::double-bits want) (nami::double-bits (aref got i)))
                                collect (list i (aref got i) want))))
                  (true (null mismatches) "~A: ~D samples differ, first ~S" ugen
                        (length mismatches) (first mismatches))))
@@ -263,7 +263,7 @@ float operation may set."
   ;; then). The tail is 8 s long, so the output crosses the subnormal range
   ;; (2.2e-308 down to 5e-324) around samples 270,000 to 285,000.
   (at::with-scratch-synthdef-cache (cache)
-    (let* ((lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'onepole :block-size 64))
+    (let* ((lib (am:open-synthdef-library (nth-value 1 (nami:ugen-test-synthdef 'onepole :block-size 64))
                                           :block-size 64))
            (frames (* 8 48000))
            (x (am:denormal-tail frames))
@@ -293,14 +293,14 @@ float operation may set."
 (define-test subtraction-and-division-match
   ;; Audio-rate (saw) and control-rate operands, n-ary -, and / by a parameter.
   (at::with-scratch-synthdef-cache (cache)
-    (ac:defsynth at::arith-run ((freq 300d0) (d 3d0) (c 0.25d0))
+    (nami:defsynth at::arith-run ((freq 300d0) (d 3d0) (c 0.25d0))
       (out 0 (list (- (saw freq) c 0.125d0) (/ (saw freq) d) (- d c) (/ c d))))
-    (let ((lib (am:open-synthdef-library (ac:build-synthdef 'at::arith-run :block-size 64)
+    (let ((lib (am:open-synthdef-library (nami:build-synthdef 'at::arith-run :block-size 64)
                                          :block-size 64)))
       (unwind-protect
            (let* ((frames 1000)
                   (outs (am:run-synthdef lib :frames frames :events '((500 :d 7d0))))
-                  (saw (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0)))
+                  (saw (funcall (getf (nami:ugen-metadata 'saw) :reference) 48000d0)))
              (is = 4 (length outs))
              (let ((mismatches '()))
                (dotimes (i frames)
@@ -310,7 +310,7 @@ float operation may set."
                    (loop for w in want
                          for o in outs
                          for ch from 0
-                         unless (= (ac::double-bits w) (ac::double-bits (aref o i)))
+                         unless (= (nami::double-bits w) (nami::double-bits (aref o i)))
                            do (push (list ch i (aref o i) w) mismatches))))
                (true (null mismatches) "~D samples differ, first ~S"
                      (length mismatches) (first (last mismatches)))))
@@ -452,7 +452,7 @@ Hermitian spectrum split as real and imaginary parts)."
       v)))
 
 (define-test npy-roundtrip
-  (let ((path (merge-pathnames (format nil "acousma-npy-test-~D.npy" (get-universal-time))
+  (let ((path (merge-pathnames (format nil "nami-npy-test-~D.npy" (get-universal-time))
                                (uiop:temporary-directory)))
         (x (make-array 4 :element-type 'double-float :initial-contents '(1d0 -2d0 0.5d0 3.25d0))))
     (unwind-protect
@@ -484,7 +484,7 @@ Hermitian spectrum split as real and imaginary parts)."
       (ignore-errors (delete-file path)))))
 
 (define-test wav-layout
-  (let ((path (merge-pathnames (format nil "acousma-wav-test-~D.wav" (get-universal-time))
+  (let ((path (merge-pathnames (format nil "nami-wav-test-~D.wav" (get-universal-time))
                                (uiop:temporary-directory)))
         (l (make-array 3 :element-type 'double-float :initial-contents '(0.5d0 0.25d0 -1d0)))
         (r (make-array 3 :element-type 'double-float :initial-contents '(1d0 2d0 3d0))))
@@ -851,9 +851,9 @@ breakage such as a debug build or the wrong library."
   "Three synthdefs: the test tone, a sine with parameters, and a filter on an
 audio input. Returns their names."
   (at::define-test-tone)
-  (ac:defsynth batch-sine ((freq 440d0) (amp 0.2d0))
+  (nami:defsynth batch-sine ((freq 440d0) (amp 0.2d0))
     (out 0 (* amp (sin-osc freq))))
-  (ac::define-synthdef 'batch-filter '((cutoff 1000d0) (q 0.707d0))
+  (nami::define-synthdef 'batch-filter '((cutoff 1000d0) (q 0.707d0))
                        '((out 0 (lpf (%input 0) cutoff q)))
                        :internal t)
   (list 'at::test-tone 'batch-sine 'batch-filter))
@@ -869,7 +869,7 @@ audio input. Returns their names."
     (let* ((names (define-batch-synthdefs))
            (frames 96000)                 ; 2 s
            (x (test-input-signal frames))
-           (batch (am:open-synthdef-library (ac::%build-batch names :block-size 64)
+           (batch (am:open-synthdef-library (nami::%build-batch names :block-size 64)
                                             :block-size 64)))
       (unwind-protect
            (progn
@@ -877,14 +877,14 @@ audio input. Returns their names."
              (loop for name in names
                    for def from 0
                    for events = (rest (assoc name *batch-events*))
-                   for hash = (ac::synthdef-hash name 64)
+                   for hash = (nami::synthdef-hash name 64)
                    for info = (aref (am:library-defs batch) def)
                    do (is string= hash (am:synthdef-info-name info))
                       ;; In a cache of its own: in this one the hash is the batch's.
                       (let ((single (am:open-synthdef-library
-                                     (let ((ac:*synthdef-cache-directory*
+                                     (let ((nami:*synthdef-cache-directory*
                                              (merge-pathnames "singles/" cache)))
-                                       (ac:build-synthdef name :block-size 64))
+                                       (nami:build-synthdef name :block-size 64))
                                      :block-size 64)))
                         (unwind-protect
                              (flet ((render (lib def)
@@ -897,8 +897,8 @@ audio input. Returns their names."
                                  (loop for w in want
                                        for g in got
                                        for mismatches = (loop for i below frames
-                                                              count (/= (ac::double-bits (aref w i))
-                                                                        (ac::double-bits (aref g i))))
+                                                              count (/= (nami::double-bits (aref w i))
+                                                                        (nami::double-bits (aref g i))))
                                        do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
                                           (true (> (reduce #'max g :key #'abs) 0.01d0)
                                                 "~A output is silent" name))))
@@ -913,9 +913,9 @@ audio input. Returns their names."
 more. Returns their names."
   (append (define-batch-synthdefs)
           (progn
-            (ac:defsynth batch-pulse ((freq 300d0) (amp 0.2d0))
+            (nami:defsynth batch-pulse ((freq 300d0) (amp 0.2d0))
               (out 0 (* amp (pulse freq 0.3d0))))
-            (ac:defsynth batch-hpf ((freq 110d0) (cutoff 600d0) (q 1d0))
+            (nami:defsynth batch-hpf ((freq 110d0) (cutoff 600d0) (q 1d0))
               (out 0 (list (* 0.3d0 (hpf (saw freq) cutoff q)) (* 0.2d0 (sin-osc cutoff)))))
             (list 'batch-pulse 'batch-hpf))))
 
@@ -948,12 +948,12 @@ LIB holds no descriptor HASH."
   "Checks that each (library hash) of RESULTS, BUILD-SYNTHDEFS's for NAMES,
 holds NAMES's hash and renders FRAMES frames bit for bit like a single build
 of it in a cache of its own (under CACHE), and not silently."
-  (let ((singles (let ((ac:*synthdef-cache-directory* (merge-pathnames "singles/" cache)))
-                   (mapcar (lambda (name) (ac:build-synthdef name :block-size 64)) names))))
+  (let ((singles (let ((nami:*synthdef-cache-directory* (merge-pathnames "singles/" cache)))
+                   (mapcar (lambda (name) (nami:build-synthdef name :block-size 64)) names))))
     (loop for name in names
           for (library hash) in results
           for single in singles
-          do (is string= (ac::synthdef-hash name 64) hash)
+          do (is string= (nami::synthdef-hash name 64) hash)
              (with-harness-library (batch library)
                (with-harness-library (one single)
                  (let ((want (render-batch-def one hash name frames))
@@ -965,8 +965,8 @@ of it in a cache of its own (under CACHE), and not silently."
                      (loop for w in want
                            for g in got
                            for mismatches = (loop for i below frames
-                                                  count (/= (ac::double-bits (aref w i))
-                                                            (ac::double-bits (aref g i))))
+                                                  count (/= (nami::double-bits (aref w i))
+                                                            (nami::double-bits (aref g i))))
                            do (is = 0 mismatches "~A: ~D samples differ" name mismatches)
                               (true (> (reduce #'max g :key #'abs) 0.01d0)
                                     "~A output is silent" name)))))))))
@@ -975,10 +975,10 @@ of it in a cache of its own (under CACHE), and not silently."
   (at::with-scratch-synthdef-cache (cache)
     (let* ((names (define-batch-five))
            (frames 96000)               ; 2 s
-           (before (getf (ac:build-statistics) :builds))
-           (results (ac:build-synthdefs names :block-size 64 :jobs 4)))
-      (is = 1 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
-          (- (getf (ac:build-statistics) :builds) before))
+           (before (getf (nami:build-statistics) :builds))
+           (results (nami:build-synthdefs names :block-size 64 :jobs 4)))
+      (is = 1 (- (getf (nami:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (nami:build-statistics) :builds) before))
       (is = 5 (length results))
       (is = 1 (length (remove-duplicates (mapcar #'first results) :test #'equal))
           "the five do not share one library")
@@ -988,11 +988,11 @@ of it in a cache of its own (under CACHE), and not silently."
   ;; :SPLIT T at 2 jobs: four uncached synthdefs in two batches of two.
   (at::with-scratch-synthdef-cache (cache)
     (let* ((names (subseq (define-batch-five) 1))
-           (before (getf (ac:build-statistics) :builds))
-           (results (ac:build-synthdefs names :block-size 64 :jobs 2 :split t))
+           (before (getf (nami:build-statistics) :builds))
+           (results (nami:build-synthdefs names :block-size 64 :jobs 2 :split t))
            (libraries (remove-duplicates (mapcar #'first results) :test #'equal)))
-      (is = 2 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
-          (- (getf (ac:build-statistics) :builds) before))
+      (is = 2 (- (getf (nami:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (nami:build-statistics) :builds) before))
       (is = 4 (length results))
       (is = 2 (length libraries) "~D libraries" (length libraries))
       (dolist (library libraries)
@@ -1005,27 +1005,27 @@ of it in a cache of its own (under CACHE), and not silently."
 (define-test batch-build-default-is-one-batch
   (at::with-scratch-synthdef-cache (cache)
     (let* ((names (subseq (define-batch-five) 1))
-           (results (ac:build-synthdefs names :block-size 64 :jobs 2)))
+           (results (nami:build-synthdefs names :block-size 64 :jobs 2)))
       (is = 4 (length results))
       (is = 1 (length (remove-duplicates (mapcar #'first results) :test #'equal))))))
 
 (define-test batch-cache-hit
   (at::with-scratch-synthdef-cache (cache)
     (let* ((names (define-batch-five))
-           (results (ac:build-synthdefs names :block-size 64 :jobs 4))
+           (results (nami:build-synthdefs names :block-size 64 :jobs 4))
            (library (first (first results)))
-           (before (getf (ac:build-statistics) :builds)))
+           (before (getf (nami:build-statistics) :builds)))
       (loop for name in names
             for (nil hash) in results
-            do (multiple-value-bind (path got-hash) (ac:build-synthdef name :block-size 64)
+            do (multiple-value-bind (path got-hash) (nami:build-synthdef name :block-size 64)
                  (is equal library path "~A: not the batch library" name)
                  (is string= hash got-hash)))
-      (is equal results (ac:build-synthdefs names :block-size 64 :jobs 4))
-      (is = 0 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
-          (- (getf (ac:build-statistics) :builds) before)))))
+      (is equal results (nami:build-synthdefs names :block-size 64 :jobs 4))
+      (is = 0 (- (getf (nami:build-statistics) :builds) before) "odin build ran ~D times"
+          (- (getf (nami:build-statistics) :builds) before)))))
 
 (defun broken-source-hook (name)
-  "Test only (ACOUSMA::*SYNTHDEF-SOURCE-HOOK*): BATCH-BROKEN's Odin does not
+  "Test only (NAMI::*SYNTHDEF-SOURCE-HOOK*): BATCH-BROKEN's Odin does not
 compile (an undeclared identifier)."
   (and (eq name 'batch-broken)
        (format nil "batch_broken_probe := batch_no_such_identifier~%")))
@@ -1033,48 +1033,48 @@ compile (an undeclared identifier)."
 (define-test batch-fallback-one-broken
   (at::with-scratch-synthdef-cache (cache)
     (unwind-protect
-         (let* ((ac::*synthdef-source-hook* #'broken-source-hook)
+         (let* ((nami::*synthdef-source-hook* #'broken-source-hook)
                 (good (subseq (define-batch-five) 1)) ; four: test-tone left out
                 (names (progn
-                         (ac::define-synthdef 'batch-broken '((freq 200d0))
+                         (nami::define-synthdef 'batch-broken '((freq 200d0))
                                               '((out 0 (* 0.125d0 (saw freq))))
                                               :internal t)
                          (append (subseq good 0 2) '(batch-broken) (subseq good 2))))
-                (before (getf (ac:build-statistics) :builds))
+                (before (getf (nami:build-statistics) :builds))
                 (c (progn
-                     (ac:reset-build-statistics)
-                     (handler-case (progn (ac:build-synthdefs names :block-size 64 :jobs 4) nil)
-                       (ac:synth-build-errors (e) e)))))
+                     (nami:reset-build-statistics)
+                     (handler-case (progn (nami:build-synthdefs names :block-size 64 :jobs 4) nil)
+                       (nami:synth-build-errors (e) e)))))
            ;; The batch, then each of the five on its own, at most 4 at once.
-           (is = 6 (- (getf (ac:build-statistics) :builds) before) "odin build ran ~D times"
-               (- (getf (ac:build-statistics) :builds) before))
-           (true (<= (getf (ac:build-statistics) :max-concurrent) 4)
-                 "max concurrent ~D" (getf (ac:build-statistics) :max-concurrent))
+           (is = 6 (- (getf (nami:build-statistics) :builds) before) "odin build ran ~D times"
+               (- (getf (nami:build-statistics) :builds) before))
+           (true (<= (getf (nami:build-statistics) :max-concurrent) 4)
+                 "max concurrent ~D" (getf (nami:build-statistics) :max-concurrent))
            (true c "no synth-build-errors")
            (when c
-             (let ((failures (ac:synth-build-errors-failures c)))
-               (is equal '(batch-broken) (mapcar #'ac:synth-build-error-name failures))
+             (let ((failures (nami:synth-build-errors-failures c)))
+               (is equal '(batch-broken) (mapcar #'nami:synth-build-error-name failures))
                (true (search "batch_no_such_identifier"
-                             (ac:synth-build-error-output (first failures))))))
+                             (nami:synth-build-error-output (first failures))))))
            ;; The four are cached, each in its own library, and render.
-           (let ((before (getf (ac:build-statistics) :builds)))
+           (let ((before (getf (nami:build-statistics) :builds)))
              (dolist (name good)
-               (multiple-value-bind (path hash) (ac:build-synthdef name :block-size 64)
+               (multiple-value-bind (path hash) (nami:build-synthdef name :block-size 64)
                  (true (search hash (namestring path)) "~A: ~A is not its own library" name path)
                  (with-harness-library (lib path)
                    (let ((outs (render-batch-def lib hash name 4800)))
                      (true outs "~A: no descriptor ~A" name hash)
                      (true (some (lambda (o) (> (reduce #'max o :key #'abs) 0.01d0)) outs)
                            "~A output is silent" name)))))
-             (is = 0 (- (getf (ac:build-statistics) :builds) before))))
-      (remhash 'batch-broken ac::*synthdefs*))))
+             (is = 0 (- (getf (nami:build-statistics) :builds) before))))
+      (remhash 'batch-broken nami::*synthdefs*))))
 
 ;;; Unary minus and reciprocal: sign flip and 1 / x, bit for bit.
 
 (defun run-unary-synthdef (name params body &key inputs args events (frames 64) (start-offset 0))
   "Defines the internal synthdef NAME, builds it and runs it in the harness."
-  (ac::define-synthdef name params body :internal t)
-  (let ((lib (am:open-synthdef-library (ac:build-synthdef name :block-size 64) :block-size 64)))
+  (nami::define-synthdef name params body :internal t)
+  (let ((lib (am:open-synthdef-library (nami:build-synthdef name :block-size 64) :block-size 64)))
     (unwind-protect (am:run-synthdef lib :frames frames :inputs inputs :args args :events events
                                          :start-offset start-offset)
       (am:close-synthdef-library lib))))
@@ -1095,16 +1095,16 @@ compile (an undeclared identifier)."
         (let ((v (aref x i)))
           (unless (zerop v)
             (incf checked)
-            (is = (ac::double-bits (- v)) (ac::double-bits (aref (first outs) i))
+            (is = (nami::double-bits (- v)) (nami::double-bits (aref (first outs) i))
                 "-x differs at sample ~D" i)
-            (is = (ac::double-bits (/ 1d0 v)) (ac::double-bits (aref (second outs) i))
+            (is = (nami::double-bits (/ 1d0 v)) (nami::double-bits (aref (second outs) i))
                 "1/x differs at sample ~D" i))))
       (true (> checked (* 0.9 frames)) "only ~D samples checked" checked))
     ;; On a control-rate parameter: the same.
     (let ((outs (run-unary-synthdef 'unary-control '((a 0.3d0))
                                     '((out 0 (list (- a) (/ a)))) :args '(:a 0.3d0))))
-      (is = (ac::double-bits (- 0.3d0)) (ac::double-bits (aref (first outs) 10)))
-      (is = (ac::double-bits (/ 1d0 0.3d0)) (ac::double-bits (aref (second outs) 10))))
+      (is = (nami::double-bits (- 0.3d0)) (nami::double-bits (aref (first outs) 10)))
+      (is = (nami::double-bits (/ 1d0 0.3d0)) (nami::double-bits (aref (second outs) 10))))
     ;; On constants: a sign flip, not 0 - x.
     (let ((outs (run-unary-synthdef 'unary-consts '()
                                     '((out 0 (list (- 1.5d0) (/ 4d0) (- -2d0)))))))
@@ -1113,21 +1113,21 @@ compile (an undeclared identifier)."
       (is = 2d0 (aref (third outs) 0)))
     ;; Signed zeros, seen through division: (- 0d0) is -0d0 (so x / it is -inf
     ;; for x = 1) and (- -0d0) is +0d0 (+inf); and a zero sample negates to -0d0.
-    (let* ((ninf (ac::double-bits sb-ext:double-float-negative-infinity))
-           (pinf (ac::double-bits sb-ext:double-float-positive-infinity))
+    (let* ((ninf (nami::double-bits sb-ext:double-float-negative-infinity))
+           (pinf (nami::double-bits sb-ext:double-float-positive-infinity))
            (ones (make-array 64 :element-type 'double-float :initial-element 1d0))
            (zeros (make-array 64 :element-type 'double-float :initial-element 0d0))
            (outs (run-unary-synthdef 'unary-zeros '()
                                      '((out 0 (list (/ (%input 0) (- 0d0)) (/ (%input 1) (- -0d0))
                                                     (/ 1d0 (- (%input 0))))))
                                      :inputs (list ones ones))))
-      (is = ninf (ac::double-bits (aref (first outs) 0)))
-      (is = pinf (ac::double-bits (aref (second outs) 0)))
-      (is = (ac::double-bits (/ 1d0 -1d0)) (ac::double-bits (aref (third outs) 0)))
+      (is = ninf (nami::double-bits (aref (first outs) 0)))
+      (is = pinf (nami::double-bits (aref (second outs) 0)))
+      (is = (nami::double-bits (/ 1d0 -1d0)) (nami::double-bits (aref (third outs) 0)))
       (let ((outs (run-unary-synthdef 'unary-zero-sample '()
                                       '((out 0 (/ 1d0 (- (%input 0)))))
                                       :inputs (list zeros))))
-        (is = ninf (ac::double-bits (aref (first outs) 0)))))))
+        (is = ninf (nami::double-bits (aref (first outs) 0)))))))
 
 ;;; The expression language through the harness: every operator's Odin is
 ;;; bit-equal to the same expression evaluated in Lisp (SBCL's FFLOOR, SIN,
@@ -1190,14 +1190,14 @@ compile (an undeclared identifier)."
                        ((= arity 1) (list sweep))
                        (t (list sweep noise))))
          (body `((out 0 (,name ,@(loop for i below arity collect `(%input ,i))))))
-         (synth (intern (format nil "EXPR-~A" name) :acousma/tests))
+         (synth (intern (format nil "EXPR-~A" name) :nami-engine/tests))
          (outs (run-unary-synthdef synth '() body :inputs inputs :frames frames))
          (mismatches '()))
     (dotimes (i frames)
       (let ((want (+ 0d0 (sb-int:with-float-traps-masked (:divide-by-zero :invalid :overflow :inexact)
                            (apply fn (mapcar (lambda (x) (aref x i)) inputs)))))
             (got (aref (first outs) i)))
-        (unless (= (ac::double-bits want) (ac::double-bits got))
+        (unless (= (nami::double-bits want) (nami::double-bits got))
           (push (list i want got) mismatches))))
     (true (null mismatches) "~A: ~D samples differ, first ~S" name (length mismatches)
           (car (last mismatches)))
@@ -1206,8 +1206,8 @@ compile (an undeclared identifier)."
       (let* ((outs (run-unary-synthdef synth '() `((out 0 (,name (%input 0) (%input 1))))
                                        :inputs (list sweep sweep) :frames frames)))
         (dotimes (i frames)
-          (is = (ac::double-bits (+ 0d0 (funcall fn (aref sweep i) (aref sweep i))))
-              (ac::double-bits (aref (first outs) i))
+          (is = (nami::double-bits (+ 0d0 (funcall fn (aref sweep i) (aref sweep i))))
+              (nami::double-bits (aref (first outs) i))
               "~A of equal operands differs at sample ~D" name i))))))
 
 (define-test expression-operators-match-lisp
@@ -1224,7 +1224,7 @@ compile (an undeclared identifier)."
                                                    (log a) (if (> a b) a b) (sample-rate))))
                                     :args '(:a 0.3d0 :b -1.25d0))))
       (flet ((is-bits (want out)
-               (is = (ac::double-bits want) (ac::double-bits (aref out 10)))))
+               (is = (nami::double-bits want) (nami::double-bits (aref out 10)))))
         (is-bits (sin 0.3d0) (first outs))
         (is-bits (min 0.3d0 -1.25d0) (second outs))
         (is-bits 1d0 (third outs))
@@ -1237,7 +1237,7 @@ compile (an undeclared identifier)."
                                                    (if 0d0 1d0 7d0) (if -0d0 1d0 7d0)
                                                    (+ pi 1d0)))))))
       (flet ((is-bits (want out)
-               (is = (ac::double-bits want) (ac::double-bits (aref out 3)))))
+               (is = (nami::double-bits want) (nami::double-bits (aref out 3)))))
         (is-bits (exp 1d0) (first outs))
         (is-bits (sqrt 2d0) (second outs))
         (is-bits pi (third outs))
@@ -1298,13 +1298,13 @@ output."
                                          `((out 0 (if gate (,saw 100d0) 0d0)))
                                          :frames frames
                                          :events (list (list gate-at :gate 1d0)))))
-         (ref (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
+         (ref (funcall (getf (nami:ugen-metadata 'saw) :reference) 48000d0))
          (mismatches '()))
-    (true (ac:ugen-metadata saw))
+    (true (nami:ugen-metadata saw))
     (dotimes (i frames)
       (let* ((saw (funcall ref (list 100d0)))
              (want (if (< i gate-at) 0d0 saw)))
-        (unless (= (ac::double-bits want) (ac::double-bits (aref out i)))
+        (unless (= (nami::double-bits want) (nami::double-bits (aref out i)))
           (push i mismatches))))
     (true (null mismatches) "~D samples differ, first ~D" (length mismatches)
           (car (last mismatches)))
@@ -1337,7 +1337,7 @@ output."
            (xb (make-array 64 :element-type 'double-float :initial-element 0d0)))
       (loop for (a . b) in pairs for i from 0 do (setf (aref xa i) a (aref xb i) b))
       (dolist (name '(min max))
-        (let ((outs (run-unary-synthdef (intern (format nil "IEEE-~A" name) :acousma/tests) '()
+        (let ((outs (run-unary-synthdef (intern (format nil "IEEE-~A" name) :nami-engine/tests) '()
                                         `((out 0 (list (,name (%input 0) (%input 1))
                                                        (/ 1d0 (,name (%input 0) (%input 1))))))
                                         :inputs (list xa xb)))
@@ -1348,17 +1348,17 @@ output."
                 do (flet ((same (w g what)
                             (if (sb-ext:float-nan-p w)
                                 (true (sb-ext:float-nan-p g) "~A ~S ~S: ~A should be NaN, is ~S" name a b what g)
-                                (is = (ac::double-bits (+ 0d0 w)) (ac::double-bits g)
+                                (is = (nami::double-bits (+ 0d0 w)) (nami::double-bits g)
                                     "~A ~S ~S: ~A" name a b what))))
                      (same want (aref (first outs) i) "result")
                      (same (sb-int:with-float-traps-masked (:invalid :divide-by-zero :overflow :inexact)
                              (/ 1d0 want))
                            (aref (second outs) i) "reciprocal"))))))
     ;; The signs of zero, spelled out.
-    (is = (ac::double-bits -0d0) (ac::double-bits (ieee-min 0d0 -0d0)))
-    (is = (ac::double-bits -0d0) (ac::double-bits (ieee-min -0d0 0d0)))
-    (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max 0d0 -0d0)))
-    (is = (ac::double-bits 0d0) (ac::double-bits (ieee-max -0d0 0d0)))))
+    (is = (nami::double-bits -0d0) (nami::double-bits (ieee-min 0d0 -0d0)))
+    (is = (nami::double-bits -0d0) (nami::double-bits (ieee-min -0d0 0d0)))
+    (is = (nami::double-bits 0d0) (nami::double-bits (ieee-max 0d0 -0d0)))
+    (is = (nami::double-bits 0d0) (nami::double-bits (ieee-max -0d0 0d0)))))
 
 ;;; Three-phase init (Task 8): LOAD builds the initial state image in Shared,
 ;;; PREPARE and RESET copy it, START runs UPDATE only for the parameters its
@@ -1367,7 +1367,7 @@ output."
 (defun bit-mismatches (got want &key (from 0))
   "(index got want) for every sample of GOT and WANT from FROM that differ in bits."
   (loop for i from from below (length want)
-        unless (= (ac::double-bits (aref got i)) (ac::double-bits (aref want i)))
+        unless (= (nami::double-bits (aref got i)) (nami::double-bits (aref want i)))
           collect (list i (aref got i) (aref want i))))
 
 (defun check-bit-equal (got want what)
@@ -1431,8 +1431,8 @@ output."
 then a and b from ARGS (else their defaults), set by EVENTS (position a
 sample from the start of the run, after START-OFFSET)."
   (let ((want (make-array frames :element-type 'double-float :initial-element 0d0))
-        (saw (funcall (getf (ac:ugen-metadata 'saw) :reference) 48000d0))
-        (lpf (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
+        (saw (funcall (getf (nami:ugen-metadata 'saw) :reference) 48000d0))
+        (lpf (funcall (getf (nami:ugen-metadata 'lpf) :reference) 48000d0))
         (a (getf args :a 100d0))
         (b (getf args :b 200d0)))
     (loop for i from start-offset below frames
@@ -1445,7 +1445,7 @@ sample from the start of the run, after START-OFFSET)."
 (defmacro with-two-group-probe ((lib) &body body)
   `(at::with-scratch-synthdef-cache (cache)
      (at::define-two-group-probe)
-     (let ((,lib (am:open-synthdef-library (ac:build-synthdef 'at::two-group-probe :block-size 64)
+     (let ((,lib (am:open-synthdef-library (nami:build-synthdef 'at::two-group-probe :block-size 64)
                                            :block-size 64)))
        (unwind-protect (progn ,@body)
          (am:close-synthdef-library ,lib)))))
@@ -1515,7 +1515,7 @@ sample from the start of the run, after START-OFFSET)."
 (defun reference-run (ugen frames input-fn)
   "UGEN's Lisp reference over FRAMES samples, the inputs at sample i being
 (FUNCALL INPUT-FN i)."
-  (let ((ref (funcall (getf (ac:ugen-metadata ugen) :reference) 48000d0))
+  (let ((ref (funcall (getf (nami:ugen-metadata ugen) :reference) 48000d0))
         (y (make-array frames :element-type 'double-float)))
     (dotimes (i frames y)
       (setf (aref y i) (funcall ref (funcall input-fn i))))))
@@ -1697,9 +1697,9 @@ sample from the start of the run, after START-OFFSET)."
                 (outs (run-unary-synthdef 'sum-all-run '()
                                           '((out 0 (sum-all (list (%input 0) (%input 1) (%input 2)))))
                                           :inputs inputs :frames frames)))
-           (is = 1 (ac:synthdef-num-outputs 'sum-all-run))
+           (is = 1 (nami:synthdef-num-outputs 'sum-all-run))
            (check-outputs outs (list (at::reference-mix inputs)) "sum-all")))
-    (remhash "SUM-ALL" ac::*ugens*)))
+    (remhash "SUM-ALL" nami::*ugens*)))
 
 ;;; A non-expanding input wider than one channel: the template is compiled
 ;;; for the width of the call.
@@ -1707,8 +1707,8 @@ sample from the start of the run, after START-OFFSET)."
 (defun define-pick3-and-taps ()
   "PICK3, channel 2 of its non-expanding input, and TAPS3, an FIR whose
 three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
-  (eval '(ac:defugen pick3 ((xs :expand nil)) (chan xs 2)))
-  (eval '(ac:defugen taps3 ((x) (gains :expand nil))
+  (eval '(nami:defugen pick3 ((xs :expand nil)) (chan xs 2)))
+  (eval '(nami:defugen taps3 ((x) (gains :expand nil))
           (+ (+ (* (chan gains 0) x) (* (chan gains 1) (z1 x)))
              (* (chan gains 2) (z1 (z1 x)))))))
 
@@ -1730,7 +1730,7 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
         (let ((outs (run-unary-synthdef 'pick3-run '()
                                         '((out 0 (pick3 (list (%input 0) (%input 1) (%input 2)))))
                                         :inputs inputs :frames frames)))
-          (is = 1 (ac:synthdef-num-outputs 'pick3-run))
+          (is = 1 (nami:synthdef-num-outputs 'pick3-run))
           (check-outputs outs (list (third inputs)) "pick3"))
         ;; TAPS3 with gains (0.5 0.25 0.125), and expanded over two inputs
         ;; with the same gains.
@@ -1739,7 +1739,7 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
                                          `((out 0 (taps3 (list (%input 0) (%input 1))
                                                          (list ,@gains))))
                                          :inputs (subseq inputs 0 2) :frames frames)))
-          (is = 2 (ac:synthdef-num-outputs 'taps3-run))
+          (is = 2 (nami:synthdef-num-outputs 'taps3-run))
           (check-outputs outs (list (reference-taps3 (first inputs) gains)
                                     (reference-taps3 (second inputs) gains))
                          "taps3"))))))
@@ -1819,11 +1819,11 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
                                 (+ (* (%input 0) g) (%input 1))))))
            (x0 (noise-input frames 31))
            (x1 (sweep-signal frames)))
-      (ac::define-synthdef 'vector-exact '((g 1d0)) body :internal t)
+      (nami::define-synthdef 'vector-exact '((g 1d0)) body :internal t)
       (is equal '(:vector) (at::region-kinds 'vector-exact))
       (flet ((library (vectorize)
-               (let ((ac:*vectorize-across-time* vectorize))
-                 (am:open-synthdef-library (ac:build-synthdef 'vector-exact :block-size 64)
+               (let ((nami:*vectorize-across-time* vectorize))
+                 (am:open-synthdef-library (nami:build-synthdef 'vector-exact :block-size 64)
                                            :block-size 64))))
         (let ((vectorised (library t))
               (scalar (library nil)))
@@ -1858,11 +1858,11 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
   ;; z1 and fb state is part of the initial state image: reset restores it,
   ;; and a reset, restarted instance renders bit-equal to a fresh one.
   (at::with-scratch-synthdef-cache (cache)
-    (ac::define-synthdef 'feedback-reuse '((g 1d0))
+    (nami::define-synthdef 'feedback-reuse '((g 1d0))
                          '((out 0 (list (z1 (%input 0))
                                         (fb (y) (+ (* 0.1d0 (* g (%input 0))) (* 0.9d0 y))))))
                          :internal t)
-    (let ((lib (am:open-synthdef-library (ac:build-synthdef 'feedback-reuse :block-size 64)
+    (let ((lib (am:open-synthdef-library (nami:build-synthdef 'feedback-reuse :block-size 64)
                                          :block-size 64))
           (x (noise-input 1000 41))
           (events '((70 :g 0.5d0) (300 :g 2d0))))
@@ -1964,7 +1964,7 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
              (outs (run-unary-synthdef 'dc-wide-run '()
                                        '((out 0 (dc-block (list (%input 0) (%input 1)))))
                                        :inputs (list x0 x1) :frames frames)))
-        (is = 1 (length (at::ir-ops (ac:synthdef-ir 'dc-wide-run) :fb)))
+        (is = 1 (length (at::ir-ops (nami:synthdef-ir 'dc-wide-run) :fb)))
         (check-outputs outs (list (reference-dc-block x0) (reference-dc-block x1))
                        "dc-block of two channels")))))
 
@@ -1975,8 +1975,8 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
   (at::with-scratch-ugens (state-probe)
     (at::with-scratch-synthdef-cache (cache)
       (at::define-state-probe)
-      (ac::define-synthdef 'state-probe-run '((step 1d0)) '((out 0 (state-probe step))) :internal t)
-      (let ((lib (am:open-synthdef-library (ac:build-synthdef 'state-probe-run :block-size 64)
+      (nami::define-synthdef 'state-probe-run '((step 1d0)) '((out 0 (state-probe step))) :internal t)
+      (let ((lib (am:open-synthdef-library (nami:build-synthdef 'state-probe-run :block-size 64)
                                            :block-size 64)))
         (unwind-protect
              (progn
@@ -2015,7 +2015,7 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
   ;; sample on, a saw that has run since sample 0.
   (at::with-scratch-ugens (my-saw)
     (at::with-scratch-synthdef-cache (cache)
-      (eval '(ac:defugen my-saw ((freq :default 440d0))
+      (eval '(nami:defugen my-saw ((freq :default 440d0))
               (state (phase 0d0))
               (let ((y (- (* 2d0 phase) 1d0)))
                 (setf phase (+ phase (/ freq (sample-rate))))
@@ -2031,7 +2031,7 @@ three gains are one non-expanding input: g0 x + g1 x[n-1] + g2 x[n-2]."
 ;;; build (every channel scalar code) and to the Lisp references.
 
 (defun simd-library (name simd &key (block-size 64))
-  (am:open-synthdef-library (ac:build-synthdef name :block-size block-size :simd simd)
+  (am:open-synthdef-library (nami:build-synthdef name :block-size block-size :simd simd)
                             :block-size block-size))
 
 (defun run-simd-and-scalar (name &rest run-args)
@@ -2055,12 +2055,12 @@ channel by channel; returns the SIMD outputs."
     v))
 
 (defun segment-text (name simd)
-  (let ((ac:*simd* simd))
+  (let ((nami:*simd* simd))
     (at::proc-text (at::emitted-source name) "segment")))
 
 (defun lpf-reference (x freq q)
   "LPF's Lisp reference over X at 48 kHz, FREQ and Q constant."
-  (let ((ref (funcall (getf (ac:ugen-metadata 'lpf) :reference) 48000d0))
+  (let ((ref (funcall (getf (nami:ugen-metadata 'lpf) :reference) 48000d0))
         (y (make-array (length x) :element-type 'double-float)))
     (dotimes (i (length x) y)
       (setf (aref y i) (funcall ref (list (aref x i) freq q))))))
@@ -2077,12 +2077,12 @@ channel by channel; returns the SIMD outputs."
            (f2 '(2000d0 800d0 7000d0)) (q2 '(0.5d0 1.5d0 1d0))
            (chain `(lpf (lpf (list (%input 0) (%input 1) (%input 2)) (list ,@f1) (list ,@q1))
                         (list ,@f2) (list ,@q2))))
-      (ac::define-synthdef 'simd-chain3 '() `((out 0 ,chain)) :internal t)
-      (ac::define-synthdef 'simd-mix3 '() `((out 0 (mix ,chain))) :internal t)
-      (let ((regions (ac:synthdef-regions 'simd-chain3)))
+      (nami::define-synthdef 'simd-chain3 '() `((out 0 ,chain)) :internal t)
+      (nami::define-synthdef 'simd-mix3 '() `((out 0 (mix ,chain))) :internal t)
+      (let ((regions (nami:synthdef-regions 'simd-chain3)))
         (is equal '(:per-sample) (mapcar (lambda (r) (getf r :kind)) regions))
         (is = 3 (getf (first regions) :width)))
-      (is = 3 (ac:synthdef-num-outputs 'simd-chain3))
+      (is = 3 (nami:synthdef-num-outputs 'simd-chain3))
       ;; The region's values are four-lane vectors; the scalar build has none.
       (true (search "f64x4{" (segment-text 'simd-chain3 t)) "the SIMD segment has no f64x4 vector")
       (false (search "f64x" (segment-text 'simd-chain3 nil)) "the :simd nil segment has vectors")
@@ -2112,12 +2112,12 @@ channel by channel; returns the SIMD outputs."
     (let* ((frames 300)
            (xs (list (noise-input frames 71) (noise-input frames 72)))
            (events '((8 :f 2500d0) (70 :f 400d0) (131 :g 3d0))))
-      (ac::define-synthdef 'simd-mid '((f 1000d0) (g 1d0))
+      (nami::define-synthdef 'simd-mid '((f 1000d0) (g 1d0))
                            '((out 0 (+ (lpf (* (list (%input 0) (%input 1)) g) (list f (* f 1.5d0)) 0.9d0)
                                        (* 0.25d0 (saw (list 110d0 (* g 165d0)))))))
                            :internal t)
       (is equal '((:per-sample 2)) (mapcar (lambda (r) (list (getf r :kind) (getf r :width)))
-                                            (ac:synthdef-regions 'simd-mid)))
+                                            (nami:synthdef-regions 'simd-mid)))
       (true (search "f64x2" (segment-text 'simd-mid t)) "the SIMD segment has no f64x2 vector")
       (let ((outs (check-simd-matches-scalar 'simd-mid "mid-block" :frames frames :inputs xs
                                                                     :events events :start-offset 5)))
@@ -2146,9 +2146,9 @@ channel by channel; returns the SIMD outputs."
     (let* ((frames 300)
            (xs (loop for seed from 81 to 88 collect (noise-input frames seed))))
       (loop for n from 5 to 8
-            for name = (intern (format nil "SIMD-WIDE-~D" n) :acousma/measure-tests)
+            for name = (intern (format nil "SIMD-WIDE-~D" n) :nami-engine/measure-tests)
             for freqs = (loop for k below n collect (* 300d0 (1+ k)))
-            do (ac::define-synthdef name '()
+            do (nami::define-synthdef name '()
                                     `((out 0 (onepole (list ,@(loop for k below n collect `(%input ,k)))
                                                       (list ,@freqs))))
                                     :internal t)
@@ -2165,7 +2165,7 @@ channel by channel; returns the SIMD outputs."
                                                              (let ((x (nth k xs)) (f (nth k freqs)))
                                                                (lambda (i) (list (aref x i) f)))))
                                 (format nil "width ~D vs Lisp" n))))
-      (ac::define-synthdef 'simd-ring7 '()
+      (nami::define-synthdef 'simd-ring7 '()
                            `((out 0 (fb (y) (+ (list ,@(loop for k below 7 collect `(%input ,k)))
                                                (* 0.5d0 (list ,@(loop for k below 7
                                                                       collect `(chan y ,(mod (1+ k) 7)))))))))
@@ -2185,7 +2185,7 @@ channel by channel; returns the SIMD outputs."
   ;; RUN-SYNTHDEF of a synthdef name builds it with :simd and runs it; a
   ;; ugen spec takes :simd too.
   (at::with-scratch-synthdef-cache (cache)
-    (ac::define-synthdef 'simd-by-name '() '((out 0 (lpf (list (%input 0) (%input 1)) 1000d0 0.7d0)))
+    (nami::define-synthdef 'simd-by-name '() '((out 0 (lpf (list (%input 0) (%input 1)) 1000d0 0.7d0)))
                          :internal t)
     (let* ((xs (list (noise-input 256 91) (noise-input 256 92)))
            (a (am:run-synthdef 'simd-by-name :frames 256 :inputs xs :simd t))
@@ -2204,12 +2204,12 @@ channel by channel; returns the SIMD outputs."
     (fail (am:run-synthdef nil :frames 16) am:harness-error)
     ;; By name, the sample rate and block size are measure's *SAMPLE-RATE*
     ;; and *BLOCK-SIZE* unless given.
-    (ac::define-synthdef 'simd-rate '() '((out 0 (sample-rate))) :internal t)
+    (nami::define-synthdef 'simd-rate '() '((out 0 (sample-rate))) :internal t)
     (let ((am:*sample-rate* 96000)
           (am:*block-size* 32))
       (is = 96000d0 (aref (first (am:run-synthdef 'simd-rate :frames 8)) 7))
-      (true (ac::cached-library (ac:synthdef-hash 'simd-rate 32)) "not built for block size 32")
-      (false (ac::cached-library (ac:synthdef-hash 'simd-rate 64)) "built for block size 64")
+      (true (nami::cached-library (nami:synthdef-hash 'simd-rate 32)) "not built for block size 32")
+      (false (nami::cached-library (nami:synthdef-hash 'simd-rate 64)) "built for block size 64")
       (is = 44100d0 (aref (first (am:run-synthdef 'simd-rate :frames 8 :sample-rate 44100
                                                               :block-size 64))
                           7)))
@@ -2254,7 +2254,7 @@ channel by channel; returns the SIMD outputs."
       (is = (- 15000 16) (getf (am:measure-cost '(lpf)) :blocks)))
     (is = (- 3750 16) (getf (am:measure-cost '(lpf) :block-size 128) :blocks))
     ;; A synthdef by name.
-    (ac::define-synthdef 'cost-by-name '() '((out 0 (lpf (saw 220) 1000))) :internal t)
+    (nami::define-synthdef 'cost-by-name '() '((out 0 (lpf (saw 220) 1000))) :internal t)
     (let ((cost (am:measure-cost 'cost-by-name :simd nil)))
       (true (finite-positive-p (cost-ns cost)))
       (is = (- 7500 16) (getf cost :blocks)))
@@ -2341,7 +2341,7 @@ channel by channel; returns the SIMD outputs."
     (let* ((frames 480000)
            (warm-up (* 16 64))
            (x (am::decaying-input frames 64))
-           (lib (am:open-synthdef-library (nth-value 1 (ac:ugen-test-synthdef 'onepole :block-size 64))
+           (lib (am:open-synthdef-library (nth-value 1 (nami:ugen-test-synthdef 'onepole :block-size 64))
                                           :block-size 64)))
       (is = 0 (count-if-not #'zerop x :end warm-up))
       (is = 1d0 (aref x warm-up))

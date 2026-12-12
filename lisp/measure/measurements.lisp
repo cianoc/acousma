@@ -1,4 +1,4 @@
-(in-package #:acousma/measure)
+(in-package #:nami-engine/measure)
 
 ;;;; Measurements: frequency response, distortion, aliasing, latency,
 ;;;; stability and cost, on double vectors, by the engine's own FFT and
@@ -73,27 +73,27 @@ extension a + jb, by two forward transforms."
 
 (defun ugen-wrapper-path (ugen block-size &key (width 1) (simd t))
   "The library of UGEN's test wrapper of WIDTH lanes (see
-ACOUSMA:UGEN-TEST-SYNTHDEF) for BLOCK-SIZE, built with :SIMD SIMD, once per
+NAMI:UGEN-TEST-SYNTHDEF) for BLOCK-SIZE, built with :SIMD SIMD, once per
 ugen definition, block size, width, SIMD and synthdef cache directory. The
 sample rate is not part of the build; it is given when the library is
 opened."
-  (let* ((object (ac::find-ugen ugen))
+  (let* ((object (nami::find-ugen ugen))
          (key (list (symbol-name ugen) block-size width (and simd t)
-                    (namestring (ac::synthdef-cache-directory))))
+                    (namestring (nami::synthdef-cache-directory))))
          (entry (gethash key *wrapper-paths*)))
     (if (and entry (eq (car entry) object) (probe-file (cdr entry)))
         (cdr entry)
-        (let ((path (nth-value 1 (ac:ugen-test-synthdef ugen :block-size block-size
+        (let ((path (nth-value 1 (nami:ugen-test-synthdef ugen :block-size block-size
                                                              :width width :simd simd))))
           (setf (gethash key *wrapper-paths*) (cons object path))
           path))))
 
 (defun spec-double (x)
   "X as a double, by the path PLAY and RUN-SYNTHDEF use
-(ACOUSMA::REAL-TO-DOUBLE): a single float becomes the double of its shortest
+(NAMI::REAL-TO-DOUBLE): a single float becomes the double of its shortest
 decimal form, so 0.707 (read as a single float) means 0.707d0, not
 0.70700001...."
-  (ac::real-to-double x))
+  (nami::real-to-double x))
 
 (defun ugen-spec (spec &optional (who 'ugen-spec))
   "Parses the ugen spec SPEC, (ugen-name :param value ...), e.g. (lpf :freq
@@ -108,7 +108,7 @@ if SPEC is malformed or names no ugen. Inside DEFTEST-UGEN, (lpf :freq 1000
   (unless (and (consp spec) (symbolp (first spec)) (first spec)
                (listp (rest spec)) (evenp (length (rest spec))))
     (measurement-error "~(~A~): ~S is not a ugen spec (ugen-name :param value ...)." who spec))
-  (unless (ac:ugen-metadata (first spec))
+  (unless (nami:ugen-metadata (first spec))
     (measurement-error "~(~A~): no ugen named ~S." who (first spec)))
   (let ((simd t))
     (values (first spec)
@@ -761,11 +761,11 @@ for an even length), as a double."
   "The ugen spec plist ARGS as arguments of UGEN's test wrapper of WIDTH
 lanes: an expanding input's value goes to every lane's parameter."
   (loop for (key value) on args by #'cddr
-        for input = (find (string key) (ac::ugen-inputs (ac::find-ugen ugen))
-                          :key (lambda (i) (symbol-name (ac::input-name i))) :test #'string-equal)
-        append (if (and input (ac::input-range input))
-                   (loop for lane below (if (ac::input-expands-p input) width 1)
-                         append (list (intern (symbol-name (ac::ugen-test-param-name input lane width))
+        for input = (find (string key) (nami::ugen-inputs (nami::find-ugen ugen))
+                          :key (lambda (i) (symbol-name (nami::input-name i))) :test #'string-equal)
+        append (if (and input (nami::input-range input))
+                   (loop for lane below (if (nami::input-expands-p input) width 1)
+                         append (list (intern (symbol-name (nami::ugen-test-param-name input lane width))
                                               :keyword)
                                       value))
                    (list key value))))
@@ -787,7 +787,7 @@ library and the start arguments; closes it after."
              (unless (= width 1)
                (measurement-error "~(~A~): a synthdef by name (~S) has no width-~D wrapper; widths apply to ugen specs."
                                   who spec width))
-             (values (ac:build-synthdef spec :block-size block-size :simd simd) '()))
+             (values (nami:build-synthdef spec :block-size block-size :simd simd) '()))
             (t (measurement-error "~(~A~): ~S is neither a ugen spec (ugen-name :param value ...) nor a synthdef name."
                                   who spec)))
     (let ((lib (open-synthdef-library lib-path :sample-rate (positive-rate sample-rate who)

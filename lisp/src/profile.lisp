@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; Server profiles: named bundles of settings (spec, "Server profiles").
 ;;;;

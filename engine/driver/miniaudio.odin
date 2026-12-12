@@ -91,7 +91,7 @@ miniaudio_open :: proc(
 		eprintf("miniaudio: %d outputs, but miniaudio supports at most %d channels", channels, ma.MAX_CHANNELS)
 		return false
 	}
-	if !ma_check_storage("acousma-engine: miniaudio") {return false}
+	if !ma_check_storage("nami-engine: miniaudio") {return false}
 	rate := u32(math.round(sample_rate))
 	if f64(rate) != sample_rate {
 		eprintf("warning: miniaudio: sample rate %v is not a whole number; asking the device for %d Hz", sample_rate, rate)
@@ -305,7 +305,7 @@ miniaudio_data_callback :: proc "c" (dev: ^ma.device, pOutput, pInput: rawptr, f
 
 @(private = "file")
 eprintf :: proc(format: string, args: ..any) {
-	fmt.eprintf("acousma-engine: ")
+	fmt.eprintf("nami-engine: ")
 	fmt.eprintf(format, ..args)
 	fmt.eprintln()
 }

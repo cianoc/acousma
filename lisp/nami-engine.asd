@@ -1,11 +1,11 @@
-;;;; Acousma: the Common Lisp side. The engine is a separate process (see
+;;;; Nami: the Common Lisp side. The engine is a separate process (see
 ;;;; engine/main/main.odin); this system launches it and talks to it through
 ;;;; the C-ABI client library (client/client.odin) over shared-memory rings.
 
-(defsystem "acousma"
-  :description "Client for the Acousma audio engine."
+(defsystem "nami-engine"
+  :description "Client for the Nami audio engine."
   :version "0.1.0"
-  :license "Proprietary"
+  :license "GPL-3.0-or-later"
   :depends-on ("cffi" "bordeaux-threads" "uiop")
   :pathname "src/"
   :serial t
@@ -29,11 +29,11 @@
                (:file "compiler/wrap")
                (:file "nodes")
                (:file "render"))
-  :in-order-to ((test-op (test-op "acousma/tests"))))
+  :in-order-to ((test-op (test-op "nami-engine/tests"))))
 
-(defsystem "acousma/tests"
-  :description "Parachute tests for Acousma."
-  :depends-on ("acousma" "parachute")
+(defsystem "nami-engine/tests"
+  :description "Parachute tests for Nami."
+  :depends-on ("nami-engine" "parachute")
   :pathname "tests/"
   :serial t
   :components ((:file "package")
@@ -48,38 +48,38 @@
   ;; A batched-build fallback fails the test it happens in, or, outside any
   ;; test, the check run last (see tests/test-run.lisp).
   :perform (test-op (o c)
-             (let ((failed (uiop:symbol-call :acousma/test-run :run-named-suites
-                                             "acousma/tests")))
+             (let ((failed (uiop:symbol-call :nami-engine/test-run :run-named-suites
+                                             "nami-engine/tests")))
                (when failed
                  (error "~{~A~^, ~} failed" failed)))))
 
-(defsystem "acousma/realtime-tests"
-  :description "Real-time smoke tests for Acousma. They open the audio device
+(defsystem "nami-engine/realtime-tests"
+  :description "Real-time smoke tests for Nami. They open the audio device
 and play a tone; run them with `make test-realtime`, not `make test`."
-  :depends-on ("acousma" "parachute")
+  :depends-on ("nami-engine" "parachute")
   :pathname "tests/"
   :components ((:file "realtime-tests"))
   :perform (test-op (o c)
-             (let ((report (uiop:symbol-call :parachute :test :acousma/realtime-tests)))
+             (let ((report (uiop:symbol-call :parachute :test :nami-engine/realtime-tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
-                 (error "acousma/realtime-tests failed")))))
+                 (error "nami-engine/realtime-tests failed")))))
 
-(defsystem "acousma/loopback-tests"
+(defsystem "nami-engine/loopback-tests"
   :description "The loopback latency test: plays clicks on a loopback device
 (BlackHole) and captures them with build/loopback-probe. It opens audio
 devices; run it with `make test-loopback`, not `make test`."
-  :depends-on ("acousma" "acousma/tests" "parachute")
+  :depends-on ("nami-engine" "nami-engine/tests" "parachute")
   :pathname "tests/"
   :components ((:file "loopback-tests"))
   :perform (test-op (o c)
-             (let ((report (uiop:symbol-call :parachute :test :acousma/loopback-tests)))
+             (let ((report (uiop:symbol-call :parachute :test :nami-engine/loopback-tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
-                 (error "acousma/loopback-tests failed")))))
+                 (error "nami-engine/loopback-tests failed")))))
 
-(defsystem "acousma/measure"
-  :description "Measurement tools for Acousma: the offline synthdef harness
+(defsystem "nami-engine/measure"
+  :description "Measurement tools for Nami: the offline synthdef harness
 (harness/harness.odin) and, built on it, test signals and measurements."
-  :depends-on ("acousma" "cffi" "parachute")
+  :depends-on ("nami-engine" "cffi" "parachute")
   :pathname "measure/"
   :serial t
   :components ((:file "package")
@@ -88,19 +88,19 @@ devices; run it with `make test-loopback`, not `make test`."
                (:file "export")
                (:file "measurements")
                (:file "contracts"))
-  :in-order-to ((test-op (test-op "acousma/measure-tests"))))
+  :in-order-to ((test-op (test-op "nami-engine/measure-tests"))))
 
-(defsystem "acousma/measure-tests"
-  :description "Parachute tests for acousma/measure, and the contract tests
+(defsystem "nami-engine/measure-tests"
+  :description "Parachute tests for nami-engine/measure, and the contract tests
 generated from ugen metadata (run with one scratch synthdef cache)."
-  :depends-on ("acousma/measure" "acousma/tests" "parachute")
+  :depends-on ("nami-engine/measure" "nami-engine/tests" "parachute")
   :pathname "tests/"
   :serial t
   :components ((:file "measure-tests")
                (:file "contract-tests"))
-  ;; Batched-build fallbacks are handled as in acousma/tests.
+  ;; Batched-build fallbacks are handled as in nami-engine/tests.
   :perform (test-op (o c)
-             (let ((failed (uiop:symbol-call :acousma/test-run :run-named-suites
-                                             "acousma/measure-tests" "acousma/contract-tests")))
+             (let ((failed (uiop:symbol-call :nami-engine/test-run :run-named-suites
+                                             "nami-engine/measure-tests" "nami-engine/contract-tests")))
                (when failed
                  (error "~{~A~^, ~} failed" failed)))))

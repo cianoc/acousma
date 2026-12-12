@@ -29,21 +29,21 @@ echo "== step 2: PulseAudio with a null sink"
 command -v pulseaudio >/dev/null || fail "pulseaudio not installed (apt-get install pulseaudio pulseaudio-utils)"
 command -v pactl >/dev/null || fail "pactl not installed (apt-get install pulseaudio-utils)"
 pulseaudio --start --exit-idle-time=-1 || fail "pulseaudio --start"
-if ! pactl list short sinks | grep -q 'acousma_null'; then
-	pactl load-module module-null-sink sink_name=acousma_null || fail "pactl load-module module-null-sink"
+if ! pactl list short sinks | grep -q 'nami_null'; then
+	pactl load-module module-null-sink sink_name=nami_null || fail "pactl load-module module-null-sink"
 fi
 original_sink=$(pactl info | sed -n 's/^Default Sink: //p')
 restore_sink() {
-	if [ -n "$original_sink" ] && [ "$original_sink" != acousma_null ]; then
+	if [ -n "$original_sink" ] && [ "$original_sink" != nami_null ]; then
 		pactl set-default-sink "$original_sink" && echo "== restored the default sink $original_sink"
 	fi
 }
 trap restore_sink EXIT
-pactl set-default-sink acousma_null || fail "pactl set-default-sink acousma_null"
+pactl set-default-sink nami_null || fail "pactl set-default-sink nami_null"
 pactl list short sinks
 
 echo "== step 3: make test-realtime"
-log=$(mktemp "${TMPDIR:-/tmp}/acousma-linux-check.XXXXXX") || fail "mktemp"
+log=$(mktemp "${TMPDIR:-/tmp}/nami-linux-check.XXXXXX") || fail "mktemp"
 make test-realtime 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 [ "$status" -eq 0 ] || fail "make test-realtime"

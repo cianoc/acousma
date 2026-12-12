@@ -1,6 +1,6 @@
-(in-package #:acousma)
+(in-package #:nami)
 
-;;;; Wire protocol v4, the Lisp side of engine/core/protocol.odin, which it
+;;;; Wire protocol v5, the Lisp side of engine/core/protocol.odin, which it
 ;;;; must match byte for byte.
 ;;;;
 ;;;; Little-endian, packed (no alignment). Header, 16 bytes: size u32 (whole
@@ -10,7 +10,7 @@
 ;;;; equal the length, every field must fit and the payload must be consumed
 ;;;; exactly; anything else signals MALFORMED-MESSAGE.
 
-(defconstant +protocol-version+ 4)
+(defconstant +protocol-version+ 5)
 (defconstant +header-size+ 16)
 
 (defparameter *command-types*
@@ -31,13 +31,13 @@
 
 (define-condition malformed-message (error)
   ((reason :initarg :reason :reader malformed-message-reason))
-  (:report (lambda (c s) (format s "Malformed Acousma message: ~A" (malformed-message-reason c)))))
+  (:report (lambda (c s) (format s "Malformed Nami message: ~A" (malformed-message-reason c)))))
 
 (defun command-type-code (type)
   "TYPE is a code (1..8) or a keyword such as :SET-PARAM."
   (cond ((and (integerp type) (rassoc type *command-types*)) type)
         ((and (symbolp type) (cdr (assoc type *command-types*))))
-        (t (error "Unknown Acousma command type ~S." type))))
+        (t (error "Unknown Nami command type ~S." type))))
 
 ;;; Doubles <-> bits
 

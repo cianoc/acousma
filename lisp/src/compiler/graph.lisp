@@ -1,4 +1,4 @@
-(in-package #:acousma)
+(in-package #:nami)
 
 ;;;; The graph IR: a defsynth body becomes a list of nodes (id op . operands)
 ;;;; in topological order (every node's inputs have smaller ids). Ops:

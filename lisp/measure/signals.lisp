@@ -1,4 +1,4 @@
-(in-package #:acousma/measure)
+(in-package #:nami-engine/measure)
 
 ;;; Deterministic test signals. Every generator returns a fresh
 ;;; (simple-array double-float (*)); none uses CL:RANDOM.

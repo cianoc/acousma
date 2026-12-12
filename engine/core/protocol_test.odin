@@ -10,13 +10,13 @@ VEC_HELLO := [?]u8{
 	0x01, 0x00, 0x00, 0x00,
 }
 
-// HELLO_OK v4, request 1: client 1, version 4, 48000 Hz, block 64, 2 outputs,
+// HELLO_OK (layout from v4), request 1: client 1, version 5, 48000 Hz, block 64, 2 outputs,
 // output latency 256, device latency 512, callback period 256.
 @(private = "file")
-VEC_HELLO_OK_V4 := [?]u8{
+VEC_HELLO_OK_V5 := [?]u8{
 	0x36, 0x00, 0x00, 0x00, 0x65, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x01, 0x00,
-	0x04, 0x00, 0x00, 0x00,
+	0x05, 0x00, 0x00, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x70, 0xe7, 0x40,
 	0x40, 0x00, 0x00, 0x00,
 	0x02, 0x00, 0x00, 0x00,
@@ -333,8 +333,8 @@ test_command_request_id :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_load_and_new_node_layouts_unchanged_in_v4 :: proc(t: ^testing.T) {
-	// The v3 LOAD_SYNTHDEF and NEW_NODE layouts are unchanged in v4 (test_protocol_v4).
+test_load_and_new_node_layouts_unchanged_in_v5 :: proc(t: ^testing.T) {
+	// The v3 LOAD_SYNTHDEF and NEW_NODE layouts are unchanged in v5 (test_protocol_v5).
 	buf: [256]u8
 
 	lc, made := make_load_cmd(
@@ -413,33 +413,35 @@ test_hello_old_versions_refused :: proc(t: ^testing.T) {
 	control_handle_command(&h.c, 3, Cmd_Hello{protocol_version = 3})
 	expect_error(t, &h, 3, .protocol_version, 0)
 	control_handle_command(&h.c, 4, Cmd_Hello{protocol_version = 4})
-	r, ok := last_reply(t, &h, 4)
+	expect_error(t, &h, 4, .protocol_version, 0)
+	control_handle_command(&h.c, 5, Cmd_Hello{protocol_version = 5})
+	r, ok := last_reply(t, &h, 5)
 	if ok {
 		hello, is_hello := r.(Reply_Hello_Ok)
 		testing.expect(t, is_hello)
-		testing.expect_value(t, hello.protocol_version, 4)
+		testing.expect_value(t, hello.protocol_version, 5)
 	}
 }
 
 @(test)
-test_protocol_v4 :: proc(t: ^testing.T) {
-	testing.expect_value(t, PROTOCOL_VERSION, 4)
+test_protocol_v5 :: proc(t: ^testing.T) {
+	testing.expect_value(t, PROTOCOL_VERSION, 5)
 	testing.expect_value(t, MSG_STATUS, 8)
 	testing.expect_value(t, MSG_STATUS_OK, 104)
 	buf: [128]u8
 
 	// HELLO_OK: device_latency and callback_period follow output_latency.
-	rid, r, ok := decode_reply(VEC_HELLO_OK_V4[:])
+	rid, r, ok := decode_reply(VEC_HELLO_OK_V5[:])
 	testing.expect(t, ok)
 	testing.expect_value(t, rid, 1)
 	testing.expect_value(t, r, Reply(Reply_Hello_Ok{
-		client_id = 1, protocol_version = 4, sample_rate = 48000, block_size = 64, num_outputs = 2,
+		client_id = 1, protocol_version = 5, sample_rate = 48000, block_size = 64, num_outputs = 2,
 		output_latency = 256, device_latency = 512, callback_period = 256,
 	}))
 	n := encode_reply(buf[:], 1, r)
-	testing.expect(t, string(buf[:n]) == string(VEC_HELLO_OK_V4[:]))
+	testing.expect(t, string(buf[:n]) == string(VEC_HELLO_OK_V5[:]))
 	// A v3 HELLO_OK (no device latency or period) is malformed.
-	v3 := VEC_HELLO_OK_V4
+	v3 := VEC_HELLO_OK_V5
 	v3[0] = 0x2e
 	_, _, ok = decode_reply(v3[:0x2e])
 	testing.expect(t, !ok)

@@ -1,9 +1,9 @@
-(defpackage #:acousma/contract-tests
-  (:use #:cl #:parachute #:acousma/measure)
-  (:local-nicknames (#:ac #:acousma) (#:at #:acousma/tests))
+(defpackage #:nami-engine/contract-tests
+  (:use #:cl #:parachute #:nami-engine/measure)
+  (:local-nicknames (#:at #:nami-engine/tests))
   (:export #:run))
 
-(in-package #:acousma/contract-tests)
+(in-package #:nami-engine/contract-tests)
 
 ;;;; Contract tests generated from ugen metadata (lisp/measure/contracts.lisp),
 ;;;; the spec's DEFTEST-UGEN example, and checks that a broken ugen fails
@@ -13,7 +13,7 @@
 (defun run (&key (report 'plain))
   "Runs this package's tests with a scratch synthdef cache; returns the report."
   (at::with-scratch-synthdef-cache (cache)
-    (test :acousma/contract-tests :report report)))
+    (test :nami-engine/contract-tests :report report)))
 
 ;;; Every registered ugen: contract/saw, contract/lpf, ...
 
@@ -46,11 +46,11 @@
   ;; the first differing sample.
   (let ((cache (merge-pathnames (format nil "build/test-lisp-synthdefs-~D-simd-mutant/"
                                         (cffi:foreign-funcall "getpid" :int))
-                                (ac:repository-root)))
-        (original (fdefinition 'ac::node-expression)))
+                                (nami:repository-root)))
+        (original (fdefinition 'nami::node-expression)))
     (unwind-protect
-         (let ((ac:*synthdef-cache-directory* cache))
-           (setf (fdefinition 'ac::node-expression)
+         (let ((nami:*synthdef-cache-directory* cache))
+           (setf (fdefinition 'nami::node-expression)
                  (lambda (op args &key lanes)
                    (if (and (eql lanes 2) (eq op :+))
                        (format nil "(~A + ~A * 1.0000000000000002)" (first args) (second args))
@@ -64,7 +64,7 @@
                       (true (search "params (:freq " d) "no parameters: ~A" d)
                       (true (search "seed 1" d) "no seed: ~A" d)
                       (true (search "SIMD and scalar first differ at sample " d) "no sample: ~A" d))))
-      (setf (fdefinition 'ac::node-expression) original)
+      (setf (fdefinition 'nami::node-expression) original)
       (uiop:delete-directory-tree cache :validate t :if-does-not-exist :ignore))))
 
 ;;; Special values through parameters (check 2).
@@ -118,14 +118,14 @@
 
 (defun define-bad-ugens ()
   ;; y = 1e7 * x: white noise makes it exceed :max-output (1e6).
-  (ac:defugen bad-gain ((in))
+  (nami:defugen bad-gain ((in))
     :reference (lambda (sr)
                  (declare (ignore sr))
                  (lambda (inputs) (* 1d7 (first inputs))))
     :description "Test only: a gain of 1e7."
     (* 1d7 in))
   ;; A saw whose phase advances by freq/48000, whatever the sample rate.
-  (ac:defugen drifting-osc ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
+  (nami:defugen drifting-osc ((freq :range (0d0 24000d0) :default 440d0 :units "Hz"))
     :reference (lambda (sr)
                  (declare (ignore sr))
                  (let ((phase 0d0))
@@ -143,8 +143,8 @@
       y)))
 
 (defun remove-bad-ugens ()
-  (remhash "BAD-GAIN" ac::*ugens*)
-  (remhash "DRIFTING-OSC" ac::*ugens*))
+  (remhash "BAD-GAIN" nami::*ugens*)
+  (remhash "DRIFTING-OSC" nami::*ugens*))
 
 (defun leaf-results (result)
   "The results under RESULT that are not themselves parents."
@@ -174,14 +174,14 @@ returns (values failed-descriptions passed-descriptions)."
           (and (realp x) x))))))
 
 (define-test contract-catches-a-bad-ugen
-  (let ((package (make-package (format nil "ACOUSMA/CONTRACT-TESTS/BAD-~D" (get-universal-time))
+  (let ((package (make-package (format nil "NAMI-ENGINE/CONTRACT-TESTS/BAD-~D" (get-universal-time))
                                :use '())))
     (unwind-protect
          (progn
            (define-bad-ugens)
            (let ((*package* package))
-             (eval '(acousma/measure:define-contract-tests
-                     :ugens (acousma/contract-tests::bad-gain acousma/contract-tests::drifting-osc))))
+             (eval '(nami-engine/measure:define-contract-tests
+                     :ugens (nami-engine/contract-tests::bad-gain nami-engine/contract-tests::drifting-osc))))
            (let ((bad-gain (find-symbol "CONTRACT/BAD-GAIN" package))
                  (drifting-osc (find-symbol "CONTRACT/DRIFTING-OSC" package)))
              (true bad-gain "no contract/bad-gain test")
