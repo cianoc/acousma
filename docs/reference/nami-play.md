@@ -112,7 +112,9 @@ Logs CONDITION for PLAYER under KEY, any list (compared with EQUAL) that
 names the kind of error: occurrences under one key share one rate limit, so a
 key should not hold what changes from one occurrence to the next. The player
 uses these shapes: (player condition-type report) for most errors; (player
-BAD-EVENT reason field) for a bad event; (player condition-type) for an error
+BAD-EVENT reason field) for a bad event; (player PATTERN-FUNCTION-ERROR
+cause-type) and (player condition-type detail) for an error in a player's
+query; (player condition-type) for an error
 sending a note that is neither a PLAY-ERROR nor a build's; (player PLAY-ERROR
 :IN-SCHEDULER-THREAD) for a PLAY-PATTERN in a stopping scheduler's thread;
 (player :EMPTY-TRIAL) for a PLAY-PATTERN whose trial cycle has no notes;

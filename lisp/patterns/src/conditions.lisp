@@ -100,7 +100,13 @@ Examples:
 => (2)"))
 
 (setf (documentation 'pattern-error-detail 'function)
-      "The detail text of a pattern-error."
+      "The detail text of a pattern-error: what went wrong, without the
+pattern, span or value, which the other readers give.
+
+Examples:
+(handler-case (error 'pattern-error :detail \"boom\" :value 3)
+  (pattern-error (c) (pattern-error-detail c)))
+=> \"boom\""
       (documentation 'pattern-error-pattern 'function)
       "The pattern a pattern-error was signalled for, or nil.
 

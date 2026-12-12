@@ -2,7 +2,7 @@
   (:use #:cl)
   (:export
    ;; conditions
-   #:pattern-error #:pattern-error-pattern #:pattern-error-start
+   #:pattern-error #:pattern-error-detail #:pattern-error-pattern #:pattern-error-start
    #:pattern-error-end #:pattern-error-context
    #:time-not-rational #:offending-value
    #:bad-span #:no-cycle #:fields-error

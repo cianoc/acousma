@@ -179,6 +179,41 @@ PLAY-ON's values."
       (fail (nami-play::render-window bad 0 4 (make-transport) backend log)
             'nami-patterns:pattern-function-error))))
 
+;;; final review I-2: a query error's key holds nothing that changes from one
+;;; window to the next, so live windows share one key with the full count.
+(define-test query-error-key-stable
+  :parent nami-play/tests
+  (flet ((one-key (pattern windows key)
+           (let ((log (quiet-log))
+                 (table (nami-play::make-player-table)))
+             (install table 'p pattern)
+             ;; Sixteen live windows of one beat each.
+             (render-in-windows table 0 16 1 (make-transport) (make-recording-backend)
+                                log :live t)
+             (is = 1 (length (log-counts log)))
+             (is equal key (car (first (log-counts log))))
+             (is = windows (cdr (first (log-counts log)))))))
+    ;; A pattern function that fails from cycle 1 on, with a different message
+    ;; each cycle: twelve windows fail, each with its own span.
+    (one-key (nami-patterns:pmap (lambda (n)
+                                   (if (>= n 1) (error "boom in cycle ~D" n) (tone 1)))
+                                 (nami-patterns:cycle-number))
+             12
+             '(p nami-patterns:pattern-function-error simple-error))
+    ;; A merge with values that are not fields maps, different in each cycle.
+    (one-key (nami-patterns:!> (tone 1) (nami-patterns:pmap #'1+ (nami-patterns:cycle-number)))
+             16
+             (list 'p 'nami-patterns:fields-error
+                   (nami-patterns:pattern-error-detail
+                    (handler-case (nami-patterns:query (nami-patterns:!> (tone 1) 5) 0 1)
+                      (nami-patterns:fields-error (c) c))))))
+  ;; The value stays in the condition and in its report.
+  (let ((c (handler-case (nami-patterns:query (nami-patterns:!> (tone 1) 5) 0 1)
+             (nami-patterns:fields-error (c) c))))
+    (is eql 5 (nami-patterns:offending-value c))
+    (true (search "5" (princ-to-string c)))
+    (false (search "5" (nami-patterns:pattern-error-detail c)))))
+
 (define-test bad-event-key-stable
   :parent nami-play/tests
   (let ((log (quiet-log))

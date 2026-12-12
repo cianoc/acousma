@@ -105,7 +105,7 @@ Examples:
            (cond ((null v) (fields))
                  ((fields-p v) v)
                  (t (error 'fields-error :value v
-                                         :detail (format nil "a fields map is needed here, got ~S; use structure-only or as-field to make one" v))))))
+                                         :detail "a fields map is needed here; use structure-only or as-field to make one")))))
     (merge-fields (check a) (check b))))
 
 (defun merge-patterns (structure &rest ps)

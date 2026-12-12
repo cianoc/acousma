@@ -66,10 +66,13 @@ with times that differ on every occurrence, so its key uses the reason and
 field instead and stays the same across occurrences. With NOTE (an error
 sending a note), a condition that is not a PLAY-ERROR (most often the
 backend's, whose report may hold a fresh number on every note: \"ac_send
-failed for request N\") is keyed on the player and its type only. Any other
-condition's key holds its report, as does an instrument's build error
-(*NOTE-BUILD-ERROR*): a failed build is not tried again, so it is logged once
-and its report says what failed."
+failed for request N\") is keyed on the player and its type only. Without
+NOTE (an error in a player's query), a report holds the span, which differs
+on every window, and often the offending value: a PATTERN-FUNCTION-ERROR is
+keyed on the type of its cause instead, and any other PATTERN-ERROR on its
+detail text. Any other condition's key holds its report, as does an
+instrument's build error (*NOTE-BUILD-ERROR*): a failed build is not tried
+again, so it is logged once and its report says what failed."
   (cond ((typep condition 'bad-event)
          (list (player-name player) (type-of condition)
                (bad-event-reason condition) (bad-event-field condition)))
@@ -77,6 +80,12 @@ and its report says what failed."
               (not (typep condition 'play-error))
               (not (eq condition *note-build-error*)))
          (list (player-name player) (type-of condition)))
+        ((and (not note) (typep condition 'pattern-function-error))
+         (list (player-name player) (type-of condition)
+               (type-of (pattern-error-cause condition))))
+        ((and (not note) (typep condition 'pattern-error))
+         (list (player-name player) (type-of condition)
+               (pattern-error-detail condition)))
         (t
          (list (player-name player) (type-of condition)
                (handler-case (princ-to-string condition)

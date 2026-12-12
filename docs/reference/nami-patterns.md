@@ -2515,6 +2515,21 @@ Examples:
 => :FREE
 ```
 
+### pattern-error-detail
+
+`(condition)`
+
+The detail text of a pattern-error: what went wrong, without the
+pattern, span or value, which the other readers give.
+
+Examples:
+
+```lisp
+(handler-case (error 'pattern-error :detail "boom" :value 3)
+  (pattern-error (c) (pattern-error-detail c)))
+=> "boom"
+```
+
 ### pattern-error-end
 
 `(condition)`
