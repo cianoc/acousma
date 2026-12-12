@@ -55,16 +55,23 @@ Examples:
       (loop for p being the hash-values of players collect p)
       players))
 
-(defun note-error-key (player condition)
+(defun note-error-key (player condition &key note)
   "The log key of CONDITION for PLAYER. A BAD-EVENT's report holds the event,
 with times that differ on every occurrence, so its key uses the reason and
-field instead and stays the same across occurrences."
-  (if (typep condition 'bad-event)
-      (list (player-name player) (type-of condition)
-            (bad-event-reason condition) (bad-event-field condition))
-      (list (player-name player) (type-of condition)
-            (handler-case (princ-to-string condition)
-              (error () "(unprintable condition)")))))
+field instead and stays the same across occurrences. With NOTE (an error
+sending a note), a condition that is not a PLAY-ERROR (most often the
+backend's, whose report may hold a fresh number on every note: \"ac_send
+failed for request N\") is keyed on the player and its type only. Any other
+condition's key holds its report."
+  (cond ((typep condition 'bad-event)
+         (list (player-name player) (type-of condition)
+               (bad-event-reason condition) (bad-event-field condition)))
+        ((and note (not (typep condition 'play-error)))
+         (list (player-name player) (type-of condition)))
+        (t
+         (list (player-name player) (type-of condition)
+               (handler-case (princ-to-string condition)
+                 (error () "(unprintable condition)"))))))
 
 (defun name-bad-event (player condition)
   "Fills in the player of a BAD-EVENT that does not have one."
@@ -105,7 +112,7 @@ CURRENT before the swap beat and PENDING from it on."
       (if live
           (handler-case (send)
             (contained-error (c)
-              (safe-log log (note-error-key player c) c (player-name player))))
+              (safe-log log (note-error-key player c :note t) c (player-name player))))
           (restart-case (send)
             (skip-event ()
               :report "Skip this event and go on with the rest."

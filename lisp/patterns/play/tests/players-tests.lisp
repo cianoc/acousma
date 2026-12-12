@@ -238,3 +238,23 @@
     (install table 'g (tone 3))
     (is = 2 (nami-play::render-window table 0 4 (make-transport) backend log :live t))
     (is equal '(2 3) (sort (freqs backend) #'<))))
+
+(defclass numbered-failure-backend (recording-backend)
+  ((n :initform 0 :accessor failure-count))
+  (:documentation "A backend whose every note fails with a report that holds
+a fresh request number, as the engine client's send errors do."))
+
+(defmethod backend-note ((b numbered-failure-backend) instrument args onset end)
+  (declare (ignore instrument args onset end))
+  (error "ac_send failed for request ~D" (incf (failure-count b))))
+
+(define-test backend-error-key-stable
+  :parent nami-play/tests
+  ;; Backend errors that differ only in their report share one key.
+  (let ((log (quiet-log))
+        (table (nami-play::make-player-table))
+        (backend (make-instance 'numbered-failure-backend)))
+    (install table 'p (nami-patterns:fast 2 (tone 1)))
+    (is = 0 (nami-play::render-window table 0 4 (make-transport) backend log :live t))
+    (is = 2 (failure-count backend))
+    (is equal '(((p simple-error) . 2)) (log-counts log))))
