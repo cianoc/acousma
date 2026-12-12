@@ -61,6 +61,6 @@ RC
 
 # Download Parachute and the engine client's dependencies into the cached
 # Quicklisp directory.
-"$sbcl" --noinform --non-interactive --eval '(ql:quickload (list :parachute :cffi :bordeaux-threads))'
+"$sbcl" --noinform --non-interactive --eval '(ql:quickload (list :parachute :cffi :bordeaux-threads :named-readtables))'
 
 printf "%s\n%s\n" "$sbcl_root/bin" "$odin_root" > "$dir/path"
