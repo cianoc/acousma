@@ -32,7 +32,7 @@ ENGINE-GONE, which means there is no engine left to play on."
   (make-hash-table :test 'equal))
 
 (defvar *trial-beats* +cycle+
-  "The length in beats of the trial query that REPLACE-PLAYER runs.")
+  "The length in beats of the trial query that PLAY-PATTERN runs (TRIAL-PLAYER).")
 
 (defun skip-event (&optional condition)
   "Invokes the SKIP-EVENT restart, which an offline render offers when a note
@@ -174,13 +174,6 @@ live or not."
               nil))))
     count))
 
-(defun player-latest-context (table name)
-  "The context player NAME in TABLE was last given (its pending one, which
-equals the current one when nothing is pending), or a default context for a
-name not in TABLE."
-  (let ((old (gethash name table)))
-    (if old (player-pending-context old) (make-context))))
-
 (defun trial-player (pattern start context)
   "The trial of PATTERN for a swap at START: its events over one cycle
 (*TRIAL-BEATS*) from START, queried with CONTEXT. Signals what the query
@@ -204,25 +197,3 @@ SWAP-BEAT."
           (t (setf (gethash name table)
                    (make-player name nil pattern swap-beat context))))
     swap-beat))
-
-(defun replace-player (table name pattern horizon-beat &key (log *log*) context)
-  "Replaces player NAME in TABLE with PATTERN, at the first cycle boundary
-at or after HORIZON-BEAT (the first beat not yet sent). The new pattern is
-queried with CONTEXT, or, when CONTEXT is NIL, with the player's latest
-context (a default one for a new player). First it runs a trial
-(TRIAL-PLAYER): it queries PATTERN over one cycle from that boundary S. On
-success the new pattern becomes the player's pending one with swap beat S
-(PUBLISH-PLAYER; a new player starts at S), and the values are :SCHEDULED, S
-and the trial's events. On an error the error is logged on LOG, the old
-player is kept (a new name is not added), and the values are :KEPT and the
-condition. PLAY-PATTERN runs the two steps itself, the trial outside the
-scheduler's lock."
-  (let ((s (next-boundary horizon-beat))
-        (context (or context (player-latest-context table name))))
-    (handler-case
-        (let ((events (trial-player pattern s context)))
-          (publish-player table name pattern s context)
-          (values :scheduled s events))
-      (contained-error (c)
-        (log-error log (list name (type-of c) (princ-to-string c)) c :player name)
-        (values :kept c)))))

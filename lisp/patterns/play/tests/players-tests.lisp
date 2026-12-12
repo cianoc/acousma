@@ -19,11 +19,22 @@
         while (< a to)
         sum (nami-play::render-window table a b transport backend log :live live)))
 
+(defun test-scheduler (&optional (log (quiet-log)))
+  "A manual scheduler on a recording backend, never launched, logging to LOG."
+  (nami-play::make-scheduler (make-recording-backend) :log log :bpm 120))
+
+(defun replace-at (scheduler name pattern horizon)
+  "Plays PATTERN as player NAME on SCHEDULER through PLAY-PATTERN's own path
+(PLAY-ON), with the horizon, the first beat not yet sent, at HORIZON. Returns
+PLAY-ON's values."
+  (setf (nami-play::scheduler-horizon scheduler) horizon)
+  (nami-play::play-on scheduler name pattern))
+
 (defun table-with (&rest names-and-patterns)
-  (let ((table (nami-play::make-player-table)))
+  (let ((s (test-scheduler)))
     (loop for (name pattern) on names-and-patterns by #'cddr
-          do (nami-play::replace-player table name pattern 0 :log (quiet-log)))
-    table))
+          do (replace-at s name pattern 0))
+    (nami-play::scheduler-players s)))
 
 (defun install (table name current)
   "Installs a player directly, for patterns that would fail their trial."
@@ -60,18 +71,19 @@
 
 (define-test swap
   :parent nami-play/tests
-  (let* ((table (nami-play::make-player-table))
-         (log (quiet-log))
+  (let* ((log (quiet-log))
+         (s (test-scheduler log))
+         (table (nami-play::scheduler-players s))
          (tr (make-transport))
          (backend (make-recording-backend))
          (a (nami-patterns:fast 2 (tone 1)))
          (b (nami-patterns:fast 8 (tone 2))))
-    (nami-play::replace-player table 'p a 0 :log log)
+    (replace-at s 'p a 0)
     ;; Seven windows of 3/4 reach 21/4: the horizon is the first beat not sent.
     (render-in-windows table 0 21/4 3/4 tr backend log)
     (let ((sent (recording-notes backend)))
       (is equal '(0 1 2) (onsets backend))
-      (multiple-value-bind (state at) (nami-play::replace-player table 'p b 21/4 :log log)
+      (multiple-value-bind (state at) (replace-at s 'p b 21/4)
         (is eq :scheduled state)
         (is = 8 at))
       (render-in-windows table 21/4 12 3/4 tr backend log)
@@ -88,13 +100,15 @@
 
 (define-test trial-fails
   :parent nami-play/tests
-  (let* ((table (nami-play::make-player-table))
-         (log (quiet-log))
+  (let* ((log (quiet-log))
+         (s (test-scheduler log))
+         (table (nami-play::scheduler-players s))
          (backend (make-recording-backend)))
-    (nami-play::replace-player table 'p (nami-patterns:fast 2 (tone 1)) 0 :log log)
-    (multiple-value-bind (state condition)
-        (nami-play::replace-player table 'p (boom) 4 :log log)
+    (replace-at s 'p (nami-patterns:fast 2 (tone 1)) 0)
+    (multiple-value-bind (state swap condition)
+        (replace-at s 'p (boom) 4)
       (is eq :kept state)
+      (is eq nil swap)
       (true (typep condition 'error)))
     (is = 1 (length (log-counts log)))
     (is = 1 (cdr (first (log-counts log))))
@@ -102,7 +116,7 @@
     (is = 4 (render-in-windows table 0 8 1 (make-transport) backend log))
     (is equal '(1 1 1 1) (freqs backend))
     ;; A new name whose trial fails is not added.
-    (nami-play::replace-player table 'q (boom) 0 :log log)
+    (replace-at s 'q (boom) 0)
     (is = 1 (hash-table-count table))))
 
 (define-test tempo-seam

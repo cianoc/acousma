@@ -32,10 +32,11 @@ logged and not sent until a later PLAY-PATTERN builds it."
         (log-error (scheduler-log scheduler)
                    (list nil (type-of c) (princ-to-string c)) c)))))
 
-(defun play-on (scheduler name pattern seed &key launch)
-  "PLAY-PATTERN's work on SCHEDULER. The trial runs outside the scheduler's
-lock, so a slow trial never stalls the loop and a pattern function may call
-the public API. The trial's instruments are built before the player is
+(defun play-on (scheduler name pattern &key (seed 0) launch)
+  "PLAY-PATTERN's work on SCHEDULER, and the only way a player is added or
+replaced live (the tests drive it on a manual scheduler). The trial runs
+outside the scheduler's lock, so a slow trial never stalls the loop and a
+pattern function may call the public API. The trial's instruments are built before the player is
 published, so the scheduler thread does not build them at the same time.
 The swap beat is the boundary the trial assumed, or a later one if the
 horizon has passed it meanwhile. When LAUNCH, the scheduler's thread is
@@ -131,7 +132,7 @@ Examples:
     ;; thread starts, so the first player starts at beat 0.
     (let ((running (active-scheduler)))
       (cond (running
-             (play-on running name pattern seed))
+             (play-on running name pattern :seed seed))
             (*in-scheduler-thread*
              ;; A pattern function in a scheduler thread that is stopping:
              ;; starting a scheduler here would outlive the shutdown.
@@ -143,7 +144,7 @@ Examples:
                          (list name 'play-error :in-scheduler-thread) c name)
                (values :kept nil c)))
             (t
-             (play-on (engine-scheduler) name pattern seed :launch t))))))
+             (play-on (engine-scheduler) name pattern :seed seed :launch t))))))
 
 (defun stop-pattern (name)
   "Stops player NAME: it renders nothing from the next window not yet sent.
