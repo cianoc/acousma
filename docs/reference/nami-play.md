@@ -291,9 +291,15 @@ seeded random choices) count from there. With FROM-START NIL, PATTERN keeps
 absolute beats from the scheduler's start, so players stay in phase with each
 other. The default, :DEFAULT, is T for a passage (a pattern with a length; see
 PASSAGE) and NIL otherwise: a passage plays once from the swap and ends, and a
-cyclic pattern keeps its phase. The swap beat is the one actually used: when
-the scheduler has sent past the trial's boundary, PATTERN's beat 0 is the
-later beat, and the trial queried it placed at the boundary it assumed.
+cyclic pattern keeps its phase. A transformed passage is still a passage: the
+! operators and the other transformations keep its length (see PASSAGE), so
+(play-pattern 'x (!> (passage (euclid 3 8) 4) (fields ...))) plays it from its
+start. With FROM-START NIL a passage plays only if its beats [0, length) are
+still ahead of the scheduler, which in practice means right after the
+scheduler starts: use it to line a passage up with absolute beats at the
+start of a session. The swap beat is the one actually used: when the
+scheduler has sent past the trial's boundary, PATTERN's beat 0 is the later
+beat, and the trial queried it placed at the boundary it assumed.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and

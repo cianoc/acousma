@@ -80,6 +80,23 @@ pattern whose values are `fields` maps with an `:instrument`. The getting
 started guide walks through this, and through `render-pattern` for offline
 renders.
 
+A pattern repeats for ever; `passage` gives it a length in beats, and
+`play-pattern` plays a passage once, from its start. The length survives the
+`!` operators and the other transformations (`fast` and `slow` scale it, and
+`shift` moves its end), so a passage can sit anywhere in an expression:
+
+```lisp
+(passage-length (!> (passage (euclid 3 8) 4) (fields :freq 48)))
+=> 4
+(passage-length (fast 2 (!> (passage (euclid 3 8) 4) (fields :freq 48))))
+=> 2
+```
+
+`(play-pattern 'hits (!> (passage (euclid 3 8) 4) ...))` therefore plays the
+hits from their start. Pass `:from-start nil` only to line a passage up with
+absolute beats right after the scheduler starts: a passage whose beats have
+gone by plays nothing, and `play-pattern` logs a warning.
+
 ## Shorter syntax
 
 `nami-syntax` is an optional system with a readtable for the common forms.

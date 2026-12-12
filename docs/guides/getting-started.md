@@ -221,11 +221,22 @@ position is a chord:
 A pattern repeats for ever. `passage` gives it a length, and a passage plays
 once. `play-pattern` starts a passage at its beat 0 at the swap beat
 (`:from-start` is true by default for a passage), so it plays from its
-beginning whenever you play it, and then ends:
+beginning whenever you play it, and then ends. The length survives the `!`
+operators and the other transformations, so the passage can be inside the
+merge, as here, or outside it:
 
 ```lisp
-(play-pattern 'hits (passage *hits* 4))
+(play-pattern 'hits
+              (!> (passage (euclid 3 8) 4)
+                  (fields :instrument 'sine-tone :freq [110 165] :amp 1/8)))
 => :SCHEDULED
+```
+
+`fast` and `slow` scale the length, and `shift` moves its end:
+
+```lisp
+(passage-length (fast 2 (passage *hits* 4)))
+=> 2
 ```
 
 ```lisp
@@ -233,8 +244,12 @@ beginning whenever you play it, and then ends:
 => NIL
 ```
 
-Pass `:from-start t` to play a repeating pattern from its beginning too, and
-`:from-start nil` to keep a passage in phase with the other players.
+Pass `:from-start t` to play a repeating pattern from its beginning too. With
+`:from-start nil` a passage keeps absolute beats, so it plays only if its beats
+are still ahead of the scheduler, which in practice means right after the
+scheduler starts; use it to line a passage up with absolute beats at the start
+of a session. A passage whose beats have gone by plays nothing, and
+`play-pattern` logs a warning suggesting `:from-start t`.
 
 ## Render to a file
 
