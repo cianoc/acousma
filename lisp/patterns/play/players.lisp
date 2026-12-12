@@ -55,6 +55,11 @@ Examples:
       (loop for p being the hash-values of players collect p)
       players))
 
+(defvar *note-build-error* nil
+  "Bound by SEND-EVENT around a live note's send; the scheduler's checked
+backend sets it to the error of an instrument's build made for that note, so
+that the build error keeps its report in its log key (see NOTE-ERROR-KEY).")
+
 (defun note-error-key (player condition &key note)
   "The log key of CONDITION for PLAYER. A BAD-EVENT's report holds the event,
 with times that differ on every occurrence, so its key uses the reason and
@@ -62,11 +67,15 @@ field instead and stays the same across occurrences. With NOTE (an error
 sending a note), a condition that is not a PLAY-ERROR (most often the
 backend's, whose report may hold a fresh number on every note: \"ac_send
 failed for request N\") is keyed on the player and its type only. Any other
-condition's key holds its report."
+condition's key holds its report, as does an instrument's build error
+(*NOTE-BUILD-ERROR*): a failed build is not tried again, so it is logged once
+and its report says what failed."
   (cond ((typep condition 'bad-event)
          (list (player-name player) (type-of condition)
                (bad-event-reason condition) (bad-event-field condition)))
-        ((and note (not (typep condition 'play-error)))
+        ((and note
+              (not (typep condition 'play-error))
+              (not (eq condition *note-build-error*)))
          (list (player-name player) (type-of condition)))
         (t
          (list (player-name player) (type-of condition)
@@ -110,9 +119,10 @@ CURRENT before the swap beat and PENDING from it on."
                    (backend-note backend instrument args onset end)
                    (incf sent))))))
       (if live
-          (handler-case (send)
-            (contained-error (c)
-              (safe-log log (note-error-key player c :note t) c (player-name player))))
+          (let ((*note-build-error* nil))
+            (handler-case (send)
+              (contained-error (c)
+                (safe-log log (note-error-key player c :note t) c (player-name player)))))
           (restart-case (send)
             (skip-event ()
               :report "Skip this event and go on with the rest."

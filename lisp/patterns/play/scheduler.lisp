@@ -157,7 +157,8 @@ instrument is built again, and a success clears the :FAILED mark."
 
 (defmethod backend-note ((b checked-backend) instrument args onset end)
   (let ((s (checked-scheduler b)))
-    (ensure-built s instrument)
+    (handler-bind ((error (lambda (c) (setf *note-build-error* c))))
+      (ensure-built s instrument))
     (let ((now (backend-now b)))
       (if (> (- now onset) (scheduler-lookahead s))
           (progn (incf (checked-dropped b))
