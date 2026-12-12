@@ -112,11 +112,6 @@ the thread is alive; else NIL."
 
 ;;; Building instruments
 
-(defun safe-log (log key condition player)
-  "Logs CONDITION, never signalling: a failing log must not stop the loop."
-  (handler-case (log-error log key condition :player player)
-    (error () nil)))
-
 (defun ensure-built (scheduler instrument &key retry-failed)
   "Builds INSTRUMENT on the scheduler's backend unless it was built before,
 and records the outcome in the scheduler's built set: T, or :FAILED when the

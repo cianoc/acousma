@@ -56,6 +56,12 @@ Examples:
                                       ""))))))))))
     nil))
 
+(defun safe-log (log key condition player)
+  "Logs CONDITION as LOG-ERROR does, never signalling: a failing log (a dead
+stream, say) must not stop the scheduler's loop or abort a window."
+  (handler-case (log-error log key condition :player player)
+    (error () nil)))
+
 (defun log-counts (log)
   "Returns an alist of key to the total number of occurrences logged under it.
 

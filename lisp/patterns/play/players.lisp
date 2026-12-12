@@ -105,7 +105,7 @@ CURRENT before the swap beat and PENDING from it on."
       (if live
           (handler-case (send)
             (contained-error (c)
-              (log-error log (note-error-key player c) c :player (player-name player))))
+              (safe-log log (note-error-key player c) c (player-name player))))
           (restart-case (send)
             (skip-event ()
               :report "Skip this event and go on with the rest."
@@ -140,8 +140,8 @@ live or not."
                    (let ((events (if live
                                      (handler-case (player-query player pattern from to context)
                                        (contained-error (c)
-                                         (log-error log (note-error-key player c) c
-                                                    :player (player-name player))
+                                         (safe-log log (note-error-key player c) c
+                                                   (player-name player))
                                          nil))
                                      (player-query player pattern from to context))))
                      (dolist (event events)

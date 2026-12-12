@@ -224,3 +224,17 @@
           'nami-patterns:bad-span)
     (is = 0 (length (log-counts log)))
     (is = 0 (length (recording-notes backend)))))
+
+(define-test live-errors-survive-a-dead-log
+  :parent nami-play/tests
+  ;; A log whose stream fails must not abort the window: a query error and a
+  ;; note error are each logged (the log fails) and the rest is sent.
+  (let* ((stream (make-string-output-stream))
+         (log (progn (close stream) (make-rate-limited-log :stream stream)))
+         (table (nami-play::make-player-table))
+         (backend (make-recording-backend)))
+    (install table 'q (boom))
+    (install table 'n (nami-patterns:seq (nami-patterns:fields :freq 5) (tone 2)))
+    (install table 'g (tone 3))
+    (is = 2 (nami-play::render-window table 0 4 (make-transport) backend log :live t))
+    (is equal '(2 3) (sort (freqs backend) #'<))))
