@@ -19,7 +19,7 @@ Writing patterns and synths should be as quick as Tidal's mini-notation and cl-c
 
 - Elements are evaluated: `{x (fast 2 p) :c4}` reads as `(seq x (fast 2 p) :c4)`.
 - `_` is special only inside `{ }` and `#{ }`.
-- Tidal's modifiers inside brackets (`*2`, `@3`, `!`, `?`) are not included. Add them later only if missed.
+- **Modifiers** (amendment, 2026-12-12; built in P2c in place of mini-notation strings). Inside `{ }` and `#{ }`, the reader splits a token such as `:bd*2`, `:sn@3`, `:hh?`, `:bd(3,8)`, `:a!3` or `:a/2` into the matching function: `*` is `fast`, `/` is `slow`, `@` is a `timecat` weight, `?` is `degrade-by`, `(k,n)` is `euclid`, and `!n` repeats the element n times. The exact set and the edge cases, such as how a modifier attaches to a variable or to a nested bracket, are for the P2c plan, with spec wording first.
 
 ### 2. Lists expand; vectors don't
 

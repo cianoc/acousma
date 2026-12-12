@@ -79,7 +79,7 @@ Within the core, three pattern models were considered:
 ### Beats, bars and cycles
 
 - **A beat** is the timeline's tempo unit: a quarter note unless the timeline says otherwise. A meter n/d gives a bar of n × (4/d) beats, so 6/8 is 3 beats and 7/8 is 3½ beats. This matches the engine's clocks, where quantum is bar length in beats.
-- **A cycle** is the unit that `cat`, `<>` alternation and the mini-notation fit into. A pattern chooses its cycle, as one of:
+- **A cycle** is the unit that `cat`, `<>` alternation and the `{ }` and `#{ }` brackets fit into. A pattern chooses its cycle, as one of:
   - **the bar** (default): one bar of the pattern's timeline, so it follows the time signature. A four-step string in a 7/8 bar gives four even steps over 3½ beats.
   - **a fixed length** in beats (`:cycle (beats 5)`), regardless of meter.
   - **free**: no cycle at all. A finite passage has its own natural length and runs across bar or tala boundaries; a korvai spanning several tala cycles is the typical case.
@@ -133,9 +133,9 @@ Rhythm inputs, all producing patterns:
 - step strings (`"x-x_ |x--x"`), as in `sc-sequencers`;
 - rhythm trees (Common Music/OpenMusic style), which also give notation its tuplets directly;
 - Euclidean rhythms with rotation;
-- Tidal's mini-notation, as a string syntax for quick live coding.
+- the bracket syntax of `docs/superpowers/specs/2026-12-11-nami-syntax-design.md` (`{ }`, `#{ }`, `[ ]`), with Tidal-style modifiers on its elements (`:bd*2`, `:sn@3`, `:hh?`, `:bd(3,8)`, `:a!3`, `:a/2`), added in P2c.
 
-The mini-notation covers Tidal's core syntax: sequences, `~` rests, `[ ]` subdivision, `.` grouping, `< >` alternation per cycle, `{ }` polymetric sequences (including `{ }%n`), `*` and `/`, `!` repeat, `@` and `_` elongation, `?` chance, `|` random choice, `,` stacking, `(k,n,r)` Euclidean, and `:` for indexed values (such as sample variants). The test suite includes examples taken from Tidal's own documentation, with their expected events.
+Tidal's mini-notation as strings is not included (decided 2026-12-12): the brackets and their modifiers take its place for quick live coding.
 
 The notes of `euclid` and `rhythm-tree` are empty fields maps by default (their `:value` key overrides it), so a rhythm takes its values from a merge: `(!> (euclid 3 8) (fields :freq 48))`. `steps` keeps its values (numbers and keywords), because a step string also writes values; `(structure-only (steps …))` makes it a pure rhythm. A merge given a value that is not a fields map signals `fields-error`, whose message suggests `structure-only` or `as-field`.
 
@@ -294,7 +294,9 @@ These go into `docs/spec.md` (Time, scheduling and clocks; Transport) when the u
 | Plan | Contents | Needs the engine? |
 |---|---|---|
 | **P1. Core** | Rational time, spans, events with whole/part, `!>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
-| **P2. Pitch, harmony and timelines** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords, timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice, alignment operators (`land-on`, eduppu offsets, tihai and korvai), mini-notation | No |
+| **P2a. Scales and pitch** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords | No |
+| **P2b. Timelines** | Timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice | No |
+| **P2c. Alignment and bracket modifiers** | Alignment operators (`land-on`, eduppu offsets, tihai and korvai); modifiers inside `{ }` and `#{ }` (`*`, `/`, `@`, `?`, `(k,n)`, `!`; see the syntax design's amendment) in place of mini-notation strings | No |
 | **P3. Scores, MIDI files, interim sound** | Neutral score, SMF writer, interim engine renderer in seconds (live and offline), named players | Uses the current client only |
 | **P4. Notation** | Notation model, quantiser, MusicXML and LilyPond writers with microtonal accidentals | No |
 | **P5. Engine integration** | After engine plan 5: timelines on engine clocks with loop regions, beat scheduling, step-sequencer interplay, live MIDI when available | Yes |
@@ -303,7 +305,7 @@ These go into `docs/spec.md` (Time, scheduling and clocks; Transport) when the u
 
 - Internal representations (struct layouts, map implementation) within the garbage constraint.
 - Operator and function names, except where fixed above (`!>` and the other `!` operators, `play-pattern`, `locate`, the query names).
-- The exact chord-symbol grammar and mini-notation details beyond the listed subset.
+- The exact chord-symbol grammar beyond the listed subset.
 - LilyPond and MusicXML formatting details, and which extended accidental sets to support beyond quarter-tones.
 - Checkpoint spacing for stateful generators.
 
