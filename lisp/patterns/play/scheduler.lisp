@@ -155,9 +155,6 @@ instrument is built again, and a success clears the :FAILED mark."
 (defmethod backend-now ((b checked-backend))
   (clock-seconds (backend-now (scheduler-backend (checked-scheduler b)))))
 
-(defmethod backend-build ((b checked-backend) instrument)
-  (ensure-built (checked-scheduler b) instrument))
-
 (defmethod backend-note ((b checked-backend) instrument args onset end)
   (let ((s (checked-scheduler b)))
     (ensure-built s instrument)
