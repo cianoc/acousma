@@ -81,6 +81,55 @@
   - Set the order line to `P1 → P1b → P1c → P2 → S1 → P3 → P4 → S2 → S3 → P5`.
 - [ ] **Step 4: Commit:** `docs: P1c spec edits and roadmap row`.
 
+### Task 1b: Skip ahead after a stall
+
+Added 2026-12-12 at the user's request, after the P1b final-review fixes. Proposal C was approved 2026-12-12.
+
+**Files:**
+- Modify: `lisp/patterns/play/scheduler.lisp` (`scheduler-step`), `lisp/patterns/play/api.lisp` (`late-count`, `reset-late-count`)
+- Modify: `docs/superpowers/specs/2026-12-05-patterns-design.md` (Proposal C, in "Live use")
+- Test: `lisp/patterns/play/tests/scheduler-tests.lisp`, or the file that holds the dropped-note tests
+- Measure: `lisp/patterns/play/measure.lisp`, plus a `test.sh` mode
+
+**Interfaces:**
+- **`+stall-lookaheads+` = 4.** A step whose horizon is more than 4 × `*lookahead*` (0.8 s at the default 1/5) before its clock reading is a stall.
+- **A stall step:**
+  - sets the horizon to the beat at that reading, on the same transport (beat 0 doesn't move), and renders `[that beat, beat(now + lookahead))` as usual;
+  - never queries `[old horizon, that beat)`;
+  - adds the skipped span to the scheduler's stall totals: beats, and seconds through the transport;
+  - logs one line through the scheduler's log, keyed `(:scheduler :stall)`: `stalled ~,1F s; skipped beats ~A–~A`;
+  - counts no note in the skipped span as dropped or late;
+  - still performs pending swaps whose swap beat is before the window's end, as now.
+- **`late-count`** returns six values: the current four, then `STALLED-BEATS` (a rational) and `STALLED-SECONDS` (a real).
+- **`reset-late-count`** zeroes both new values.
+
+- [ ] **Step 1: Failing tests** (manual clock, recording backend, `(seq a b c d)` at the default tempo):
+  - **A 0.5 s gap** (under the threshold) still renders the whole gap. Its notes are counted as now: late, or dropped by the existing rule. No stall is logged.
+  - **A 10 s gap:**
+    - The next step sends no note whose onset is before the step's now.
+    - The first note sent is on the original beat grid; its beat is an integer multiple of the `seq`'s step from beat 0.
+    - DROPPED doesn't change.
+    - `STALLED-BEATS` equals the skipped span (20 beats at 120 bpm, minus the part of the horizon already sent).
+    - `STALLED-SECONDS` equals that span in seconds.
+    - Exactly one stall line is logged.
+  - **Two stalls** sum their totals.
+  - **`reset-late-count`** zeroes them.
+  - **A pending replacement** whose swap beat falls in the skipped span has taken over after the stall step.
+  - **The threshold boundary:**
+    - a gap of exactly 4 lookaheads is not a stall;
+    - one just over it is.
+- [ ] **Step 2: Run:** FAIL.
+- [ ] **Step 3: Implement.**
+  - The stall check happens under the scheduler lock, where the horizon is read.
+  - Update `scheduler-step`'s, `late-count`'s and `reset-late-count`'s docstrings and examples (`(0 0 0 NIL 0 0)`).
+  - Add Proposal C to the patterns design.
+- [ ] **Step 4: Measurement (report only, no assertion).**
+  - `test.sh measure-stall` plays a generator pattern (`(pmap … (walk …))` or `rand-at`, whatever the generator suite uses for a stepped generator) on the counting backend at two densities: 16 notes/s, and 1000 notes/s (the `measure-gc` density). A generator's catch-up cost grows with the notes in the gap.
+  - It advances a manual clock by 3600 s, then times the first `scheduler-step` and reports its seconds and bytes consed.
+  - Run both densities on the Mac and on the Linux VM, and put all four results in the PR.
+  - If a first window takes longer than one lookahead, list it in the PR as an open item, with the number and a suggestion for bounding it. Don't change the design.
+- [ ] **Step 5: Run** all suites, `engine` and `docs`. Commit.
+
 ### Task 2: The `!` operators; remove `<>` and `p+`/`p-`/`p*`/`p/`
 
 **Files:**
@@ -264,3 +313,7 @@
 **B. Rhythm values** (patterns design, "Rhythm inputs"):
 
 > The notes of `euclid` and `rhythm-tree` are empty fields maps by default (their `:value` key overrides it), so a rhythm takes its values from a merge: `(!> (euclid 3 8) (fields :freq 48))`. `steps` keeps its values (numbers and keywords), because a step string also writes values; `(structure-only (steps …))` makes it a pure rhythm. A merge given a value that is not a fields map signals `fields-error`, whose message suggests `structure-only` or `as-field`.
+
+**C. Stalls** (patterns design, "Live use"; added 2026-12-12):
+
+> If the scheduler finds itself more than four lookaheads behind its clock (0.8 s at the default lookahead of 1/5 s), as after the computer sleeps or a pattern function stops in the debugger, it skips ahead: it resumes from now on the same beat grid, so every player stays in phase, and it does not query the missed span. Every note in that span would be dropped anyway, since it is more than a lookahead late. It logs one line (`stalled X s; skipped beats A–B`) and adds the span, in beats and in seconds, to the stall totals of `late-count`; no note in it counts as late or dropped. Below the threshold, nothing is skipped, and the late and dropped counts stay exact. A generator still steps through the skipped beats when it is next queried, because its state depends on every step.
