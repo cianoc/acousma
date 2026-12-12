@@ -4,4 +4,13 @@
    ;; conditions
    #:scale-error #:scale-error-detail #:scale-error-value
    #:pitch-error #:pitch-error-pitch #:pitch-error-missing
-   #:scala-error #:scala-error-file #:scala-error-line))
+   #:scala-error #:scala-error-file #:scala-error-line
+   ;; tunings
+   #:ratio->cents #:cents->ratio
+   #:tuning #:tuning-p #:make-tuning #:tuning-name #:tuning-description
+   #:tuning-steps #:tuning-period #:tuning-edo #:tuning-size
+   #:tuning-step-cents #:tuning-step-ratio #:find-tuning #:register-tuning
+   ;; Scala files
+   #:read-scl #:write-scl #:read-kbm
+   #:kbm #:kbm-p #:kbm-size #:kbm-first-key #:kbm-last-key #:kbm-middle-key
+   #:kbm-reference-key #:kbm-reference-freq #:kbm-period-degree #:kbm-mapping))

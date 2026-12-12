@@ -8,7 +8,10 @@
   :pathname "scales/"
   :serial t
   :components ((:file "package")
-               (:file "conditions"))
+               (:file "conditions")
+               (:file "ratio")
+               (:file "tuning")
+               (:file "scala"))
   :in-order-to ((test-op (test-op "nami-scales/tests"))))
 
 (defsystem "nami-scales/tests"
@@ -18,7 +21,9 @@
   :pathname "scales/tests/"
   :serial t
   :components ((:file "package")
-               (:file "condition-tests"))
+               (:file "condition-tests")
+               (:file "tuning-tests")
+               (:file "scala-tests"))
   :perform (test-op (o c)
              (let ((report (uiop:symbol-call :parachute :test :nami-scales/tests)))
                (unless (eq (uiop:symbol-call :parachute :status report) :passed)
