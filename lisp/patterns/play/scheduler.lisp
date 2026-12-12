@@ -219,10 +219,12 @@ default 1/5) before its clock reading is a stall (the computer slept, or a
 pattern function stopped in the debugger): it skips ahead. The horizon moves to
 the beat at that reading, on the same transport, so every player stays on its
 beat grid, and the window from there is rendered as usual; the skipped span is
-never queried, and none of its notes counts as late or dropped. The span is
-added to the stall totals that LATE-COUNT returns, in beats and in seconds,
-and one line, \"stalled X s; skipped beats A–B\", is logged under the key
-(:SCHEDULER :STALL). A replacement whose swap beat falls in the span has taken
+never queried (every note in it would be dropped, or sent late, anyway), and
+none of its notes counts as late or dropped. The span is added to the stall
+totals that LATE-COUNT returns, in beats and in seconds, and one line,
+\"stalled X s; skipped beats A–B\", is logged under the key (:SCHEDULER
+:STALL); the line is rate-limited like other log lines, but the totals stay
+exact. A replacement whose swap beat falls in the span has taken
 over after the step. Errors in patterns, events or the backend are logged;
 ENGINE-GONE is signalled. Returns the number of notes sent, the window's start
 and its end (the new horizon).

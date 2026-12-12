@@ -305,8 +305,9 @@ plus one callback period). A note exactly one
 STALLED-SECONDS (a real), the spans the scheduler skipped after stalls,
 summed: when a step finds the first beat not yet sent more than four
 lookaheads behind the clock (the computer slept, say), it resumes from now on
-the same beat grid without querying the missed span, logs one line, and adds
-the span here; no note in it counts as LATE or DROPPED. The values of a
+the same beat grid without querying the missed span, whose notes would be
+dropped, or sent late, anyway; it logs one line, rate-limited, and adds the
+span here, exactly; no note in it counts as LATE or DROPPED. The values of a
 stopped scheduler stay readable until a new one starts.
 
 Examples:
