@@ -50,24 +50,65 @@ events:
 => (0 3/2 3)
 ```
 
+The `!` operators merge two patterns. The `!` marks the side whose rhythm is
+kept, so `!>` keeps the left rhythm and lets the right fields win; `>!` keeps
+the right rhythm, and `!>!` keeps both. The same exist for `+`, `-`, `*`,
+`/` and `%` (`!+`, `+!`, `!+!`, and so on). `euclid` and `rhythm-tree` notes are
+empty `fields` maps, so a rhythm takes its values by merging:
+
+```lisp
+(mapcar #'event-value (query (!> (euclid 3 8) (fields :freq 48)) 0 4))
+=> (#<FIELDS :FREQ 48> #<FIELDS :FREQ 48> #<FIELDS :FREQ 48>)
+```
+
+A list in a value position is a tuple, which plays as a chord, and a list that
+holds patterns is a stack. A vector stays one value; `nami-play` rejects a
+vector field until the engine takes array parameters.
+
+```lisp
+(mapcar #'event-value (query (seq (list 60 64 67) 72) 0 4))
+=> (#<TUPLE 60 64 67> 72)
+```
+
 To play, boot the engine, define a synth, and give `play-pattern` a name and a
 pattern whose values are `fields` maps with an `:instrument`. The getting
 started guide walks through this, and through `render-pattern` for offline
 renders.
 
+## Shorter syntax
+
+`nami-syntax` is an optional system with a readtable for the common forms.
+Load it after `nami-patterns` and opt in with `in-readtable`; nothing else
+depends on it, and every form has a plain equivalent.
+
+```lisp
+(named-readtables:in-readtable nami-syntax:syntax)
+(mapcar #'event-value (query {60 _ [64 67]} 0 4))
+=> (60 #<TUPLE 64 67>)
+```
+
+- `[a b]` reads as `(list a b)`: a chord, or a stack if it holds patterns.
+- `{a b}` reads as `(seq a b)`, and `#{a b}` as `(cat a b)`.
+- `_` at the top level of braces is silence. `{}` is silence too.
+
+A vector `#(a b)` is not a list: it stays one value. SLIME and Sly pick up the
+readtable from the `in-readtable` form. Paredit and smartparens pair `{ }` and
+`[ ]`.
+
 ## Tests
 
 From the repository root:
 
-    lisp/patterns/test.sh            # nami-patterns and nami-play, no engine
+    lisp/patterns/test.sh            # nami-patterns, nami-play and nami-syntax, no engine
     lisp/patterns/test.sh engine     # tests that boot the engine
     lisp/patterns/test.sh docs       # regenerate docs/reference
 
 ## Documentation
 
-- [Getting started](../../docs/guides/getting-started.md): play a pattern, change it while it plays, stop it and render it to a file.
+- [Getting started](../../docs/guides/getting-started.md): play a pattern, change it while it plays, stop it, play a passage once and render it to a file.
 - [nami-patterns reference](../../docs/reference/nami-patterns.md)
 - [nami-play reference](../../docs/reference/nami-play.md)
+- [nami-syntax reference](../../docs/reference/nami-syntax.md)
 
 ## Status
 

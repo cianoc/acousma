@@ -90,6 +90,43 @@ between two beats:
 => (0 1 2 3)
 ```
 
+## Shorter syntax
+
+The `nami-syntax` system adds brackets for the common forms. It is optional;
+every form has a plain equivalent. Load it, then opt in with `in-readtable`
+(the guide's runner loads it for you):
+
+```lisp no-run
+(asdf:load-asd (merge-pathnames "lisp/patterns/nami-syntax.asd" (uiop:getcwd)))
+(ql:quickload :nami-syntax)
+```
+
+```lisp
+(named-readtables:in-readtable nami-syntax:syntax)
+```
+
+From here on the blocks use it: `{a b c}` reads as `(seq a b c)`, `#{a b}` as
+`(cat a b)`, and `[a b]` as `(list a b)`. A list in a value position is a
+tuple, which plays as a chord, and a list that holds patterns is a stack. A
+`_` at the top level of braces is silence. Here is the tune again:
+
+```lisp
+(defparameter *tune*
+  (!> (as-field :freq {220 330 440 330})
+      (fields :instrument 'sine-tone :amp 1/4)))
+```
+
+```lisp
+(mapcar #'event-part-start (query *tune* 0 4))
+=> (0 1 2 3)
+```
+
+A vector is not a list: it stays one value, and `nami-play` rejects a vector
+field until the engine takes array parameters.
+
+SLIME and Sly pick up the readtable from the `in-readtable` form. Paredit and
+smartparens pair `{ }` and `[ ]`.
+
 ## Play it
 
 `play-pattern` takes a name for the player and a pattern. It starts the
@@ -117,7 +154,7 @@ the old version plays out its cycle and no note is played by both:
 
 ```lisp
 (play-pattern 'lead
-              (!> (as-field :freq (seq 220 330 440 550 660 550 440 330))
+              (!> (as-field :freq {220 330 440 550 660 550 440 330})
                   (fields :instrument 'sine-tone :amp 1/4)))
 => :SCHEDULED
 ```
@@ -133,7 +170,7 @@ are then `:kept`, `nil` and the condition. Here `as-field` is given a string
 where it needs a keyword:
 
 ```lisp
-(nth-value 0 (play-pattern 'lead (as-field "freq" (seq 220 330))))
+(nth-value 0 (play-pattern 'lead (as-field "freq" {220 330})))
 => :KEPT
 ```
 
@@ -160,6 +197,42 @@ Notes already sent to the engine end with their own frees, so the last notes
 finish rather than cut off. The scheduler keeps running with no players;
 `(shutdown-scheduler)` stops it, and `(engine:quit engine:*server*)` stops the
 engine.
+
+## Rhythms and passages
+
+`euclid` makes a rhythm: its notes are empty `fields` maps, so you merge the
+values in with `!>`. The `!` marks the side whose rhythm is kept, so here the
+rhythm is `euclid`'s and the fields come from the right. `[ ]` in a value
+position is a chord:
+
+```lisp
+(defparameter *hits*
+  (!> (euclid 3 8)
+      (fields :instrument 'sine-tone :freq [110 165] :amp 1/8)))
+```
+
+```lisp
+(mapcar #'event-part-start (query *hits* 0 4))
+=> (0 3/2 3)
+```
+
+A pattern repeats for ever. `passage` gives it a length, and a passage plays
+once. `play-pattern` starts a passage at its beat 0 at the swap beat
+(`:from-start` is true by default for a passage), so it plays from its
+beginning whenever you play it, and then ends:
+
+```lisp
+(play-pattern 'hits (passage *hits* 4))
+=> :SCHEDULED
+```
+
+```lisp
+(stop-pattern 'hits)
+=> NIL
+```
+
+Pass `:from-start t` to play a repeating pattern from its beginning too, and
+`:from-start nil` to keep a passage in phase with the other players.
 
 ## Render to a file
 
@@ -211,6 +284,7 @@ writes no file.
   sent late, and the other players' controls.
 - [nami-patterns reference](../reference/nami-patterns.md): the combinators for
   rhythm, randomness and transformation, such as `euclid`, `every-n`, `rev`,
-  `sometimes` and `off`.
+  `sometimes` and `off`, and the `!` operators.
+- [nami-syntax reference](../reference/nami-syntax.md): the readtable.
 - Events in this version carry numeric field values only (frequencies, not note
   names), at a fixed tempo with a 4-beat cycle.

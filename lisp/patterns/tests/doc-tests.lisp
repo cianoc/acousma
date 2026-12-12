@@ -17,6 +17,9 @@
 ;;; The README's lisp blocks need no engine, so they run here.
 (define-test readme-examples
   :parent nami-patterns/tests
+  ;; the README's syntax section reads under the nami-syntax readtable; the
+  ;; system is not a dependency of anything, so load it here
+  (asdf:load-system :nami-syntax)
   (is equal '()
       (uiop:symbol-call :nami-patterns/doc-tools :run-guide-examples
                         (asdf:system-relative-pathname :nami-patterns "README.md"))))
