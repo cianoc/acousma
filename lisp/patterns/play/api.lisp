@@ -32,46 +32,60 @@ logged and not sent until a later PLAY-PATTERN builds it."
         (log-error (scheduler-log scheduler)
                    (list nil (type-of c) (princ-to-string c)) c)))))
 
-(defun play-on (scheduler name pattern &key (seed 0) launch)
+(defun passage-pattern-p (pattern)
+  "True when PATTERN is a passage: a pattern whose meta holds a :LENGTH."
+  (and (pattern-p pattern) (getf (pattern-meta pattern) :length) t))
+
+(defun play-on (scheduler name pattern &key (seed 0) (from-start :default) launch)
   "PLAY-PATTERN's work on SCHEDULER, and the only way a player is added or
 replaced live (the tests drive it on a manual scheduler). The trial runs
 outside the scheduler's lock, so a slow trial never stalls the loop and a
-pattern function may call the public API. The trial's instruments are built before the player is
-published, so the scheduler thread does not build them at the same time.
-The swap beat is the boundary the trial assumed, or a later one if the
-horizon has passed it meanwhile. When LAUNCH, the scheduler's thread is
-started, but only if the trial succeeded and no scheduler became active
-during the trial (a pattern function may itself call PLAY-PATTERN, which
-starts one): then the player goes to that scheduler instead, and SCHEDULER,
-never launched, is dropped with no hook installed and no thread. Returns
-PLAY-PATTERN's values."
-  (let* ((context (make-context :seed seed))
-         (log (scheduler-log scheduler))
-         (start (with-scheduler-lock (scheduler)
-                  (next-boundary (scheduler-horizon scheduler))))
-         (events (handler-case (trial-player pattern start context)
-                   (contained-error (c)
-                     (log-error log (list name (type-of c) (princ-to-string c)) c
-                                :player name)
-                     (return-from play-on (values :kept nil c))))))
-    (when launch
-      ;; Checked under the API lock, which PLAY-PATTERN holds until the launch,
-      ;; so no other scheduler can start in between.
-      (let ((running (sb-thread:with-recursive-lock (*api-lock*)
-                       (active-scheduler))))
-        (when running
-          (setf scheduler running
-                launch nil))))
-    (build-instruments scheduler (trial-instruments events))
-    (let ((swap (with-scheduler-lock (scheduler)
-                  (publish-player (scheduler-players scheduler) name pattern
-                                  (max start (next-boundary (scheduler-horizon scheduler)))
-                                  context))))
-      (when launch
-        (launch-scheduler scheduler))
-      (values :scheduled swap))))
+pattern function may call the public API. The trial's instruments are built
+before the player is published, so the scheduler thread does not build them
+at the same time. The swap beat is the boundary the trial assumed, or a later
+one if the horizon has passed it meanwhile. FROM-START (:DEFAULT means T for
+a passage) plays PATTERN shifted so that its beat 0 is the swap beat: the
+trial queries it shifted to the boundary it assumes, and the player gets it
+shifted to the swap beat actually used, chosen under the scheduler's lock at
+publication. When LAUNCH, the scheduler's thread is started, but only if the
+trial succeeded and no scheduler became active during the trial (a pattern
+function may itself call PLAY-PATTERN, which starts one): then the player goes
+to that scheduler instead, and SCHEDULER, never launched, is dropped with no
+hook installed and no thread. Returns PLAY-PATTERN's values."
+  (let* ((from-start (if (eq from-start :default)
+                         (passage-pattern-p pattern)
+                         from-start))
+         (context (make-context :seed seed))
+         (log (scheduler-log scheduler)))
+    (flet ((placed (beat)
+             ;; SHIFT queries PATTERN at beat - BEAT, so its own cycles,
+             ;; passes and random values count from BEAT.
+             (if from-start (shift beat pattern) pattern)))
+      (let* ((start (with-scheduler-lock (scheduler)
+                      (next-boundary (scheduler-horizon scheduler))))
+             (events (handler-case (trial-player (placed start) start context)
+                       (contained-error (c)
+                         (log-error log (list name (type-of c) (princ-to-string c)) c
+                                    :player name)
+                         (return-from play-on (values :kept nil c))))))
+        (when launch
+          ;; Checked under the API lock, which PLAY-PATTERN holds until the
+          ;; launch, so no other scheduler can start in between.
+          (let ((running (sb-thread:with-recursive-lock (*api-lock*)
+                           (active-scheduler))))
+            (when running
+              (setf scheduler running
+                    launch nil))))
+        (build-instruments scheduler (trial-instruments events))
+        (let ((swap (with-scheduler-lock (scheduler)
+                      (let ((swap (max start (next-boundary (scheduler-horizon scheduler)))))
+                        (publish-player (scheduler-players scheduler) name (placed swap)
+                                        swap context)))))
+          (when launch
+            (launch-scheduler scheduler))
+          (values :scheduled swap))))))
 
-(defun play-pattern (name pattern &key (seed 0))
+(defun play-pattern (name pattern &key (seed 0) (from-start :default))
   "Plays PATTERN as player NAME, from the first cycle boundary (a multiple of
 +CYCLE+ beats) not yet sent; a player already named NAME is replaced there,
 so no onset is played by both versions. SEED is the integer seed of the
@@ -101,13 +115,28 @@ the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
 the instrument builds it again, so after fixing a synthdef, play the pattern
 again.
 
+FROM-START T places PATTERN's beat 0 at the swap beat, so it plays from its
+beginning whenever it is played, and its cycle and pass numbers (and so its
+seeded random choices) count from there. With FROM-START NIL, PATTERN keeps
+absolute beats from the scheduler's start, so players stay in phase with each
+other. The default, :DEFAULT, is T for a passage (a pattern with a length; see
+PASSAGE) and NIL otherwise: a passage plays once from the swap and ends, and a
+cyclic pattern keeps its phase. The swap beat is the one actually used: when
+the scheduler has sent past the trial's boundary, PATTERN's beat 0 is the
+later beat, and the trial queried it placed at the boundary it assumed.
+
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
 that note is skipped.
 
 The engine example boots a :NULL engine (no audio device) and plays a tone;
-a new scheduler's first swap beat is 0. The plain one first stops any
-scheduler, then shows the error with no engine.
+a new scheduler's first swap beat is 0. The first plain one stops any
+scheduler, then shows the error with no engine. The second defines a
+synthdef (on the Lisp side only) and plays a passage on a scheduler stepped
+by hand with a recording backend (no engine): at 120 bpm beat B is at
+1/5 + B/2 s. The scheduler has sent up to beat 2 when the passage is played,
+so the swap is at beat 4, and the passage's notes, on its beats 0 and 2,
+sound at beats 4 and 6.
 
 Examples (engine):
   (progn
@@ -126,13 +155,31 @@ Examples:
     (shutdown-scheduler)
     (handler-case (play-pattern 'lead (fields :instrument 'sine :freq 440))
       (play-error () :no-engine)))
-  => :NO-ENGINE"
+  => :NO-ENGINE
+  (progn
+    (engine:defsynth from-start-doc-tone ((freq 440))
+      (out 0 (* 1/4 (sin-osc freq))))
+    (let* ((backend (make-recording-backend))
+           (s (nami-play::make-scheduler
+               backend :log (make-rate-limited-log :stream (make-broadcast-stream))))
+           (nami-play::*scheduler* s)
+           (tone (fields :instrument 'from-start-doc-tone :freq 440)))
+      (flet ((run-to (seconds)
+               (loop for now from (backend-now backend) to seconds by 1/10
+                     do (setf (backend-now backend) now)
+                        (nami-play::scheduler-step s))))
+        (run-to 1)
+        (let ((played (multiple-value-list
+                       (play-pattern 'intro (passage (seq tone tone) 4)))))
+          (run-to 5)
+          (list played (mapcar #'third (recording-notes backend)))))))
+  => ((:SCHEDULED 4) (11/5 16/5))"
   (sb-thread:with-recursive-lock (*api-lock*)
     ;; A new scheduler runs the trial and the builds with horizon 0 before its
     ;; thread starts, so the first player starts at beat 0.
     (let ((running (active-scheduler)))
       (cond (running
-             (play-on running name pattern :seed seed))
+             (play-on running name pattern :seed seed :from-start from-start))
             (*in-scheduler-thread*
              ;; A pattern function in a scheduler thread that is stopping:
              ;; starting a scheduler here would outlive the shutdown.
@@ -144,7 +191,8 @@ Examples:
                          (list name 'play-error :in-scheduler-thread) c name)
                (values :kept nil c)))
             (t
-             (play-on (engine-scheduler) name pattern :seed seed :launch t))))))
+             (play-on (engine-scheduler) name pattern :seed seed :from-start from-start
+                      :launch t))))))
 
 (defun stop-pattern (name)
   "Stops player NAME: it renders nothing from the next window not yet sent.

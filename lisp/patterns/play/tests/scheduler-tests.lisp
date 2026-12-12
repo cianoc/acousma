@@ -1010,3 +1010,123 @@ that reaches it."))
       (loop for now from 21/10 to 5 by 1/10 do (step-at s backend now))
       (true (plusp (count 'inst-a (note-instruments backend))))
       (is = 2 (count 'inst-a (build-attempts backend))))))
+
+;;; PLAY-PATTERN :FROM-START. At 120 bpm with the lookahead 1/5 s, beat B is
+;;; at 1/5 + B/2 s, and a step at now T renders up to beat 2T. Stepping every
+;;; 1/10 s sends every note on time.
+
+(defun step-through (s backend from to)
+  "Steps S at every 1/10 s from FROM to TO seconds."
+  (loop for now from from to to by 1/10
+        do (step-at s backend now)))
+
+(defun onset-beats (s backend)
+  "The onsets sent, in beats."
+  (mapcar (lambda (onset) (seconds->beat (nami-play::scheduler-transport s) onset))
+          (onsets backend)))
+
+(defun two-tones (&optional (base 1))
+  "A passage of four beats: tone BASE on beat 0, tone BASE + 1 on beat 2."
+  (nami-patterns:passage (nami-patterns:seq (tone base) (tone (+ base 1))) 4))
+
+(defun alternating ()
+  "A cyclic pattern that tells its cycles apart: in an even cycle tones 1
+and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
+  (nami-patterns:cat (nami-patterns:seq (tone 1) (tone 2))
+                     (nami-patterns:seq (tone 3) (tone 4))))
+
+(define-test from-start-passage
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      (is = 9 (nami-play::scheduler-horizon s))
+      ;; A passage plays from its start by default, at the swap beat.
+      (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'p (two-tones))))
+      (step-through s backend 46/10 12)
+      (is equal '(12 14) (onset-beats s backend))
+      (is equal '(1 2) (freqs backend)))))
+
+(define-test from-start-nil-passage
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (step-through s backend 0 9/2)
+      ;; With absolute beats, the passage lies in [0, 4), long sent.
+      (is equal '(:scheduled 12)
+          (multiple-value-list (play-pattern 'p (two-tones) :from-start nil)))
+      (step-through s backend 46/10 12)
+      (is equal '() (onsets backend)))))
+
+(define-test from-start-cyclic
+  :parent nami-play/tests
+  (flet ((run (&rest args)
+           (let ((backend (make-recording-backend)))
+             (with-scheduler (s backend :lookahead 1/5)
+               (step-through s backend 0 9/2)
+               (is equal '(:scheduled 12)
+                   (multiple-value-list (apply #'play-pattern 'p (alternating) args)))
+               (step-through s backend 46/10 10)
+               (is equal '(12 14 16 18) (onset-beats s backend))
+               (freqs backend)))))
+    ;; By default a cyclic pattern keeps absolute beats: beat 12 is its cycle
+    ;; 3, an odd one, in phase with any other player.
+    (is equal '(3 4 1 2) (run))
+    (is equal '(3 4 1 2) (run :from-start nil))
+    ;; From start, its cycle 0 is at the swap.
+    (is equal '(1 2 3 4) (run :from-start t))))
+
+(define-test from-start-replacement-after-the-boundary
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend)))
+    (with-scheduler (s backend :lookahead 1/5)
+      (is equal '(:scheduled 0) (multiple-value-list (play-pattern 'p (two-tones))))
+      (step-through s backend 0 1/2)
+      (is = 1 (nami-play::scheduler-horizon s))
+      ;; The trial assumes the boundary at beat 4, but the scheduler sends up
+      ;; to beat 5 while it runs: the swap is at beat 8, and the new passage's
+      ;; beat 0 is there, not at 4.
+      (let* ((stepped nil)
+             (next (nami-patterns:passage
+                    (nami-patterns:pmap (lambda (x)
+                                          (unless stepped
+                                            (setf stepped t)
+                                            (step-through s backend 6/10 5/2))
+                                          x)
+                                        (nami-patterns:seq (tone 3) (tone 4)))
+                    4)))
+        (is equal '(:scheduled 8) (multiple-value-list (play-pattern 'p next)))
+        (true stepped)
+        (is = 5 (nami-play::scheduler-horizon s)))
+      (step-through s backend 26/10 8)
+      (is equal '(0 2 8 10) (onset-beats s backend))
+      (is equal '(1 2 3 4) (freqs backend)))))
+
+(define-test from-start-seeded-replay
+  :parent nami-play/tests
+  (let ((backend (make-recording-backend))
+        (r (nami-patterns:pmap #'tone (nami-patterns:segment 4 (nami-patterns:irand 1000)))))
+    (with-scheduler (s backend :lookahead 1/5)
+      ;; Played from start at beat 0, then stopped after its first cycle.
+      (is equal '(:scheduled 0)
+          (multiple-value-list (play-pattern 'r r :seed 3 :from-start t)))
+      (step-through s backend 0 2)
+      (stop-pattern 'r)
+      (step-through s backend 21/10 4)
+      ;; Played again from start: the swap is at beat 8, its cycle 0.
+      (is equal '(:scheduled 8)
+          (multiple-value-list (play-pattern 'r r :seed 3 :from-start t)))
+      (step-through s backend 41/10 6)
+      ;; Then with absolute beats, at beat 12, its cycle 3.
+      (is equal '(:scheduled 12)
+          (multiple-value-list (play-pattern 'r r :seed 3 :from-start nil)))
+      (step-through s backend 61/10 8)
+      (is equal '(0 1 2 3 8 9 10 11 12 13 14 15) (onset-beats s backend))
+      (let* ((f (freqs backend))
+             (first-play (subseq f 0 4))
+             (replay (subseq f 4 8))
+             (absolute (subseq f 8 12)))
+        ;; The same random values both times from start.
+        (is equal first-play replay)
+        ;; A control: at absolute beats the values differ.
+        (isnt equal first-play absolute)))))
