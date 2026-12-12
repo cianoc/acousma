@@ -1,10 +1,10 @@
-;;;; Nami play: the minimal player for nami-patterns, on the Acousma engine client.
+;;;; Nami play: the minimal player for nami-patterns, on the Nami engine client.
 
 (defsystem "nami-play"
-  :description "Nami play: plays nami-patterns patterns on the Acousma engine."
+  :description "Nami play: plays nami-patterns patterns on the Nami engine."
   :version "0.1.0"
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-patterns" "acousma" "cffi") ; engine client name
+  :depends-on ("nami-patterns" "nami-engine" "cffi") ; engine client name
   :pathname "play/"
   :serial t
   :components ((:file "package")
@@ -41,7 +41,7 @@
 
 (defsystem "nami-play/engine-tests"
   :description "Parachute tests for nami-play that boot the engine (they need
-build/acousma-engine and the client library: make engine client)."
+build/nami-engine and the client library: make engine client)."
   :license "GPL-3.0-or-later"
   :depends-on ("nami-play/tests" "nami-play/measure" "parachute")
   :pathname "play/tests/"

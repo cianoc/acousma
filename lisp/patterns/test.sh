@@ -29,7 +29,7 @@ fi
 cd "$root" || exit 1
 need_engine() {
   case $(uname -s) in Darwin) ext=dylib ;; *) ext=so ;; esac
-  for f in build/acousma-engine "build/libacousma_client.$ext"; do
+  for f in build/nami-engine "build/libnami_client.$ext"; do
     if [ ! -e "$f" ]; then
       echo "missing $f: run 'make engine client' first." >&2
       exit 1
@@ -69,5 +69,5 @@ fi
 exec "$SBCL" --noinform --non-interactive \
   --eval '(require :asdf)' \
   --eval '(let ((s (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname)))) (when (and (probe-file s) (not (find-package :ql))) (load s)))' \
-  --eval '(handler-bind ((error (lambda (c) (format *error-output* "~&ERROR: ~A~%" c) (sb-ext:exit :code 1 :abort t)))) (dolist (f (list "lisp/acousma.asd" "lisp/patterns/nami-patterns.asd" "lisp/patterns/nami-play.asd" "lisp/patterns/nami-syntax.asd")) (asdf:load-asd (merge-pathnames f (uiop:getcwd)))))' \
+  --eval '(handler-bind ((error (lambda (c) (format *error-output* "~&ERROR: ~A~%" c) (sb-ext:exit :code 1 :abort t)))) (dolist (f (list "lisp/nami-engine.asd" "lisp/patterns/nami-patterns.asd" "lisp/patterns/nami-play.asd" "lisp/patterns/nami-syntax.asd")) (asdf:load-asd (merge-pathnames f (uiop:getcwd)))))' \
   --eval "(handler-bind ((error (lambda (c) (format *error-output* \"~&ERROR: ~A~%\" c) (sb-ext:exit :code 1 :abort t)))) $form)"
