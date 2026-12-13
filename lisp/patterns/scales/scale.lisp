@@ -59,13 +59,17 @@ Examples:
 (scale-reference-freq (find-scale :12-edo-a440))
 => 440.0d0")
 
+(defun octave-period-p (tuning)
+  "True when TUNING's period is an octave: 2/1, or 1200 cents within 1e-3."
+  (< (abs (- (step-value-cents (tuning-period tuning)) 1200)) 1d-3))
+
 (defun default-naming (tuning)
   "Fifths naming for an equal division (ups allowed unless 12) or any
 12-step tuning (named as 12-EDO, no ups); none otherwise."
   (let ((edo (tuning-edo tuning))
         (n (tuning-size tuning)))
-    (cond ((and edo (eql (tuning-period tuning) 2) (/= n 12)) (fifths-naming n))
-          ((and edo (eql (tuning-period tuning) 2)) (fifths-naming 12 :ups nil))
+    (cond ((and edo (octave-period-p tuning) (/= n 12)) (fifths-naming n))
+          ((and edo (octave-period-p tuning)) (fifths-naming 12 :ups nil))
           ((= n 12) (fifths-naming 12 :fifth 7 :ups nil))
           (t nil))))
 
@@ -185,10 +189,13 @@ Examples:
 
 ;;; Keyboard mappings
 
-(defun kbm-key-step (kbm key)
-  "Return the step that the integer KEY plays under KBM, counted so that the
-middle key is its own number (step = middle key + degree), or nil when KEY is
-unmapped (outside the first and last keys, or an x entry).
+(defun kbm-key-step (kbm key tuning)
+  "Return the step of TUNING (a tuning or its name) that the integer KEY plays
+under KBM, or nil when KEY is unmapped (outside the first and last keys, or an
+x entry). As in Scala, the middle key plays the tuning's first step (1/1): it
+is the step at or below the middle key's number that is a whole number of
+periods, so in a 12-step tuning a middle key of 60 is step 60, and in a 7-step
+one step 56.
 
 Examples:
 (kbm-key-step (read-kbm (make-string-input-stream \"0
@@ -198,16 +205,18 @@ Examples:
 69
 440
 12
-\")) 64)
+\")) 64 :12-edo)
 => 64"
   (when (and (<= (kbm-first-key kbm) key (kbm-last-key kbm)))
-    (let ((rel (- key (kbm-middle-key kbm))))
+    (let* ((n (tuning-size (find-tuning tuning)))
+           (base (* n (floor (kbm-middle-key kbm) n)))
+           (rel (- key (kbm-middle-key kbm))))
       (if (zerop (kbm-size kbm))
-          (+ (kbm-middle-key kbm) rel)
+          (+ base rel)
           (multiple-value-bind (rep idx) (floor rel (kbm-size kbm))
             (let ((degree (svref (kbm-mapping kbm) idx)))
               (when degree
-                (+ (kbm-middle-key kbm) (* rep (kbm-period-degree kbm)) degree))))))))
+                (+ base (* rep (kbm-period-degree kbm)) degree))))))))
 
 (defun scale-from-kbm (tuning kbm &key name)
   "Return a SCALE on TUNING whose reference is the KBM's reference key at its
@@ -224,7 +233,7 @@ Examples:
 12
 \"))) 57)
 => 220.0d0"
-  (let ((step (kbm-key-step kbm (kbm-reference-key kbm))))
+  (let ((step (kbm-key-step kbm (kbm-reference-key kbm) tuning)))
     (unless step
       (error 'scala-error :detail "the reference key is unmapped" :value (kbm-reference-key kbm)))
     (make-scale tuning :reference-step step :reference-freq (kbm-reference-freq kbm) :name name)))

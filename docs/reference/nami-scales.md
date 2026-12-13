@@ -292,11 +292,14 @@ x
 
 ### kbm-key-step
 
-`(kbm key)`
+`(kbm key tuning)`
 
-Return the step that the integer KEY plays under KBM, counted so that the
-middle key is its own number (step = middle key + degree), or nil when KEY is
-unmapped (outside the first and last keys, or an x entry).
+Return the step of TUNING (a tuning or its name) that the integer KEY plays
+under KBM, or nil when KEY is unmapped (outside the first and last keys, or an
+x entry). As in Scala, the middle key plays the tuning's first step (1/1): it
+is the step at or below the middle key's number that is a whole number of
+periods, so in a 12-step tuning a middle key of 60 is step 60, and in a 7-step
+one step 56.
 
 Examples:
 
@@ -308,7 +311,7 @@ Examples:
 69
 440
 12
-")) 64)
+")) 64 :12-edo)
 => 64
 ```
 

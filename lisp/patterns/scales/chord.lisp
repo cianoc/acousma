@@ -133,10 +133,10 @@ Examples:
                                   detail)))
 
 (defun read-spelling (s start symbol)
-  "A spelling (letter and + or -) in S from START: (values keyword end)."
+  "A spelling (letter, then + - ^ or v) in S from START: (values keyword end)."
   (unless (and (< start (length s)) (member (char s start) *letters*))
     (chord-error symbol "a chord root or bass starts with a letter from A to G" start))
-  (let ((end (or (position-if-not (lambda (c) (member c '(#\+ #\-))) s :start (1+ start))
+  (let ((end (or (position-if-not (lambda (c) (member c '(#\+ #\- #\^ #\V))) s :start (1+ start))
                  (length s))))
     (values (intern (subseq s start end) :keyword) end)))
 

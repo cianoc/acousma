@@ -75,8 +75,8 @@
   :parent nami-scales/tests
   (let ((k (read-kbm (make-string-input-stream
                       (format nil "12~%0~%127~%60~%69~%440~%12~%0~%x~%2~%3~%4~%5~%6~%7~%8~%9~%10~%11~%")))))
-    (is = 64 (kbm-key-step k 64))
-    (is eq nil (kbm-key-step k 61))
-    (is eq nil (kbm-key-step k 73))
-    (is = 48 (kbm-key-step k 48))
+    (is = 64 (kbm-key-step k 64 :12-edo))
+    (is eq nil (kbm-key-step k 61 :12-edo))
+    (is eq nil (kbm-key-step k 73 :12-edo))
+    (is = 48 (kbm-key-step k 48 :12-edo))
     (is = 440d0 (step-freq (scale-from-kbm :12-edo k) 69))))

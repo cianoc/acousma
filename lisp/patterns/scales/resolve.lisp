@@ -137,8 +137,13 @@ rational), or nil."
          (shift (* n (%chord-tone-octave pitch))))
     (+ shift
        (cond ((integerp which)
+              ;; each pass through the members starts a whole number of
+              ;; periods above the last, clear of the chord's top member
               (multiple-value-bind (q r) (floor (1- which) (length members))
-                (+ root (* q n) (member-offset scale (svref members r) pitch))))
+                (let ((span (* n (ceiling (1+ (loop for m across members
+                                                     maximize (member-offset scale m pitch)))
+                                          n))))
+                  (+ root (* q span) (member-offset scale (svref members r) pitch)))))
              ((eq which :bass)
               (let ((bass (or (chord-bass chord)
                               (missing pitch :function "this chord has no bass (it is not a slash chord)"))))

@@ -95,12 +95,13 @@ Examples:
            :value v)))
 
 (defun detect-edo (steps period-cents)
-  "N when the N STEPS are equal divisions of PERIOD-CENTS, within 1e-6 cents."
+  "N when the N STEPS are equal divisions of PERIOD-CENTS, within 1e-3 cents
+(Scala files commonly give cents to five or six decimals)."
   (let ((n (length steps)))
     (when (loop for i from 0 below n
                 always (< (abs (- (step-value-cents (svref steps i))
                                   (* i (/ period-cents n))))
-                          1d-6))
+                          1d-3))
       n)))
 
 (defun build-tuning (steps period &key name description)

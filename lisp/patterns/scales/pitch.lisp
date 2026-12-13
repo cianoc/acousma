@@ -77,8 +77,9 @@ Examples:
         (t (unless (integerp octave)
              (error 'pitch-error :pitch name :detail "an octave must be an integer"
                                  :value octave))
-           (unless (keywordp name)
-             (error 'pitch-error :pitch name :detail "a spelling is a keyword such as :c"))
+           (unless (and (keywordp name) (notany #'digit-char-p (symbol-name name)))
+             (error 'pitch-error :pitch name
+                                 :detail "a spelling is a keyword such as :c, with no octave"))
            ;; validate the spelling by parsing it with a placeholder octave
            (parse-note (intern (format nil "~A0" (symbol-name name)) :keyword))
            (%make-note (symbol-name name) octave))))

@@ -19,6 +19,6 @@ Examples:
   (let ((scale (find-scale scale))
         (table (make-array keys :element-type 'double-float :initial-element 0d0)))
     (dotimes (k keys table)
-      (let ((step (if kbm (kbm-key-step kbm k) k)))
+      (let ((step (if kbm (kbm-key-step kbm k (scale-tuning scale)) k)))
         (when step
           (setf (aref table k) (step-freq scale step)))))))
