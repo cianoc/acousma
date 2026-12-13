@@ -110,12 +110,15 @@ From here on the blocks use it: `{a b c}` reads as `(seq a b c)`, `#{a b}` as
 tuple, which plays as a chord. Where a function takes a pattern, a list that
 holds patterns is a stack; inside `fields` a list is always a tuple, so a field
 that changes over time is made with `as-field` and merged in, as the tune does.
-A `_` at the top level of braces is silence. Here is the tune again:
+A `_` at the top level of braces is silence. `#f(…)` reads as `(fields …)`;
+its values are evaluated as usual, but a bare symbol after `:instrument` is
+quoted for you, so `#f(:instrument sine-tone)` names the instrument (call
+`fields` if the instrument is in a variable). Here is the tune again:
 
 ```lisp
 (defparameter *tune*
   (!> (as-field :freq {220 330 440 330})
-      (fields :instrument 'sine-tone :amp 1/4)))
+      #f(:instrument sine-tone :amp 1/4)))
 ```
 
 ```lisp
@@ -158,7 +161,7 @@ the old version plays out its cycle and no note is played by both:
 ```lisp
 (play-pattern 'lead
               (!> (as-field :freq {220 330 440 550 660 550 440 330})
-                  (fields :instrument 'sine-tone :amp 1/4)))
+                  #f(:instrument sine-tone :amp 1/4)))
 => :SCHEDULED
 ```
 
@@ -211,7 +214,7 @@ position is a chord:
 ```lisp
 (defparameter *hits*
   (!> (euclid 3 8)
-      (fields :instrument 'sine-tone :freq [110 165] :amp 1/8)))
+      #f(:instrument sine-tone :freq [110 165] :amp 1/8)))
 ```
 
 ```lisp
@@ -229,7 +232,7 @@ merge, as here, or outside it:
 ```lisp
 (play-pattern 'hits
               (!> (phrase (euclid 3 8) 4)
-                  (fields :instrument 'sine-tone :freq [110 165] :amp 1/8)))
+                  #f(:instrument sine-tone :freq [110 165] :amp 1/8)))
 => :SCHEDULED
 ```
 

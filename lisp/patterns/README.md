@@ -120,6 +120,10 @@ equivalent.
 - `[]` reads as `(list)`, which is nil: the empty `fields` map, not silence.
 - `{a b}` reads as `(seq a b)`, and `#{a b}` as `(cat a b)`.
 - `_` at the top level of braces is silence. `{}` is silence too.
+- `#f(:freq 440 :amp 0.2)` reads as `(fields :freq 440 :amp 0.2)`. The values
+  are evaluated, except that a bare symbol after `:instrument` is quoted:
+  `#f(:instrument tone)` is `(fields :instrument 'tone)`. Call `fields` to take
+  the instrument from a variable.
 
 A vector `#(a b)` is not a list: it stays one value. Evaluate the
 `in-readtable` form (or compile the file) once, and SLIME and Sly then read the

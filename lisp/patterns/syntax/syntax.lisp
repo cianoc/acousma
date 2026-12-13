@@ -1,4 +1,4 @@
-;;;; The NAMI-SYNTAX:SYNTAX readtable: [ ], { }, #{ } and _.
+;;;; The NAMI-SYNTAX:SYNTAX readtable: [ ], { }, #{ }, _ and #f( ).
 ;;;;
 ;;;; The standard readtable is never modified: SYNTAX is a copy of it with
 ;;;; these macro characters added. The reader macros find nami-patterns symbols
@@ -59,6 +59,38 @@ skipped, and nil is returned, with no symbol looked up."
     (reader-fail stream "#{ takes no numeric argument."))
   (read-brace-form stream "CAT"))
 
+(defun quote-instrument (items)
+  "ITEMS with the value after each :INSTRUMENT key quoted when it is a symbol
+other than a keyword. Only key positions (every other element, from the first)
+count as keys."
+  (loop for (key value) on items by #'cddr
+        for rest on items by #'cddr
+        collect key
+        when (cdr rest)
+          collect (if (and (eq key :instrument)
+                           (symbolp value)
+                           (not (keywordp value)))
+                      (list 'cl:quote value)
+                      value)))
+
+(defun read-hash-f (stream char arg)
+  "#f(k v ...) reads as (nami-patterns:fields k v ...), with a bare symbol after
+:instrument quoted. Under *READ-SUPPRESS* the following form is read and
+skipped, and nil is returned."
+  (declare (ignore char))
+  (when *read-suppress*
+    (read stream t nil t)
+    (return-from read-hash-f nil))
+  (when arg
+    (reader-fail stream "#f takes no numeric argument."))
+  (unless (eql (peek-char nil stream t nil t) #\()
+    (reader-fail stream "#f must be followed by a list, as in #f(:freq 440)."))
+  (let* ((head (nami-symbol "FIELDS" stream))
+         (items (read stream t nil t)))
+    (unless (null (cdr (last items)))
+      (reader-fail stream "#f needs a proper list of keys and values, not ~S." items))
+    (cons head (quote-instrument items))))
+
 (defun read-closer (stream char)
   (reader-fail stream "Unmatched close character ~S." char))
 
@@ -68,7 +100,8 @@ skipped, and nil is returned, with no symbol looked up."
   (:macro-char #\] 'read-closer)
   (:macro-char #\{ 'read-brace)
   (:macro-char #\} 'read-closer)
-  (:dispatch-macro-char #\# #\{ 'read-hash-brace))
+  (:dispatch-macro-char #\# #\{ 'read-hash-brace)
+  (:dispatch-macro-char #\# #\f 'read-hash-f))
 
 (setf (documentation 'syntax 'cl:readtable)
       "The nami-syntax readtable: the standard one plus brackets, braces and a
@@ -80,9 +113,14 @@ nami-patterns first, because the reader finds its symbols at read time.
 (nami-patterns:cat a b c). A _ that is a top-level element of { } or #{ } reads
 as nami-patterns:silence; a _ inside a nested form such as (f _) is left alone,
 and a nested { } is read by the same rule. {} and #{} read as silence.
+#f(:freq 440 :amp 0.2) reads as (nami-patterns:fields :freq 440 :amp 0.2), and
+the values are evaluated as usual, except that a symbol other than a keyword
+given as the value of :instrument is quoted: #f(:instrument tone) reads as
+(nami-patterns:fields :instrument 'tone). To take the instrument from a
+variable, call fields. #F is the same as #f.
 ] and } are terminating characters that signal a reader-error when unmatched.
-In a form skipped by #+ or #- (read with *READ-SUPPRESS*), braces signal
-nothing, even with nami-patterns not loaded or a numeric argument to #{.
+In a form skipped by #+ or #- (read with *READ-SUPPRESS*), braces and #f signal
+nothing, even with nami-patterns not loaded or a numeric argument to #{ or #f.
 
 Examples:
 [1 2 3]
@@ -94,4 +132,8 @@ Examples:
 (length (nami-patterns:query {1 {2 3}} 0 4))
 => 3
 (length (nami-patterns:query {} 0 4))
-=> 0")
+=> 0
+#f(:freq (* 2 220) :amp 1/4)
+=> #<FIELDS :FREQ 440 :AMP 1/4>
+(nami-patterns:field #f(:instrument tone) :instrument)
+=> TONE")

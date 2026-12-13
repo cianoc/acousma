@@ -1,6 +1,6 @@
 # nami-syntax
 
-Nami syntax: the NAMI-SYNTAX:SYNTAX readtable, with [ ], { }, #{ } and _ for nami-patterns.
+Nami syntax: the NAMI-SYNTAX:SYNTAX readtable, with [ ], { }, #{ }, _ and #f( ) for nami-patterns.
 
 ## Readtables
 
@@ -15,9 +15,14 @@ nami-patterns first, because the reader finds its symbols at read time.
 (nami-patterns:cat a b c). A _ that is a top-level element of { } or #{ } reads
 as nami-patterns:silence; a _ inside a nested form such as (f _) is left alone,
 and a nested { } is read by the same rule. {} and #{} read as silence.
+#f(:freq 440 :amp 0.2) reads as (nami-patterns:fields :freq 440 :amp 0.2), and
+the values are evaluated as usual, except that a symbol other than a keyword
+given as the value of :instrument is quoted: #f(:instrument tone) reads as
+(nami-patterns:fields :instrument 'tone). To take the instrument from a
+variable, call fields. #F is the same as #f.
 ] and } are terminating characters that signal a reader-error when unmatched.
-In a form skipped by #+ or #- (read with *READ-SUPPRESS*), braces signal
-nothing, even with nami-patterns not loaded or a numeric argument to #{.
+In a form skipped by #+ or #- (read with *READ-SUPPRESS*), braces and #f signal
+nothing, even with nami-patterns not loaded or a numeric argument to #{ or #f.
 
 Examples:
 
@@ -32,6 +37,10 @@ Examples:
 => 3
 (length (nami-patterns:query {} 0 4))
 => 0
+#f(:freq (* 2 220) :amp 1/4)
+=> #<FIELDS :FREQ 440 :AMP 1/4>
+(nami-patterns:field #f(:instrument tone) :instrument)
+=> TONE
 ```
 
 ---
