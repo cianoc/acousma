@@ -259,3 +259,19 @@
     (multiple-value-bind (sym status) (find-symbol name :nami-patterns)
       (declare (ignore sym))
       (false (eq status :external)))))
+
+(define-test pitch-arithmetic-in-patterns
+  :parent nami-patterns/tests
+  (flet ((vals (p) (mapcar #'event-value (query p 0 4))))
+    (let ((r (vals (!+ (seq (nami-scales:degree 0) (nami-scales:degree 2)) 2))))
+      (true (value= (nami-scales:degree 2) (first r)))
+      (true (value= (nami-scales:degree 4) (second r))))
+    (true (value= (nami-scales:degree 1) (first (vals (+! 1 (nami-scales:degree 0))))))
+    (true (value= (nami-scales:midi 58) (first (vals (!- (nami-scales:midi 60) 2)))))
+    (let ((chord (first (vals (!+ (list (nami-scales:degree 0) (nami-scales:degree 2)) 1)))))
+      (true (value= (tuple (nami-scales:degree 1) (nami-scales:degree 3)) chord)))
+    (fail (vals (!+ :c4 1)) 'fields-error)
+    (fail (vals (!* (nami-scales:degree 1) 2)) 'fields-error)
+    (fail (vals (-! 1 (nami-scales:degree 0))) 'fields-error)
+    (fail (vals (!+ (nami-scales:degree 0) (nami-scales:degree 1))) 'fields-error)
+    (fail (vals (!+ (nami-scales:hz 300) 1)) 'fields-error)))

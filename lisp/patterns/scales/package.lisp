@@ -25,8 +25,10 @@
    #:mode-degrees #:mode-size #:degree-step #:mode-subset #:mode-rotate
    #:nearest-note #:nearest-degree
    ;; pitch types and resolution
-   #:pitch-p #:note #:degree #:chord-tone #:ratio-pitch #:cents #:midi #:hz #:pitch+
+   #:pitch-p #:note #:degree #:chord-tone #:ratio-pitch #:cents #:midi #:hz #:pitch+ #:pitch=
    #:pitch-env #:pitch-env-p #:make-pitch-env #:resolve-step #:resolve-pitch
    ;; chords
    #:chord #:chord-p #:chord-symbol #:chord-root #:chord-octave #:chord-bass
-   #:chord-members))
+   #:chord-members
+   ;; engine tuning tables
+   #:key-table))

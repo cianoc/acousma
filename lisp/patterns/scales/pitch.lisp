@@ -203,3 +203,35 @@ Examples:
     (t (error 'scale-error
               :detail "this pitch has no unit to move by a number (use a degree, MIDI or cents pitch)"
               :value (list pitch n)))))
+
+(defun pitch= (a b)
+  "Return true when the pitches A and B are the same symbolic pitch: the same
+kind, with numbers compared by eql (so 2 and 2.0 differ) and modes and
+pitches inside compared in the same way. Note keywords compare by eq.
+
+Examples:
+(pitch= (degree 2) (degree 2))
+=> T
+(pitch= (degree 2) (degree 2.0))
+=> NIL
+(pitch= :c4 :c4)
+=> T"
+  (labels ((same (x y)
+             (cond ((and (numberp x) (numberp y)) (eql x y))
+                   ((and (stringp x) (stringp y)) (string= x y))
+                   ((or (pitch-p x) (pitch-p y)) (and (pitch-p x) (pitch-p y) (pitch= x y)))
+                   (t (equalp x y)))))
+    (and (eq (type-of a) (type-of b))
+         (typecase a
+           (keyword (eq a b))
+           (%note (and (same (%note-spelling a) (%note-spelling b)) (same (%note-octave a) (%note-octave b))))
+           (%degree (and (same (%degree-n a) (%degree-n b)) (same (%degree-octave a) (%degree-octave b))
+                         (same (%degree-mode a) (%degree-mode b))))
+           (%chord-tone (and (same (%chord-tone-which a) (%chord-tone-which b))
+                             (same (%chord-tone-octave a) (%chord-tone-octave b))
+                             (same (%chord-tone-at-octave a) (%chord-tone-at-octave b))))
+           (%ratio (and (same (%ratio-r a) (%ratio-r b)) (same (%ratio-above a) (%ratio-above b))))
+           (%cents (and (same (%cents-c a) (%cents-c b)) (same (%cents-above a) (%cents-above b))))
+           (%midi (same (%midi-n a) (%midi-n b)))
+           (%hz (same (%hz-f a) (%hz-f b)))
+           (t nil)))))
