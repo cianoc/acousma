@@ -21,11 +21,21 @@
 
 ;;; Packages
 
+(defparameter *system-packages*
+  '(("nami-engine" . "NAMI"))
+  "The systems whose package is not named like the system: (system-name .
+package-name). SYSTEM-PACKAGE consults it when no package is named like the
+system.")
+
 (defun system-package (system-name)
-  "The package named like SYSTEM-NAME (upcased); SYSTEM-NAME may be a package."
+  "The package named like SYSTEM-NAME (upcased), else the one *SYSTEM-PACKAGES*
+gives for it; SYSTEM-NAME may be a package."
   (if (packagep system-name)
       system-name
       (or (find-package (string-upcase (string system-name)))
+          (let ((entry (assoc (string system-name) *system-packages*
+                              :test #'string-equal)))
+            (and entry (find-package (cdr entry))))
           (error "No package for system ~A." system-name))))
 
 (defun ensure-user-package (system-name)

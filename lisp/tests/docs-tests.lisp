@@ -110,6 +110,35 @@ booted and left running."
         (when symbols
           (is equal '() (run-examples package :engine t :symbols symbols)))))))
 
+(defun repository-file (relative)
+  (merge-pathnames relative (nami:repository-root)))
+
+;;; The getting-started guide and lisp/README.md run as written, in order, on
+;;; a :null engine booted here: their own (boot) blocks are `lisp no-run`,
+;;; since the default driver opens the audio device. The guide deletes the WAV
+;;; file it renders; this also covers a run that failed before that step.
+(define-test engine-guide-examples
+  :parent nami-engine/doc-tests
+  (with-example-environment ()
+    (unwind-protect
+         (progn
+           (nami:boot :driver :null)
+           (is equal '() (nami-doc-tools:run-guide-examples
+                          (repository-file "docs/guides/engine-getting-started.md")
+                          :engine t :system "nami-engine")))
+      (let ((wav (and (find-package "ENGINE-TUTORIAL")
+                      (find-symbol "*WAV*" "ENGINE-TUTORIAL"))))
+        (when (and wav (boundp wav))
+          (uiop:delete-file-if-exists (symbol-value wav)))))))
+
+(define-test engine-readme-examples
+  :parent nami-engine/doc-tests
+  (with-example-environment ()
+    (nami:boot :driver :null)
+    (is equal '() (nami-doc-tools:run-guide-examples
+                   (repository-file "lisp/README.md")
+                   :engine t :system "nami-engine"))))
+
 (define-test reference-up-to-date
   :parent nami-engine/doc-tests
   (let ((dir (merge-pathnames (format nil "build/doc-reference-~D/"

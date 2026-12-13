@@ -4,6 +4,19 @@ A Common Lisp front end for an audio engine written in Odin. The engine runs as
 a separate process; Lisp starts it, defines synths with `defsynth`, and talks to
 it through shared-memory rings.
 
+## Documentation
+
+- [`lisp/README.md`](lisp/README.md): the engine's Lisp client, `nami-engine`,
+  in brief.
+- [`docs/guides/engine-getting-started.md`](docs/guides/engine-getting-started.md):
+  a tutorial that defines a synth and a ugen, plays the synth, changes it
+  while it plays, measures the ugen and renders to a WAV file.
+- [`docs/reference/nami-engine.md`](docs/reference/nami-engine.md) and
+  [`docs/reference/nami-engine-measure.md`](docs/reference/nami-engine-measure.md):
+  every export, generated from the docstrings (`make docs`).
+- [`lisp/patterns/README.md`](lisp/patterns/README.md): patterns, scales and
+  playing them on the engine.
+
 ## Prerequisites
 
 - Odin `dev-2026-12` (see `tools/odin-version`).
