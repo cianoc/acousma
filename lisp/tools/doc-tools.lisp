@@ -1,4 +1,6 @@
-;;;; Documentation tooling: docstring and guide examples run as tests.
+;;;; Documentation tooling shared by the Nami systems: docstring and guide
+;;;; examples run as tests, and reference pages generated from docstrings.
+;;;; The package was NAMI-PATTERNS/DOC-TOOLS, which stays as a nickname.
 ;;;;
 ;;;; An example section follows a line that is exactly `Examples:` or
 ;;;; `Examples (engine):`. Each example is a form, optionally followed by a
@@ -8,13 +10,14 @@
 (eval-when (:compile-toplevel :load-toplevel :execute)
   (require :sb-introspect))
 
-(defpackage #:nami-patterns/doc-tools
+(defpackage #:nami-doc-tools
   (:use #:cl)
+  (:nicknames #:nami-patterns/doc-tools)
   (:export #:ensure-user-package #:parse-example-text #:doc-examples
            #:run-doc-examples #:undocumented-exports #:run-guide-examples
            #:write-reference #:symbol-docstrings))
 
-(in-package #:nami-patterns/doc-tools)
+(in-package #:nami-doc-tools)
 
 ;;; Packages
 
@@ -42,8 +45,6 @@ also when it already exists, so examples can read through them."
                      target)
             do (sb-ext:add-package-local-nickname nick target user))
     user))
-
-(ensure-user-package "NAMI-PATTERNS")
 
 ;;; Parsing examples
 
