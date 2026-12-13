@@ -7,7 +7,7 @@ Dates are estimates from progress so far (2026-12-12): a medium engine plan has 
 | Type | ID | Step | Description | Outcome | Expected |
 | --- | --- | --- | --- | --- | --- |
 | Server | — | Housekeeping | Licence in spec and `.asd` files, spec pointer to the patterns design, roadmap updates (Light tier) | Docs match the plan | Done (Dec 12) |
-| Client | P2a | Scales and pitch | `nami-scales`: tunings, scales, modes, Scala, pitch types, chords; an interim `:pitch-env` for playback | Notes by name, degree and ratio | Dec 16 |
+| Client | P2a | Scales and pitch | `nami-scales`: tunings, scales, modes, Scala, pitch types, chords; an interim `:pitch-env` for playback | Notes by name, degree and ratio | Done (Dec 12, #11) |
 | Server | 3b | Language types | Typed and array parameters, integer maths, ranges, loops, delays, local feedback; engine-client docs, README and guide | Delays, bit-level synthesis, a documented client | Dec 21 |
 | Server | 3b2 | Language types, part 2 | Time values, seeded random ugens, stability checks, vectors and matrices with `solve-newton`, band-limited oscillators, aliasing, intermodulation and zipper measurements | Clean oscillators, physical models | Dec 26 |
 | Server | 3c | Runtime | Envelopes, release, NaN protection, groups, buses, buffers, recording, value channels | First usable as an instrument | Jan 6 |
