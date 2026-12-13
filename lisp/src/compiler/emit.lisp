@@ -171,6 +171,14 @@ or an operand is an integer (types.lisp)."
        (let ((from (first elements)))
          (cond ((eq from :f64) (format nil "cvt_~A(~A)" ty a))
                ((eq element :f64) (format nil "f64(~A)" a))
+               ;; Signed to unsigned: through opaque_<type>, so that LLVM
+               ;; sees no sign extension under the unsigned value. LLVM
+               ;; 20's SLP vectoriser converts such lanes to f64 from the
+               ;; narrow signed type as unsigned, dropping the extension
+               ;; (i8 to u32 or u64, i16 to u64; also through a wider
+               ;; signed type), so -1 converted to u64 gave 255.
+               ((and (element-signed-p from) (not (element-signed-p element)))
+                (format nil "opaque_~A(~A_t(~A))" ty ty a))
                ;; Through the alias <type>_t: the input locals i8, i16,
                ;; ... of SEGMENT would shadow the type's own name.
                (t (format nil "~A_t(~A)" ty a))))))))

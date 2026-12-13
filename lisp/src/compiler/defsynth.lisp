@@ -89,14 +89,14 @@ sign of b), (rem a b) (the sign of a), min, max, abs, the comparisons and
 if, (logand a b ...), (logior a b ...), (logxor a b ...), (lognot a),
 (ash a n) (left for positive n, right for negative n; n an integer) and
 (wrap-bits a n) (the low N bits, N a literal from 1 to 64, sign-extended
-for a signed type). Division, mod and rem by 0 give 0, and the most
-negative value divided by -1 wraps to itself. Converting a float to an
-integer truncates toward zero and saturates at the type's limits; NaN gives
-0. An integer literal takes the type of the integer it meets (a compile
-error if it does not fit); an integer and a float combine as floats; two
-different integer types need an explicit conversion. Comparisons give f64
-1 or 0. OUT, ugen inputs and parameters are f64: an integer reaching them
-is converted.
+for a signed type). Division, mod and rem by 0 give 0; the most negative
+value divided by -1 wraps to itself, and its mod and rem by -1 give 0.
+Converting a float to an integer truncates toward zero and saturates at
+the type's limits; NaN gives 0. An integer literal takes the type of the
+integer it meets (a compile error if it does not fit); an integer and a
+float combine as floats; two different integer types need an explicit
+conversion. Comparisons give f64 1 or 0. OUT, ugen inputs and parameters
+are f64: an integer reaching them is converted.
 
 Feedback of one sample: (z1 x) is x's value one sample earlier (0 at the
 node's first sample), and (fb (y) expr) is expr's value, in which y names

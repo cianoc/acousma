@@ -176,6 +176,22 @@ shift counts -70 to 70, each rotated by ROTATE frames."
          (lambda (a b n type fa fb) (declare (ignore b n type fa fb))
            (coerce (ref-wrap (int-type 'u64) a) 'double-float))
          :f64)
+   ;; A signed value converted to a wider unsigned type: LLVM 20's SLP
+   ;; vectoriser drops the sign extension of i8 to u32 or u64 and of i16 to
+   ;; u64, whether directly, through a wider signed type or through
+   ;; arithmetic, unless the compiler emits a barrier.
+   (list "to u32" (lambda (a b n ty) (declare (ignore b n ty)) `(f64 (u32 ,a)))
+         (lambda (a b n type fa fb) (declare (ignore b n type fa fb))
+           (coerce (ref-wrap (int-type 'u32) a) 'double-float))
+         :f64)
+   (list "to u32 via i64" (lambda (a b n ty) (declare (ignore b n ty)) `(f64 (u32 (i64 ,a))))
+         (lambda (a b n type fa fb) (declare (ignore b n type fa fb))
+           (coerce (ref-wrap (int-type 'u32) a) 'double-float))
+         :f64)
+   (list "to u64 + 1" (lambda (a b n ty) (declare (ignore b n ty)) `(f64 (+ (u64 ,a) 1)))
+         (lambda (a b n type fa fb) (declare (ignore b n type fa fb))
+           (coerce (ref-wrap (int-type 'u64) (1+ a)) 'double-float))
+         :f64)
    (list "+ 0.5" (lambda (a b n ty) (declare (ignore b n ty)) `(+ ,a 0.5d0))
          (lambda (a b n type fa fb) (declare (ignore b n type fa fb)) (+ (coerce a 'double-float) 0.5d0)) :f64)
    (list "floor" (lambda (a b n ty) (declare (ignore b n ty)) `(floor ,a))
@@ -451,6 +467,54 @@ channels). Returns the number of outputs per op, in order."
                                         return (list i (aref got i) (aref w (1- i))))))
                          (false m "~A width ~D output ~D: frame ~D got ~A want ~A"
                                 (first type) width k (first m) (second m) (third m)))))))))))
+
+;;; A signed value converted to a wider unsigned type keeps its sign
+;;; extension. Each conversion is its own synth, of the sum of A and B (a
+;;; whole vector in SIMD code): that is the shape in which LLVM 20's SLP
+;;; vectoriser, given the plain conversion, converts the narrow signed lanes
+;;; to f64 as unsigned and drops the extension (i8 to u32, i8 to u64 and i16
+;;; to u64; LLVM 22 does not). Directly, through i64, and through arithmetic.
+
+(defun signed-to-unsigned-op (source target form)
+  "The *INT-OPS* entry converting (+ a b) of SOURCE to TARGET in FORM
+(:direct, :via-i64 or :plus-1), as an f64."
+  (list (format nil "~(~A~) to ~(~A~) ~(~A~)" source target form)
+        (lambda (a b n ty)
+          (declare (ignore n ty))
+          (let ((x `(+ ,a ,b)))
+            `(f64 ,(ecase form
+                     (:direct `(,target ,x))
+                     (:via-i64 `(,target (i64 ,x)))
+                     (:plus-1 `(+ (,target ,x) 1))))))
+        (lambda (a b n type fa fb)
+          (declare (ignore n fa fb))
+          (coerce (ref-wrap (int-type target)
+                            (+ (ref-wrap type (+ a b)) (if (eq form :plus-1) 1 0)))
+                  'double-float))
+        :f64))
+
+(define-test int-signed-to-unsigned
+  (at::with-scratch-synthdef-cache (cache)
+    (let* ((n (length (int-test-values)))
+           (frames (* n n))
+           (inputs (pair-inputs frames)))
+      (loop for (source . targets) in '((i8 u16 u32 u64) (i16 u32 u64) (i32 u64))
+            do (dolist (target targets)
+                 (dolist (form '(:direct :via-i64 :plus-1))
+                   (let ((*int-ops* (list (signed-to-unsigned-op source target form))))
+                     (define-int-synth 'int-signed-to-unsigned source)
+                     (dolist (simd '(t nil))
+                       (let ((got (first (am:run-synthdef 'int-signed-to-unsigned
+                                                          :frames frames :simd simd
+                                                          ;; A and B only.
+                                                          :inputs (subseq inputs 0 2))))
+                             (want (first (int-expected source inputs frames))))
+                         (let ((m (first-mismatch got want)))
+                           (false m "~A~:[ scalar~; SIMD~]: frame ~D (a ~A, b ~A) got ~A want ~A"
+                                  (first (first *int-ops*)) simd (first m)
+                                  (and m (aref (first inputs) (first m)))
+                                  (and m (aref (second inputs) (first m)))
+                                  (second m) (third m))))))))))))
 
 ;;; Integer state in a defugen.
 
