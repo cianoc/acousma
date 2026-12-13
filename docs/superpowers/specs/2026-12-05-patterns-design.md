@@ -269,6 +269,8 @@ Steady-state rendering of a loop must allocate little:
 
 **Target (agreed in P1, 2026-12-06):** the reference loop in `nami-patterns/bench` (cycle 4, `do-events` over consecutive windows) conses at most 1300 bytes per event with 1/8-beat windows and 950 with 1-beat windows, on the pinned SBCL. A later plan may lower these numbers; raising them needs approval.
 
+**Pitch resolution (agreed in P2a, 2026-12-12):** once a scale has resolved a pitch, resolving it again conses at most 32 bytes (`nami-patterns/bench`, `test.sh bench`, one line per kind of pitch); the scales cache parsed note names, note steps, spellings and the frequencies of up to 4096 integer steps per scale. A step past that limit is computed on every call (about 200 to 300 bytes) and is still exact.
+
 ### Packaging
 
 ASDF systems under `lisp/patterns/`, each in its own `.asd` file so this track never edits the engine's `nami.asd`:

@@ -1,9 +1,10 @@
 ;;;; The garbage benchmark: bytes consed per event when a renderer queries a
-;;;; reference loop window by window, as a live renderer does.
+;;;; reference loop window by window, as a live renderer does; and bytes
+;;;; consed per resolved pitch, as the player resolves each pitch field.
 
 (defpackage #:nami-patterns/bench
   (:use #:cl #:nami-patterns)
-  (:export #:reference-loop #:measure #:run))
+  (:export #:reference-loop #:measure #:measure-pitches #:+pitch-byte-limit+ #:run))
 
 (in-package #:nami-patterns/bench)
 
@@ -54,9 +55,51 @@ reference loop, so no generator cache carries over between calls."
            (bytes (- (sb-ext:get-bytes-consed) before)))
       (values events bytes (if (plusp events) (/ bytes events) 0)))))
 
+(defconstant +pitch-byte-limit+ 32
+  "The most bytes one resolved pitch may cons, once its scale has resolved it
+before: room for one boxed double-float, well below the 240 bytes and more
+that parsing a note name or building a keyword costs.")
+
+(defun pitch-cases ()
+  "(label pitch env) for each kind of pitch the player resolves."
+  (let* ((dorian (nami-scales:mode :dorian :d4))
+         (env (nami-scales:make-pitch-env :mode dorian
+                                          :harmony (nami-scales:chord :g7 :octave 3)))
+         (just (nami-scales:make-pitch-env :mode (nami-scales:mode :minor :a3 :scale :just-c)))
+         (edo31 (nami-scales:make-pitch-env :scale :31-edo-a440)))
+    (list (list "note :a4" :a4 env)
+          (list "note :c+4" :c+4 env)
+          (list "note :e^4 (31-EDO)" :e^4 edo31)
+          (list "note struct" (nami-scales:note :c 4) env)
+          (list "degree 2" (nami-scales:degree 2) env)
+          (list "degree 2 (just)" (nami-scales:degree 2) just)
+          (list "chord-tone 2" (nami-scales:chord-tone 2) env)
+          (list "chord-tone :third" (nami-scales:chord-tone :third) env)
+          (list "midi 60" (nami-scales:midi 60) env))))
+
+(defun measure-pitches (&key (count 200000))
+  "Resolve each kind of pitch (PITCH-CASES) 1000 times to warm its scale's
+caches, then COUNT times more. Returns a list of (label bytes-per-pitch)."
+  (loop for (label pitch env) in (pitch-cases)
+        collect (progn
+                  (dotimes (i 1000) (nami-scales:resolve-pitch pitch env))
+                  (let ((before (sb-ext:get-bytes-consed)))
+                    (dotimes (i count) (nami-scales:resolve-pitch pitch env))
+                    (list label (/ (- (sb-ext:get-bytes-consed) before) (float count)))))))
+
 (defun run ()
-  "Print one line for window 1/8 and one for window 1."
+  "Print one line for window 1/8 and one for window 1, then one per kind of
+pitch. Signals an error when a pitch conses more than +PITCH-BYTE-LIMIT+
+bytes."
   (dolist (window '(1/8 1))
     (multiple-value-bind (events bytes per-event) (measure :window window)
       (format t "nami-patterns bench: ~D events, ~D bytes, ~,1F bytes/event (window ~A beats)~%"
-              events bytes (float per-event) window))))
+              events bytes (float per-event) window)))
+  (let ((over '()))
+    (loop for (label bytes) in (measure-pitches)
+          do (format t "nami-scales bench: ~,1F bytes/pitch (~A; limit ~D)~%"
+                     bytes label +pitch-byte-limit+)
+             (when (> bytes +pitch-byte-limit+) (push label over)))
+    (when over
+      (error "resolving a pitch conses more than ~D bytes: ~{~A~^, ~}"
+             +pitch-byte-limit+ (reverse over)))))

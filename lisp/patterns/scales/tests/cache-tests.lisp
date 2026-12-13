@@ -38,3 +38,21 @@
                                          always (equal expected
                                                        (mapcar (lambda (k) (resolve-pitch k env)) names))))))))
     (true (every #'sb-thread:join-thread threads))))
+
+;;; Past the cache's limit a step's frequency is computed on every call: the
+;;; result is the same and the cache does not grow.
+(define-test freq-cache-limit
+  :parent nami-scales/tests
+  (let* ((s (make-scale :12-edo :reference-step :a4))
+         (limit nami-scales::+freq-cache-limit+))
+    (loop for k from 0 below limit do (step-freq s k))
+    (is = limit (hash-table-count (nami-scales::scale-freqs s)))
+    (let ((beyond (+ limit 100)))
+      (true (< (abs (- (log (* 440d0 (expt 2d0 (/ (- beyond 69) 12d0))))
+                       (log (step-freq s beyond))))
+               1d-12))
+      (is = (step-freq s beyond) (resolve-pitch (midi beyond) (make-pitch-env :scale s)))
+      (false (nth-value 1 (gethash beyond (nami-scales::scale-freqs s)))))
+    (is = limit (hash-table-count (nami-scales::scale-freqs s)))
+    ;; steps cached before the limit was reached still are
+    (true (eq (step-freq s 69) (step-freq s 69)))))
