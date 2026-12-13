@@ -172,11 +172,21 @@ or an operand is an integer (types.lisp)."
          (cond ((eq from :f64) (format nil "cvt_~A(~A)" ty a))
                ((eq element :f64) (format nil "f64(~A)" a))
                ;; Signed to unsigned: through opaque_<type>, so that LLVM
-               ;; sees no sign extension under the unsigned value. LLVM
-               ;; 20's SLP vectoriser converts such lanes to f64 from the
-               ;; narrow signed type as unsigned, dropping the extension
-               ;; (i8 to u32 or u64, i16 to u64; also through a wider
-               ;; signed type), so -1 converted to u64 gave 255.
+               ;; sees no sign extension under the unsigned value. This
+               ;; works around a bug in LLVM 20's SLP vectoriser (seen on
+               ;; Linux with LLVM 20.1.8, Odin dev-2026-12; LLVM 22 on
+               ;; macOS is fine): in SIMD code it rewrites four lanes of
+               ;; uitofp(sext iN) as uitofp <4 x iN>, dropping the sign
+               ;; extension of a signed value converted to a wider unsigned
+               ;; type (i8 to u32 or u64, i16 to u64; also through a wider
+               ;; signed type), so -1 converted to u64 gave 255. Odin's IR
+               ;; is correct. Not reported upstream.
+               ;; Still needed? After an Odin (so LLVM) upgrade, delete
+               ;; this clause, so the conversion is the plain <type>_t(a)
+               ;; below without opaque_<type>'s volatile load, and run the
+               ;; test int-signed-to-unsigned (lisp/tests/types-tests.lisp)
+               ;; on Linux. If it passes, the workaround can go; see
+               ;; "Upgrading Odin" in the README.
                ((and (element-signed-p from) (not (element-signed-p element)))
                 (format nil "opaque_~A(~A_t(~A))" ty ty a))
                ;; Through the alias <type>_t: the input locals i8, i16,
