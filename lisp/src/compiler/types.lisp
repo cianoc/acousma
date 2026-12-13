@@ -116,9 +116,19 @@ in the order of *ELEMENT-TYPES*."
 (defun op-name (op)
   (string-downcase (symbol-name op)))
 
-(defun literal-integer (form)
-  "FORM when it is an integer literal, else NIL."
-  (and (integerp form) form))
+(defun literal-integer (graph form)
+  "The integer FORM stands for as a literal, else NIL: FORM itself when it is
+an integer literal, or the literal a variable FORM was bound to by LET or
+LET* (see *LET-LITERALS*), so that naming a constant never changes the
+arithmetic."
+  (cond ((integerp form) form)
+        ((and form (symbolp form))
+         (let ((binding (assoc form (graph-params graph))))
+           (and binding (cdr (assoc binding *let-literals* :test #'eq)))))))
+
+(defun literal-integers (graph forms)
+  "LITERAL-INTEGER of each of FORMS."
+  (mapcar (lambda (f) (literal-integer graph f)) forms))
 
 (defun integer-literal-node (graph form n element)
   "The constant N of the integer type ELEMENT; a compile error naming FORM
@@ -171,15 +181,19 @@ becomes a constant of the integer type it meets."
     (compile-error form "~A takes an integer, not an f64; convert it, as in (i32 x)."
                    (string-upcase (op-name op)))))
 
-(defun zero-divisor-check (graph form divisor)
-  "A compile error when a channel of the f64 DIVISOR is the constant 0."
+(defun zero-divisor-check (graph form op divisor)
+  "A compile error when a channel of DIVISOR, the divisor of OP (:/, :mod or
+:rem), is the constant 0: a literal 0 (f64 or integer), or for f64 a value
+folded to 0. A computed integer 0 gives 0 at run time instead."
   (flet ((zero-constant-p (id)
            (let ((node (graph-node graph id)))
-             (and (eq (second node) :const) (null (fourth node)) (zerop (third node))))))
+             (and (eq (second node) :const) (zerop (third node))))))
     (let ((node (graph-node graph divisor)))
       (when (or (zero-constant-p divisor)
                 (and (eq (second node) :pack) (some #'zero-constant-p (cddr node))))
-        (compile-error form "Division by zero in ~S." form)))))
+        (if (eq op :/)
+            (compile-error form "Division by zero in ~S." form)
+            (compile-error form "~A by zero in ~S." (string-upcase (op-name op)) form))))))
 
 (defun typed-flat-call (graph form op flat literals)
   "The node of OP on the flat values FLAT, typed by D2 (see the file
@@ -216,7 +230,10 @@ types."
              (compile-error form "~A takes integers, not f64 values; convert them, as in (i32 x)."
                             (string-upcase (op-name op))))
            (when (eq op :/)
-             (zero-divisor-check graph form (second operands))))
+             (zero-divisor-check graph form op (second operands))))
+         ;; An integer divisor that is a literal 0 is an error too.
+         (when (and (integer-element-p element) (member op '(:/ :mod :rem)))
+           (zero-divisor-check graph form op (second operands)))
          (call operands))))))
 
 (defun integer-operator-p (name)
@@ -237,25 +254,25 @@ arguments, folded left), LOGNOT or WRAP-BITS."
         (element
          (arity 1)
          (let ((arg (first args)))
-           (if (and (integerp arg) (integer-element-p element))
+           (if (and (literal-integer graph arg) (integer-element-p element))
                ;; An integer literal is a constant of the type, if it fits.
-               (integer-literal-node graph form arg element)
+               (integer-literal-node graph form (literal-integer graph arg) element)
                (expand-call graph (list (compile-expression graph arg)) '(t)
                             (lambda (flat) (convert-node graph (first flat) element))))))
         ((member name '("MOD" "REM" "ASH") :test #'string=)
          (arity 2)
          (apply-op graph (intern name :keyword) (compile-args)
-                   :form form :literals (mapcar #'literal-integer args)))
+                   :form form :literals (literal-integers graph args)))
         ((member name '("LOGAND" "LOGIOR" "LOGXOR") :test #'string=)
          (when (< (length args) 2)
            (compile-error form "~A takes at least 2 arguments, got ~D." name (length args)))
-         (fold-op graph form (intern name :keyword) (compile-args) (mapcar #'literal-integer args)))
+         (fold-op graph form (intern name :keyword) (compile-args) (literal-integers graph args)))
         ((string= name "LOGNOT")
          (arity 1)
          (apply-op graph :lognot (compile-args) :form form))
         (t                              ; WRAP-BITS
          (arity 2)
-         (let ((n (second args)))
+         (let ((n (or (literal-integer graph (second args)) (second args))))
            (unless (typep n '(integer 1 64))
              (compile-error form "The bit count of WRAP-BITS must be a literal integer from 1 to 64, ~
                                   not ~S." n))

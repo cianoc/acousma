@@ -330,7 +330,89 @@ channels). Returns the number of outputs per op, in order."
     (true (error-p '((out 0 (u8 256)))) "a literal that does not fit")
     (true (error-p '((out 0 (i8 x 2)))) "a conversion takes one argument")
     (false (error-p '((out 0 (u64 #xFFFFFFFFFFFFFFFF)))) "the largest u64 literal")
-    (false (error-p '((out 0 (/ (i32 x) 0)))) "an integer division by a constant 0 is defined")))
+    ;; A literal 0 divisor is a compile error naming the operation, as for
+    ;; f64; a let-bound 0 counts as the literal. A divisor that is 0 at run
+    ;; time gives 0 (INT-REFERENCE, whose B input includes 0).
+    (loop for (body word) in '(((out 0 (/ (i32 x) 0)) "Division")
+                               ((out 0 (mod (i32 x) 0)) "MOD")
+                               ((out 0 (rem (u8 x) 0)) "REM")
+                               ((out 0 (let ((z 0)) (mod (i64 x) z))) "MOD")
+                               ((out 0 (let* ((z 0) (w z)) (/ (u16 x) w))) "Division")
+                               ((out 0 (/ x 0)) "Division"))
+          do (let ((m (error-p (list body))))
+               (true (and m (search word m)) "~S: ~S does not name ~A" body m word)))
+    (false (error-p '((out 0 (/ (i32 x) (i32 y)))) '((x 0d0) (y 0d0)))
+           "a computed integer divisor compiles")))
+
+;;; A variable bound by LET or LET* to an integer literal counts as the
+;;; literal: naming a constant never changes the arithmetic.
+
+(define-test int-let-literals
+  (at::with-scratch-synthdef-cache (cache)
+    (flet ((run (body inputs)
+             (nami::define-synthdef 'int-let '() body :internal t)
+             (loop for simd in '(t nil)
+                   collect (first (am:run-synthdef 'int-let :frames (length (first inputs))
+                                                            :inputs inputs :simd simd))))
+           (inputs (&rest values)
+             (list (make-array (length values) :element-type 'double-float
+                                               :initial-contents values))))
+      ;; i32 arithmetic, which wraps: 2^30 * 3 is -2^30 in i32.
+      (dolist (body '((out 0 (let ((k 3)) (* (i32 (%input 0)) k)))
+                      (out 0 (let* ((j 3) (k j)) (* (i32 (%input 0)) k)))))
+        (nami::define-synthdef 'int-let '() (list body) :internal t)
+        (is equal '(:i32) (ir-elements 'int-let :*) "~S" body)
+        (dolist (got (run (list body) (inputs 1073741824d0 5d0 -7d0)))
+          (is equalp #(-1073741824d0 15d0 -21d0) got "~S" body)))
+      ;; logand with a named mask compiles and matches the reference.
+      (dolist (body '((out 0 (let ((m 255)) (logand (i32 (%input 0)) m)))
+                      (out 0 (let* ((m 255)) (logand (i32 (%input 0)) m)))))
+        (dolist (got (run (list body) (inputs -1d0 1000d0 255d0 256d0)))
+          (is equalp (map 'vector (lambda (v) (coerce (logand v 255) 'double-float))
+                          '(-1 1000 255 256))
+              got "~S" body)))
+      ;; A variable rebound to a non-literal is not a literal: f64 arithmetic.
+      (nami::define-synthdef 'int-let '()
+        '((out 0 (let ((k 3)) (let ((k (%input 0))) (* (i32 (%input 0)) k)))))
+        :internal t)
+      (is equal '(:f64) (ir-elements 'int-let :*))
+      ;; A let-bound literal that does not fit is the bare literal's error.
+      (let ((bare (compile-message '((x 0d0)) '((out 0 (+ (u8 x) 300)))))
+            (named (compile-message '((x 0d0)) '((out 0 (let ((k 300)) (+ (u8 x) k))))))
+            (named* (compile-message '((x 0d0)) '((out 0 (let* ((k 300)) (+ (u8 x) k)))))))
+        (true bare)
+        (is equal bare named)
+        (is equal bare named*)))))
+
+;;; Integer to f64 rounds to nearest, ties to even: i64 and u64 values
+;;; halfway between two doubles, made by adding to an exact input.
+
+(define-test int-to-f64-rounding
+  (at::with-scratch-synthdef-cache (cache)
+    (let ((cases
+            ;; (type input addend expected)
+            (list (list 'i64 (expt 2d0 53) 1 (expt 2d0 53))              ; tie, down to even
+                  (list 'i64 (expt 2d0 53) 3 (+ (expt 2d0 53) 4))        ; tie, up to even
+                  (list 'i64 (- (expt 2d0 53)) -1 (- (expt 2d0 53)))      ; negative tie
+                  (list 'i64 (expt 2d0 53) 2 (+ (expt 2d0 53) 2))        ; exact
+                  (list 'u64 (expt 2d0 63) 1024 (expt 2d0 63))           ; tie, down to even
+                  (list 'u64 (expt 2d0 63) 3072 (+ (expt 2d0 63) 4096))  ; tie, up to even
+                  (list 'u64 (expt 2d0 63) 1025 (+ (expt 2d0 63) 2048))))) ; above the tie
+      (nami::define-synthdef 'int-round '()
+        (loop for (type nil addend) in cases
+              for k from 0
+              collect `(out ,k (f64 (+ (,type (%input ,k)) ,addend))))
+        :internal t)
+      (dolist (simd '(t nil))
+        (let ((outs (am:run-synthdef 'int-round :frames 8 :simd simd
+                                                :inputs (loop for (nil input) in cases
+                                                              collect (make-array 8 :element-type 'double-float
+                                                                                    :initial-element input)))))
+          (loop for (type input addend want) in cases
+                for got in outs
+                do (true (every (lambda (v) (= (f64-bits v) (f64-bits want))) got)
+                         "~A~:[ scalar~; SIMD~]: ~A + ~D gave ~A, want ~A"
+                         type simd input addend (aref got 0) want)))))))
 
 (define-test int-state-errors
   (unwind-protect

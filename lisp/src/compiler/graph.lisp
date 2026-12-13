@@ -160,9 +160,10 @@ Examples:
 (defvar *internal-ops* nil)             ; true while compiling an internal synthdef (wrap.lisp)
 (defvar *narrow-args* '())              ; ids of the :arg nodes of :expand nil inputs (defugen.lisp)
 (defvar *width-check* nil)              ; a cons whose car is set on a width error, while checking
+(defvar *let-literals* '())             ; (binding . integer): GRAPH-PARAMS entries of LET-bound integer literals
 
 (declaim (ftype function node-element node-operand-ids typed-flat-call unify-operands
-                convert-node value-to-f64 literal-integer integer-operator-p
+                convert-node value-to-f64 literal-integer literal-integers integer-operator-p
                 compile-integer-form)) ; types.lisp
 
 (defun narrow-value-p (graph value)
@@ -444,19 +445,19 @@ never in its arguments."
             (compile-error form "~A needs at least one argument." name))
           (let ((values (mapcar (lambda (a) (compile-expression graph a)) args))
                 (kop (if (string= name "+") :+ :*)))
-            (fold-op graph form kop values (mapcar #'literal-integer args))))
+            (fold-op graph form kop values (literal-integers graph args))))
          ((string= name "-")
           (when (null args)
             (compile-error form "- needs at least one argument."))
           (let ((values (mapcar (lambda (a) (compile-expression graph a)) args)))
             (if (rest values)
-                (fold-op graph form :- values (mapcar #'literal-integer args))
+                (fold-op graph form :- values (literal-integers graph args))
                 (apply-op graph :neg values :form form))))
          ((string= name "/")
           (unless (<= 1 (length args) 2)
             (compile-error form "/ takes 1 or 2 arguments, got ~D." (length args)))
           (let ((values (mapcar (lambda (a) (compile-expression graph a)) args))
-                (literals (mapcar #'literal-integer args)))
+                (literals (literal-integers graph args)))
             ;; (/ x) is 1 / x: the numerator is the constant 1d0, or the
             ;; integer 1 of x's type.
             (when (null (rest values))
@@ -475,7 +476,7 @@ never in its arguments."
             (unless (= (length args) arity)
               (compile-error form "~A takes ~D argument~:P, got ~D." op-name arity (length args)))
             (apply-op graph kop (mapcar (lambda (a) (compile-expression graph a)) args)
-                      :form form :literals (mapcar #'literal-integer args))))
+                      :form form :literals (literal-integers graph args))))
          ((integer-operator-p name)
           (compile-integer-form graph form name args))
          ((find-ugen op)
@@ -488,7 +489,7 @@ never in its arguments."
           (when (null args)
             (compile-error form "(LIST) needs at least one value."))
           (list-value graph (mapcar (lambda (a) (compile-expression graph a)) args)
-                      :form form :literals (mapcar #'literal-integer args)))
+                      :form form :literals (literal-integers graph args)))
          ((string= name "CHAN")
           (compile-chan graph form))
          ((string= name "MIX")
@@ -661,18 +662,25 @@ statements (SETF is allowed in them) when STATEMENT is true."
         (when (and (not sequential) (member (first binding) bound))
           (compile-error form "~S is bound twice in one ~A." (first binding) operator))
         (push (first binding) bound))
-      (let ((new '()))
+      (let ((new '())
+            (*let-literals* *let-literals*))
         (dolist (binding (second form))
-          (let ((id (compile-expression graph (second binding))))
+          (let* ((id (compile-expression graph (second binding)))
+                 (entry (cons (first binding) id))
+                 ;; A variable bound to an integer literal counts as that
+                 ;; literal (LITERAL-INTEGER).
+                 (literal (literal-integer graph (second binding))))
+            (when literal
+              (push (cons entry literal) *let-literals*))
             (if sequential
-                (push (cons (first binding) id) (graph-params graph))
-                (push (cons (first binding) id) new))))
-        (dolist (b (reverse new)) (push b (graph-params graph))))
-      (let ((last nil))
-        (let ((*statement* statement))
-          (dolist (f (cddr form)) (setf last (compile-expression graph f))))
-        (setf (graph-params graph) outer)
-        last))))
+                (push entry (graph-params graph))
+                (push entry new))))
+        (dolist (b (reverse new)) (push b (graph-params graph)))
+        (let ((last nil))
+          (let ((*statement* statement))
+            (dolist (f (cddr form)) (setf last (compile-expression graph f))))
+          (setf (graph-params graph) outer)
+          last)))))
 
 (defun compile-out (graph form)
   "Adds the top-level FORM, which must be (out bus value); returns the number

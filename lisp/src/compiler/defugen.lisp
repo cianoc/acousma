@@ -189,7 +189,8 @@ channel), from here on and for the next sample. Returns the last value."
                  ;; The variable's element type (types.lisp).
                  (unless (eq (graph-element graph v) element)
                    (setf v (cond ((eq element :f64) (convert-node graph v :f64))
-                                 ((integerp value) (integer-literal-node graph form value element))
+                                 ((literal-integer graph value)
+                                  (integer-literal-node graph form (literal-integer graph value) element))
                                  (t (compile-error form "The value given to state variable ~S is ~
                                                          ~(~A~), not ~(~A~); convert it, as in ~
                                                          (~(~A~) x)."

@@ -89,14 +89,19 @@ sign of b), (rem a b) (the sign of a), min, max, abs, the comparisons and
 if, (logand a b ...), (logior a b ...), (logxor a b ...), (lognot a),
 (ash a n) (left for positive n, right for negative n; n an integer) and
 (wrap-bits a n) (the low N bits, N a literal from 1 to 64, sign-extended
-for a signed type). Division, mod and rem by 0 give 0; the most negative
-value divided by -1 wraps to itself, and its mod and rem by -1 give 0.
+for a signed type). Division, mod and rem by a literal 0 are compile
+errors; by a 0 computed at run time they give 0. The most negative value
+divided by -1 wraps to itself, and its mod and rem by -1 give 0.
 Converting a float to an integer truncates toward zero and saturates at
-the type's limits; NaN gives 0. An integer literal takes the type of the
-integer it meets (a compile error if it does not fit); an integer and a
-float combine as floats; two different integer types need an explicit
-conversion. Comparisons give f64 1 or 0. OUT, ugen inputs and parameters
-are f64: an integer reaching them is converted.
+the type's limits; NaN gives 0. Converting between integer types keeps the
+low bits; converting an integer to f64 rounds to nearest, ties to even. An
+integer literal, or a variable bound to one by LET or LET*, takes the type
+of the integer it meets (a compile error if it does not fit), so naming a
+constant never changes the arithmetic: (let ((k 3)) (* (i32 x) k)) is i32
+arithmetic. An integer and a float combine as floats; two different
+integer types need an explicit conversion. Comparisons give f64 1 or 0.
+OUT, ugen inputs and parameters are f64: an integer reaching them is
+converted.
 
 Feedback of one sample: (z1 x) is x's value one sample earlier (0 at the
 node's first sample), and (fb (y) expr) is expr's value, in which y names
@@ -135,7 +140,10 @@ Examples:
 => DOC-CRUSH
 (handler-case (defsynth doc-mixed ((x 1) (y 2)) (out 0 (+ (i32 x) (u8 y))))
   (synth-compile-error (c) (synth-compile-error-message c)))
-=> \"+ combines i32 and u8: two integer types combine only through an explicit conversion, as in (i32 x).\""
+=> \"+ combines i32 and u8: two integer types combine only through an explicit conversion, as in (i32 x).\"
+(handler-case (defsynth doc-let-literal ((x 1)) (out 0 (let ((k 300)) (+ (u8 x) k))))
+  (synth-compile-error (c) (synth-compile-error-message c)))
+=> \"The literal 300 does not fit in u8 (0 to 255).\""
   `(define-synthdef ',name ',params ',body))
 
 (defun synthdef-ir (name)
