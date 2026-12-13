@@ -1,10 +1,11 @@
 ;;;; Nami patterns: a library of patterns, functions of time, in Common Lisp.
-;;;; It depends on nothing but SBCL; the tests add Parachute.
+;;;; It depends on nami-scales (for pitch values); the tests add Parachute.
 
 (defsystem "nami-patterns"
   :description "Nami patterns: TidalCycles-style functions of exact time."
   :version "0.1.0"
   :license "GPL-3.0-or-later"
+  :depends-on ("nami-scales")
   :pathname "src/"
   :serial t
   :components ((:file "package")

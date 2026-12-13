@@ -23,3 +23,11 @@
   (is equal '()
       (uiop:symbol-call :nami-patterns/doc-tools :run-guide-examples
                         (asdf:system-relative-pathname :nami-patterns "README.md"))))
+
+;;; The scales-and-pitch guide needs no engine either.
+(define-test scales-guide-examples
+  :parent nami-patterns/tests
+  (is equal '()
+      (uiop:symbol-call :nami-patterns/doc-tools :run-guide-examples
+                        (merge-pathnames "docs/guides/scales-and-pitch.md"
+                                         (asdf:system-relative-pathname :nami-patterns "../../")))))

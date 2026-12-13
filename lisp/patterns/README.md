@@ -1,10 +1,12 @@
 # Nami patterns
 
-Two Common Lisp systems for writing music as patterns. `nami-patterns` is a
+Common Lisp systems for writing music as patterns. `nami-patterns` is a
 library of patterns in the style of TidalCycles: a pattern is a function from a
 span of time to the events in it, and time is exact (rationals, counted in
-beats). `nami-play` plays those patterns on the Nami audio engine, live or
-offline to a WAV file.
+beats). `nami-scales` gives the pitches in them: tunings (exact ratios, cents,
+equal divisions, Scala files), scales, modes, note names, degrees and chords.
+`nami-play` plays patterns on the Nami audio engine, live or offline to a WAV
+file. `nami-syntax` is an optional reader syntax for them.
 
 ```lisp
 (mapcar #'event-value (query (every-n 2 #'rev (seq 1 2 3 4)) 0 8))
@@ -13,7 +15,7 @@ offline to a WAV file.
 
 `seq` fits its steps into one cycle (4 beats), `every-n` reverses every second
 cycle, and `query` returns the events between beats 0 and 8. `nami-patterns`
-depends on nothing but SBCL and runs without the engine.
+depends on nothing but SBCL and `nami-scales`, and runs without the engine.
 
 ## Installation
 
@@ -32,6 +34,7 @@ Then, in SBCL from the repository root:
 
 ```lisp no-run
 (asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))
+(asdf:load-asd (merge-pathnames "lisp/patterns/nami-scales.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-patterns.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-play.asd" (uiop:getcwd)))
 (asdf:load-asd (merge-pathnames "lisp/patterns/nami-syntax.asd" (uiop:getcwd)))
@@ -40,8 +43,9 @@ Then, in SBCL from the repository root:
 
 `nami-play` depends on `nami-patterns` and on `nami-engine`, the engine's Lisp
 client. `nami-syntax` is optional and needs only `named-readtables`. To use
-the patterns alone, load only `nami-patterns.asd` and
-`(asdf:load-system :nami-patterns)`.
+the patterns alone, load only `nami-scales.asd` and `nami-patterns.asd`, and
+`(asdf:load-system :nami-patterns)`. Scale degrees, tunings and chords are
+taught in [docs/guides/scales-and-pitch.md](../../docs/guides/scales-and-pitch.md).
 
 ## Usage
 
@@ -132,6 +136,8 @@ From the repository root:
 ## Documentation
 
 - [Getting started](../../docs/guides/getting-started.md): play a pattern, change it while it plays, stop it, play a passage once and render it to a file.
+- [Scales and pitch](../../docs/guides/scales-and-pitch.md): write a tune by scale degree and hear it in three tunings.
+- [nami-scales reference](../../docs/reference/nami-scales.md)
 - [nami-patterns reference](../../docs/reference/nami-patterns.md)
 - [nami-play reference](../../docs/reference/nami-play.md)
 - [nami-syntax reference](../../docs/reference/nami-syntax.md)

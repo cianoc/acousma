@@ -23,10 +23,14 @@ Examples:
 
 ### event-notes
 
-`(event transport)`
+`(event transport &optional pitch-env)`
 
 Turns the onset EVENT into notes for the engine, a list of
-(instrument args onset end) with the times in seconds on TRANSPORT.
+(instrument args onset end) with the times in seconds on TRANSPORT. A field
+whose value is a symbolic pitch (NAMI-SCALES:PITCH-P) is resolved to Hz in
+PITCH-ENV (a NAMI-SCALES:PITCH-ENV; nil means an empty one, in which note
+names and MIDI numbers resolve in 12-EDO at A = 440 Hz); one that cannot be
+resolved signals BAD-EVENT, with a USE-VALUE restart for the field's value.
 The event's value must be a fields map; tuples in it expand, one note per
 element. Its :instrument is the synthdef's symbol. The fields :instrument,
 :part, :voice, :rest, :legato and :nudge are not sent; every other field must
@@ -54,6 +58,11 @@ Examples:
                          :value (fields :instrument 'sine :rest t))
              (make-transport))
 => NIL
+(event-notes (make-event :whole-start 0 :whole-end 1
+                         :part-start 0 :part-end 1
+                         :value (fields :instrument 'event-notes-doc-tone :freq :a4))
+             (make-transport))
+=> ((EVENT-NOTES-DOC-TONE (:FREQ 440.0d0) 0 1/2))
 ```
 
 ### late-count
@@ -251,7 +260,7 @@ Examples:
 
 ### play-pattern
 
-`(name pattern &key (seed 0) (from-start :default))`
+`(name pattern &key (seed 0) (from-start :default) pitch-env)`
 
 Plays PATTERN as player NAME, from the first cycle boundary (a multiple of
 +CYCLE+ beats) not yet sent; a player already named NAME is replaced there,
@@ -284,6 +293,13 @@ still :SCHEDULED, and the notes that use it are not sent but logged, without
 the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
 the instrument builds it again, so after fixing a synthdef, play the pattern
 again.
+
+PITCH-ENV (a NAMI-SCALES:PITCH-ENV, or nil for an empty one) is what the
+player's symbolic pitches resolve against: each field whose value is a pitch
+(:A4, (NAMI-SCALES:DEGREE 2), ...) is sent as its frequency in Hz. A pitch
+that cannot resolve (a degree with no mode, say) is an error in that event:
+logged, and that note dropped. Any other value signals PLAY-ERROR. Until
+timelines exist this is how a player gets its scale, mode and harmony.
 
 FROM-START T places PATTERN's beat 0 at the swap beat, so it plays from its
 beginning whenever it is played, and its cycle and pass numbers (and so its
@@ -372,7 +388,7 @@ Examples:
 
 ### render-pattern
 
-`(pattern path &key beats (bpm 120) (tail 1) (seed 0) (sample-rate 48000) (format :f32))`
+`(pattern path &key beats (bpm 120) (tail 1) (seed 0) (sample-rate 48000) (format :f32) pitch-env)`
 
 Renders PATTERN from beat 0 to beat BEATS to the WAV file PATH through the
 engine's offline path (a :null engine that renders faster than real time).
@@ -383,14 +399,16 @@ TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are positive and
 TAIL not negative. A missing or non-positive BEATS or a negative TAIL signals
 PLAY-ERROR, and a non-positive BPM signals PATTERN-ERROR (PLAY-ERROR is a kind
 of PATTERN-ERROR, so handling PLAY-ERROR does not catch it). SEED is the
-integer seed of the pattern's random choices, SAMPLE-RATE the file's rate in Hz
+integer seed of the pattern's random choices, PITCH-ENV the pitch environment
+its symbolic pitches resolve against (see PLAY-PATTERN), SAMPLE-RATE the file's rate in Hz
 and FORMAT the engine's sample format, :F32 or :F64. The duration is computed
 exactly, and becomes frames only as the engine rounds it.
 
 The pattern is played as PLAY-PATTERN plays it (see EVENT-NOTES): each event's
 value is a fields map with an :INSTRUMENT, the synthdef's symbol, which must be
 defined (DEFSYNTH); it is built as needed. An error in an event is signalled,
-with two restarts: SKIP-EVENT drops that note and goes on (the file is
+with two restarts (three for a pitch that cannot resolve, which also offers
+USE-VALUE for the field's value): SKIP-EVENT drops that note and goes on (the file is
 written without it), and ABORT abandons the render: no file is written and
 NIL is returned. Leaving by any other non-local exit writes no file either.
 

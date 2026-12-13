@@ -21,6 +21,14 @@ Examples:
   (%make-rate-limited-log :stream stream :interval interval
                           :clock (or clock #'wall-seconds)))
 
+;;; The rule for log keys: a key is built from the kind of error and the
+;;; player, never from a value. Occurrences under one key share one rate
+;;; limit, so a key that holds the offending value (a misspelled note, a bad
+;;; field value, a window's span, a pattern function's message) gives every
+;;; distinct value its own key and floods the log. Values go in the
+;;; condition's report (OFFENDING-VALUE), which the first line prints. This
+;;; has gone wrong three times: the bad-event key, the pattern-error key and
+;;; the pitch key (a misspelled note name).
 (defun log-error (log key condition &key player)
   "Logs CONDITION for PLAYER under KEY, any list (compared with EQUAL) that
 names the kind of error: occurrences under one key share one rate limit, so a

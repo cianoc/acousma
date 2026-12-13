@@ -48,7 +48,12 @@ that have already gone by. Never signals."
   "True when PATTERN is a passage: a pattern whose meta holds a :LENGTH."
   (and (pattern-p pattern) (getf (pattern-meta pattern) :length) t))
 
-(defun play-on (scheduler name pattern &key (seed 0) (from-start :default) launch)
+(defun check-pitch-env (pitch-env)
+  (unless (or (null pitch-env) (nami-scales:pitch-env-p pitch-env))
+    (error 'play-error :value pitch-env
+                       :detail ":pitch-env must be a pitch environment (NAMI-SCALES:MAKE-PITCH-ENV) or nil")))
+
+(defun play-on (scheduler name pattern &key (seed 0) (from-start :default) launch pitch-env)
   "PLAY-PATTERN's work on SCHEDULER, and the only way a player is added or
 replaced live (the tests drive it on a manual scheduler). The trial runs
 outside the scheduler's lock, so a slow trial never stalls the loop and a
@@ -64,6 +69,7 @@ trial succeeded and no scheduler became active during the trial (a pattern
 function may itself call PLAY-PATTERN, which starts one): then the player goes
 to that scheduler instead, and SCHEDULER, never launched, is dropped with no
 hook installed and no thread. Returns PLAY-PATTERN's values."
+  (check-pitch-env pitch-env)
   (let* ((from-start (if (eq from-start :default)
                          (passage-pattern-p pattern)
                          from-start))
@@ -93,12 +99,12 @@ hook installed and no thread. Returns PLAY-PATTERN's values."
         (let ((swap (with-scheduler-lock (scheduler)
                       (let ((swap (max start (next-boundary (scheduler-horizon scheduler)))))
                         (publish-player (scheduler-players scheduler) name (placed swap)
-                                        swap context)))))
+                                        swap context pitch-env)))))
           (when launch
             (launch-scheduler scheduler))
           (values :scheduled swap))))))
 
-(defun play-pattern (name pattern &key (seed 0) (from-start :default))
+(defun play-pattern (name pattern &key (seed 0) (from-start :default) pitch-env)
   "Plays PATTERN as player NAME, from the first cycle boundary (a multiple of
 +CYCLE+ beats) not yet sent; a player already named NAME is replaced there,
 so no onset is played by both versions. SEED is the integer seed of the
@@ -130,6 +136,13 @@ still :SCHEDULED, and the notes that use it are not sent but logged, without
 the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
 the instrument builds it again, so after fixing a synthdef, play the pattern
 again.
+
+PITCH-ENV (a NAMI-SCALES:PITCH-ENV, or nil for an empty one) is what the
+player's symbolic pitches resolve against: each field whose value is a pitch
+(:A4, (NAMI-SCALES:DEGREE 2), ...) is sent as its frequency in Hz. A pitch
+that cannot resolve (a degree with no mode, say) is an error in that event:
+logged, and that note dropped. Any other value signals PLAY-ERROR. Until
+timelines exist this is how a player gets its scale, mode and harmony.
 
 FROM-START T places PATTERN's beat 0 at the swap beat, so it plays from its
 beginning whenever it is played, and its cycle and pass numbers (and so its
@@ -201,7 +214,7 @@ Examples:
     ;; thread starts, so the first player starts at beat 0.
     (let ((running (active-scheduler)))
       (cond (running
-             (play-on running name pattern :seed seed :from-start from-start))
+             (play-on running name pattern :seed seed :from-start from-start :pitch-env pitch-env))
             (*in-scheduler-thread*
              ;; A pattern function in a scheduler thread that is stopping:
              ;; starting a scheduler here would outlive the shutdown.
@@ -213,7 +226,7 @@ Examples:
                          (list name 'play-error :in-scheduler-thread) c name)
                (values :kept nil c)))
             (t
-             (play-on (engine-scheduler) name pattern :seed seed :from-start from-start
+             (play-on (engine-scheduler) name pattern :seed seed :from-start from-start :pitch-env pitch-env
                       :launch t))))))
 
 (defun stop-pattern (name)

@@ -2316,8 +2316,10 @@ Apply the numeric function FN to the event values VA and VB and return
 the result. Numbers: (FN va vb). Two tuples: elementwise, to the longer
 length, the shorter wrapping. A tuple and a number: the number is broadcast.
 Two fields maps: the union, with FN applied to the keys in both. Fields and a
-number: FN applied to every numeric or tuple field, other fields kept.
-Anything else signals FIELDS-ERROR.
+number: FN applied to every numeric or tuple field, other fields kept. A
+symbolic pitch (see NAMI-SCALES:PITCH+) plus or minus a number, or a number
+plus a pitch, moves the pitch in its own unit: degrees, positions, steps or
+cents. Anything else signals FIELDS-ERROR.
 
 Examples:
 
@@ -2334,6 +2336,8 @@ Examples:
 => #<FIELDS :A 6 :S :X>
 (handler-case (value-op #'+ :a 1) (fields-error () :signalled))
 => :SIGNALLED
+(value-op #'+ (nami-scales:degree 0) 2)
+=> #<DEGREE 2>
 ```
 
 ### value=
@@ -2342,7 +2346,8 @@ Examples:
 
 Return true when A and B are equal as event values: numbers by eql (so 1
 and 1.0 differ), strings by string=, fields maps by key set and value=
-(insertion order is ignored), tuples elementwise, otherwise eql.
+(insertion order is ignored), tuples elementwise, symbolic pitches by
+NAMI-SCALES:PITCH=, otherwise eql.
 
 Examples:
 
@@ -2353,6 +2358,8 @@ Examples:
 => NIL
 (value= 1 1.0)
 => NIL
+(value= (nami-scales:degree 2) (nami-scales:degree 2))
+=> T
 ```
 
 ### walk

@@ -79,7 +79,7 @@ Within the core, three pattern models were considered:
 ### Beats, bars and cycles
 
 - **A beat** is the timeline's tempo unit: a quarter note unless the timeline says otherwise. A meter n/d gives a bar of n × (4/d) beats, so 6/8 is 3 beats and 7/8 is 3½ beats. This matches the engine's clocks, where quantum is bar length in beats.
-- **A cycle** is the unit that `cat`, `<>` alternation and the mini-notation fit into. A pattern chooses its cycle, as one of:
+- **A cycle** is the unit that `cat`, `<>` alternation and the `{ }` and `#{ }` brackets fit into. A pattern chooses its cycle, as one of:
   - **the bar** (default): one bar of the pattern's timeline, so it follows the time signature. A four-step string in a 7/8 bar gives four even steps over 3½ beats.
   - **a fixed length** in beats (`:cycle (beats 5)`), regardless of meter.
   - **free**: no cycle at all. A finite passage has its own natural length and runs across bar or tala boundaries; a korvai spanning several tala cycles is the typical case.
@@ -133,9 +133,9 @@ Rhythm inputs, all producing patterns:
 - step strings (`"x-x_ |x--x"`), as in `sc-sequencers`;
 - rhythm trees (Common Music/OpenMusic style), which also give notation its tuplets directly;
 - Euclidean rhythms with rotation;
-- Tidal's mini-notation, as a string syntax for quick live coding.
+- the bracket syntax of `docs/superpowers/specs/2026-12-11-nami-syntax-design.md` (`{ }`, `#{ }`, `[ ]`), with Tidal-style modifiers on its elements (`:bd*2`, `:sn@3`, `:hh?`, `:bd(3 8)`, `:a!3`, `:a/2`), added in P2c.
 
-The mini-notation covers Tidal's core syntax: sequences, `~` rests, `[ ]` subdivision, `.` grouping, `< >` alternation per cycle, `{ }` polymetric sequences (including `{ }%n`), `*` and `/`, `!` repeat, `@` and `_` elongation, `?` chance, `|` random choice, `,` stacking, `(k,n,r)` Euclidean, and `:` for indexed values (such as sample variants). The test suite includes examples taken from Tidal's own documentation, with their expected events.
+Tidal's mini-notation as strings is not included (decided 2026-12-12): the brackets and their modifiers take its place for quick live coding.
 
 The notes of `euclid` and `rhythm-tree` are empty fields maps by default (their `:value` key overrides it), so a rhythm takes its values from a merge: `(!> (euclid 3 8) (fields :freq 48))`. `steps` keeps its values (numbers and keywords), because a step string also writes values; `(structure-only (steps …))` makes it a pure rhythm. A merge given a value that is not a fields map signals `fields-error`, whose message suggests `structure-only` or `as-field`.
 
@@ -147,12 +147,13 @@ The notes of `euclid` and `rhythm-tree` are empty fields maps by default (their 
 
 ### Pitch and scales
 
-The `music-scales` model is ported into `nami-scales` and extended:
+The `music-scales` model is ported into `nami-scales` and extended: *(Spec note, P2a: until timelines exist (P2b), `play-pattern` and `render` take `:pitch-env`, an explicit scale, mode, harmony and transposition, and resolve pitches against it. P2b replaces it with the timeline.)*
 - **Layers.** A **tuning** (ratios as exact rationals where given, cents, EDO, Scala `.scl`/`.kbm`, any period) underlies a **scale** (a tuning plus a root frequency, note names with alternative spellings and offsets), which underlies a **mode** (a subset of degrees with a root).
 - **Fractional degrees** interpolate in cents, as in the sketch.
 - **To add:** scale subsets, frequency → nearest note, and Scala import. The Scala parser is shared with the engine's tuning loader, or matches it.
 - **Symbolic pitch types:**
   - note name with spelling (`:c4`, `:c+4`, `:d-4`, microtonal accidentals);
+    Accidentals are `+` (sharp) and `-` (flat), doubled for double sharp and flat; in an equal division other than 12 they move by its apotome (seven fifths less four octaves), as in ups and downs notation. `^` and `v` raise or lower by one step of the current equal division, so a quarter-tone is `:c^4` in 24-EDO. In 12-EDO a step is just a sharp or flat, so `^` and `v` there are an error naming the tuning, as they are in a tuning that is not an equal division. Octave digits are 0 or more, with C4 the octave of MIDI note 60; lower notes are written `(note :c -1)` or as MIDI numbers. In chord symbols the root uses the same accidentals, so minor is written `m`, never `-`. *(Approved 2026-12-12.)*
   - degree of a mode, given or "the current one from the timeline";
   - chord tone: a note of the current harmony, chosen by
     - **position,** counting the chord's notes upwards from the root, starting at 1. So 2 in C minor is E♭. Positions beyond the chord's size continue into the next octave (4 in a C minor triad is the C an octave above the root), and positions below 1 go down.
@@ -220,7 +221,7 @@ The `music-scales` model is ported into `nami-scales` and extended:
     Any of these can also scale the level above it rather than replace it (`:swing (:scale 0.5)`, half the timeline's swing), so one swing change in the timeline still moves every part.
   - **Per-entry subdivision.** Each setting carries its own subdivision (eighths, sixteenths), so the hats can swing sixteenths while the bass swings eighths.
   - **Engine-side swing matches.** The step sequencer's per-track swing (spec) and `beat-trig :swing` take the same amounts, so a part played by an engine sequencer swings the same as the same part played by a pattern.
-- **Defaults**: a fresh timeline is 4/4 at 120 bpm, with no swing and no loop. This is DAW-like and required for "no need to be explicit". Musical content has **no** default: asking for the harmony or scale where none is set is an error naming the position and timeline, not C major.
+- **Defaults**: a fresh timeline is 4/4 at 120 bpm, with no swing and no loop. This is DAW-like and required for "no need to be explicit". Musical content has **no** default: asking for the harmony or scale where none is set is an error naming the position and timeline, not C major. Note names and MIDI numbers resolve against 12-tone equal temperament at A = 440 Hz when no scale or tuning is set, as the engine's default tuning does; degrees, chord tones and chord roots have no default. *(Approved 2026-12-12.)*
 
 ### Live use
 
@@ -268,6 +269,8 @@ Steady-state rendering of a loop must allocate little:
 
 **Target (agreed in P1, 2026-12-06):** the reference loop in `nami-patterns/bench` (cycle 4, `do-events` over consecutive windows) conses at most 1300 bytes per event with 1/8-beat windows and 950 with 1-beat windows, on the pinned SBCL. A later plan may lower these numbers; raising them needs approval.
 
+**Pitch resolution (agreed in P2a, 2026-12-12):** once a scale has resolved a pitch, resolving it again conses at most 32 bytes (`nami-patterns/bench`, `test.sh bench`, one line per kind of pitch); the scales cache parsed note names, note steps, spellings and the frequencies of up to 4096 integer steps per scale. A frequency that is not cached (a fractional step or degree, as from a glide or a signal, or a step past that limit) is computed with typed double-float arithmetic and conses only the double-float it returns, 16 bytes. An integer step's frequency is the same whether cached or not: the step's frequency in the reference's period times a power of the period. With an octave period that power of two is exact, so octaves are exact multiples, and a tuning of exact ratios gives the reference frequency times the exact ratio, rounded once; another period (Bohlen–Pierce's 3/1) is within a few units in the last place of it.
+
 ### Packaging
 
 ASDF systems under `lisp/patterns/`, each in its own `.asd` file so this track never edits the engine's `nami.asd`:
@@ -289,21 +292,24 @@ ASDF systems under `lisp/patterns/`, each in its own `.asd` file so this track n
 
 These go into `docs/spec.md` (Time, scheduling and clocks; Transport) when the user approves them, before plan 5 is written.
 
-## Plan sequence for this track (proposed)
+## Plan sequence for this track (proposed; the current order is in `roadmap.md`)
 
 | Plan | Contents | Needs the engine? |
 |---|---|---|
 | **P1. Core** | Rational time, spans, events with whole/part, `!>`, query patterns, structure operators, time combinators, tuples, rhythm inputs (step strings, trees, Euclid), generators with seeding and checkpoints, the garbage benchmark | No |
-| **P2. Pitch, harmony and timelines** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords, timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice, alignment operators (`land-on`, eduppu offsets, tihai and korvai), mini-notation | No |
-| **P3. Scores, MIDI files, interim sound** | Neutral score, SMF writer, interim engine renderer in seconds (live and offline), named players | Uses the current client only |
+| **P2a. Scales and pitch** | Port and extend `music-scales` (exact ratios, Scala, subsets, frequency → note), pitch types, chords | No |
+| **P2b. Timelines** | Timelines as lanes (built-in and user lanes; held, ramped, computed and patterned values; the suggested standard lanes) with meter (including additive groupings and talas with nadai), tempo, swing, harmony, loops and queries, cycle choice | No |
+| **P2c. Alignment, bracket modifiers and playback** | Alignment operators (`land-on`, eduppu offsets, tihai and korvai); modifiers inside `{ }` and `#{ }` (`*`, `/`, `@`, `?`, `(k n)`, `!`; see the syntax design's amendment) in place of mini-notation strings; the player extended to timelines, lanes and swing, live and offline (moved from P3) | Uses the current client only |
+| **P3. Scores and MIDI files** | Neutral score, SMF writer | No |
 | **P4. Notation** | Notation model, quantiser, MusicXML and LilyPond writers with microtonal accidentals | No |
-| **P5. Engine integration** | After engine plan 5: timelines on engine clocks with loop regions, beat scheduling, step-sequencer interplay, live MIDI when available | Yes |
+| **P5. Patterns on engine clocks** | After engine plans 5 and 5b: timelines on engine clocks with loop regions, beat scheduling, live MIDI input | Yes |
+| **P5b. Step-sequencer interplay** | After engine plan 6: patterns driving and reading engine step sequencers | Yes |
 
 ## Left to the builder
 
 - Internal representations (struct layouts, map implementation) within the garbage constraint.
 - Operator and function names, except where fixed above (`!>` and the other `!` operators, `play-pattern`, `locate`, the query names).
-- The exact chord-symbol grammar and mini-notation details beyond the listed subset.
+- The exact chord-symbol grammar beyond the listed subset.
 - LilyPond and MusicXML formatting details, and which extended accidental sets to support beyond quarter-tones.
 - Checkpoint spacing for stateful generators.
 

@@ -135,8 +135,10 @@ Examples:
 the result. Numbers: (FN va vb). Two tuples: elementwise, to the longer
 length, the shorter wrapping. A tuple and a number: the number is broadcast.
 Two fields maps: the union, with FN applied to the keys in both. Fields and a
-number: FN applied to every numeric or tuple field, other fields kept.
-Anything else signals FIELDS-ERROR.
+number: FN applied to every numeric or tuple field, other fields kept. A
+symbolic pitch (see NAMI-SCALES:PITCH+) plus or minus a number, or a number
+plus a pitch, moves the pitch in its own unit: degrees, positions, steps or
+cents. Anything else signals FIELDS-ERROR.
 
 Examples:
 (value-op #'+ 1 2)
@@ -150,8 +152,14 @@ Examples:
 (value-op #'* (fields :a 2 :s :x) 3)
 => #<FIELDS :A 6 :S :X>
 (handler-case (value-op #'+ :a 1) (fields-error () :signalled))
-=> :SIGNALLED"
+=> :SIGNALLED
+(value-op #'+ (nami-scales:degree 0) 2)
+=> #<DEGREE 2>"
   (cond ((and (numberp va) (numberp vb)) (funcall fn va vb))
+        ((and (realp vb) (pitch-struct-p va) (or (eq fn #'+) (eq fn #'-)))
+         (pitch-move va (if (eq fn #'-) (- vb) vb)))
+        ((and (realp va) (pitch-struct-p vb) (eq fn #'+))
+         (pitch-move vb va))
         ((and (tuple-p va) (tuple-p vb))
          (let ((n (max (tuple-length va) (tuple-length vb))))
            (when (or (zerop (tuple-length va)) (zerop (tuple-length vb)))
@@ -183,6 +191,17 @@ Examples:
                        (if (or (numberp x) (tuple-p x)) (value-op fn va x) x))
                      vb))
         (t (value-op-error va vb))))
+
+(defun pitch-struct-p (x)
+  "True when X is a symbolic pitch other than a note keyword."
+  (and (typep x 'structure-object) (nami-scales:pitch-p x)))
+
+(defun pitch-move (pitch n)
+  "NAMI-SCALES:PITCH+, its error reported as FIELDS-ERROR."
+  (handler-case (nami-scales:pitch+ pitch n)
+    (nami-scales:scale-error (c)
+      (error 'fields-error :value (list pitch n)
+                           :detail (nami-scales:scale-error-detail c)))))
 
 (defun value-op-error (va vb)
   (error 'fields-error :value (list va vb)

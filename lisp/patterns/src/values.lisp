@@ -221,7 +221,8 @@ Examples:
 (defun value= (a b)
   "Return true when A and B are equal as event values: numbers by eql (so 1
 and 1.0 differ), strings by string=, fields maps by key set and value=
-(insertion order is ignored), tuples elementwise, otherwise eql.
+(insertion order is ignored), tuples elementwise, symbolic pitches by
+NAMI-SCALES:PITCH=, otherwise eql.
 
 Examples:
 (value= (fields :a 1 :b 2) (fields :b 2 :a 1))
@@ -229,8 +230,12 @@ Examples:
 (value= (tuple 1 2) (tuple 1 3))
 => NIL
 (value= 1 1.0)
-=> NIL"
+=> NIL
+(value= (nami-scales:degree 2) (nami-scales:degree 2))
+=> T"
   (cond ((and (stringp a) (stringp b)) (string= a b))
+        ((and (typep a 'structure-object) (nami-scales:pitch-p a))
+         (and (nami-scales:pitch-p b) (nami-scales:pitch= a b)))
         ((and (fields-p a) (fields-p b))
          (and (= (length (%fields-keys a)) (length (%fields-keys b)))
               (let ((missing (list nil)))

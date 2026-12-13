@@ -14,3 +14,9 @@
   ;; The agreed garbage target (design doc, "Garbage").
   (true (<= (nth-value 2 (nami-patterns/bench:measure)) 1300))
   (true (<= (nth-value 2 (nami-patterns/bench:measure :window 1)) 950)))
+
+;;; The agreed limit on bytes per resolved pitch, once its scale has seen it.
+(define-test pitch-resolution-garbage
+  :parent nami-patterns/tests
+  (loop for (label bytes) in (nami-patterns/bench:measure-pitches :count 20000)
+        do (true (<= bytes nami-patterns/bench:+pitch-byte-limit+) "~A: ~,1F bytes" label bytes)))

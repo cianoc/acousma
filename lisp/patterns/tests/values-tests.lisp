@@ -94,3 +94,11 @@
   (fail (nami-patterns::check-value #'car) 'fields-error)
   (fail (nami-patterns::check-value (list* 1 2 3)) 'fields-error)
   (fail (nami-patterns::check-value (list 1 #'car)) 'fields-error))
+
+(define-test pitch-values
+  :parent nami-patterns/tests
+  (true (value= (nami-scales:degree 2) (nami-scales:degree 2)))
+  (false (value= (nami-scales:degree 2) (nami-scales:degree 3)))
+  (true (value= (tuple (nami-scales:degree 0) :c4) (tuple (nami-scales:degree 0) :c4)))
+  (is eq :c4 (event-value (first (query (pure :c4) 0 4))))
+  (true (value= (nami-scales:midi 60) (event-value (first (query (pure (nami-scales:midi 60)) 0 4))))))
