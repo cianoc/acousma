@@ -7,7 +7,8 @@ Dates are estimates from progress so far (2026-12-12): a medium engine plan has 
 | Type | ID | Step | Description | Outcome | Expected |
 | --- | --- | --- | --- | --- | --- |
 | Server | — | Housekeeping | Licence in spec and `.asd` files, spec pointer to the patterns design, roadmap updates (Light tier) | Docs match the plan | Dec 13 |
-| Server | 3b | Language types | Typed parameters, ranges, loops, delays, integer maths, band-limited oscillators | Clean oscillators, delays, bit-level synthesis | Dec 19 |
+| Server | 3b | Language types | Typed and array parameters, integer maths, ranges, loops, delays, local feedback; engine-client docs, README and guide | Delays, bit-level synthesis, a documented client | Dec 19 |
+| Server | 3b2 | Language types, part 2 | Time values, seeded random ugens, stability checks, vectors and matrices with `solve-newton`, band-limited oscillators, aliasing, intermodulation and zipper measurements | Clean oscillators, physical models | Dec 24 |
 | Server | 3c | Runtime | Envelopes, release, NaN protection, groups, buses, buffers, recording, value channels | First usable as an instrument | Dec 31 |
 | Client | P2a | Scales and pitch | `nami-scales`: tunings, scales, modes, Scala, pitch types, chords | Notes by name, degree and ratio | Jan 4 |
 | Client | P2b | Timelines | Lanes, meter with groupings and talas, tempo, swing, harmony, loops and position queries | Harmony and form over time | Jan 12 |
@@ -43,3 +44,4 @@ Dates are estimates from progress so far (2026-12-12): a medium engine plan has 
 - **P5 split:** P5 follows plan 5 and 5b; step-sequencer interplay becomes P5b, after plan 6.
 - **S1:** binds Rubber Band itself for offline stretching (9b2 adds only the real-time ugen) and uses plan 4's resampler, so no interim resampler is built.
 - **IDs:** native ugens and Faust are 8b, the ugen library 8c.
+- **3b split** (2026-12-12): plan 3b's second half becomes 3b2, right after it. Later dates are not yet moved to make room.

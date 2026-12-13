@@ -14,13 +14,15 @@
 
 **Spec:** `docs/spec.md`, sections "The language" (feedback, arrays and loops, numeric types, delay lines, parameters, other built-ins), "Compiler pipeline and IR" (stages 3 and 6), "Nodes" (three-phase init, stability checks), "Time, scheduling and clocks" (time inside synths) and "Testing and measuring ugens". Also `docs/superpowers/specs/2026-12-11-nami-syntax-design.md`, decision 2 (lists expand, vectors don't). Where this plan and the spec disagree, the spec wins unless this plan says "Spec note".
 
-## Decisions for review (answer before Task 1 starts)
+## Decisions (approved by the user, 2026-12-12)
 
-Each has a recommendation; the tasks below are written to it.
+All twelve recommendations were approved, with the additions noted under D1 and D2. Building starts when the user says P2a has merged.
 
-- **D1. Split.** The plan has 16 tasks, about 3a's size, and the timeline gives it six days. Recommendation: build it as written, but cut a PR after Part A (Tasks 1–9: docs, types, parameters, arrays, ranges, loops, delays, feedback). Part B (Tasks 10–16) becomes **3b2** with its own PR and the roadmap row split in that PR. The alternative is one PR at the end.
+- **D1. Split (approved).** Part A (Tasks 1–9) is plan 3b with its own branch and PR. Part B (Tasks 10–16) is plan **3b2**, built on its own branch after 3b merges, with its own PR. Both roadmaps already show the split (committed with this plan).
 - **D2. Integer semantics (spec change, Task 3).** Odin's integer division traps on zero, and float-to-int casts of NaN or of out-of-range values are undefined in LLVM. Neither may happen on the RT thread. Proposed spec wording, appended to "Numeric types":
-  > Integer arithmetic wraps on overflow. Division and remainder by zero give 0, and the most negative value divided by −1 gives itself. `(ash x n)` shifts left for positive n and right for negative n (arithmetic for signed types, logical for unsigned); a shift of the type's width or more gives 0, or −1 for a negative signed value shifted right. Converting a float to an integer type truncates toward zero and saturates at the type's limits; NaN gives 0. An integer literal takes the type of the integer operand it meets, and is a compile error if it does not fit. An integer and a float combine as floats. Two different integer types combine only through an explicit conversion such as `(i32 x)`. Any value reaching an f64 context (`out`, a ugen input) is converted to f64.
+  > Integer arithmetic wraps on overflow. Division, `mod` and `rem` by zero give 0. For every signed width, the most negative value divided by −1 wraps to itself, and its `mod` or `rem` by −1 gives 0 (both trap in hardware on x86). `(ash x n)` shifts left for positive n and right for negative n (arithmetic for signed types, logical for unsigned); a shift of the type's width or more gives 0, or −1 for a negative signed value shifted right. Converting a float to an integer type truncates toward zero and saturates at the type's limits; NaN gives 0. An integer literal takes the type of the integer operand it meets, and is a compile error if it does not fit. An integer and a float combine as floats. Two different integer types combine only through an explicit conversion such as `(i32 x)`. Any value reaching an f64 context (`out`, a ugen input) is converted to f64.
+
+  **Added by the user:** the MIN / −1 and MIN `mod`/`rem` −1 cases for every signed width (i8, i16, i32, i64), tested on arm64 (macOS, nami-linux) and amd64 (CI), scalar and SIMD. A Spec note: `:debug` builds (3e) should report integer division by zero, since the safe 0 can hide bugs.
 - **D3. Array parameters (spec change, Task 5).** Proposed: `(freqs :type (array :max 16) :default #(400 800 1200))`. An array parameter has a fixed maximum length and a current length, which is the length of the vector last sent (0 to max). A longer vector is an error naming the parameter and the maximum. The element type is f64, or an integer type with `(array :max 16 :element i32)`. On the wire one parameter carries a count and that many values, set atomically at one sample offset. `(length freqs)` is the current length.
 - **D4. Parameter types (spec note, Task 4).** `buffer` and `bus` types wait for 3c, which creates buffers and buses; until then using them is a compile error naming plan 3c. `:convert` names a ugen (`#'db->amp` names the ugen `db->amp`), inlined at the parameter's input, so the conversion runs only when the parameter changes. Metadata (curve, units, description) stays in Lisp; the engine receives kind, range, default and maximum length. The built-in types' ranges and defaults (Task 4) are my proposals: the spec names the types only.
 - **D5. Loop syntax (Task 7).** `:max` sits after the `for` clause: `(loop for i below nharm :max 32 sum ...)`. A constant count lowers to multichannel expansion: that is SIMD across iterations for free, through 3a's SIMD across channels. A runtime count with a maximum becomes a real Odin loop with state sized to the maximum, so CPU scales with the current count (the spec's rule). It runs in groups of SIMD lanes with a scalar tail, which is the 3a carry-over "SIMD across loop iterations". A count above the maximum is clamped; a negative or NaN count is 0.
@@ -41,6 +43,7 @@ Part B (Tasks 10–16): time values; seeded random ugens; stability checks; vect
 Not in this plan: `node-elapsed` in beats and bars, `beat-position` and other clock values (plan 5); buffers, buses and `buffer`/`bus` parameter types, reporting a clamped delay time, `:debug` bounds checks (3c); oversampling, so delay sizes use k = 1 until plan 4 (the formula keeps k); per-bin arrays (4).
 
 **Spec notes (temporary shortcuts, each removed by the plan named):**
+- **Integer division by zero** gives 0 silently; `:debug` builds should report it (plan 3e) because the safe 0 can hide bugs (Task 3).
 - **`buffer` and `bus` parameter types** are a compile error naming plan 3c until 3c lands (Task 4).
 - **A delay time beyond its maximum** is clamped, not reported, until 3c's synth logging (Task 8).
 - **`node-elapsed`** takes only `:seconds` (default) and `:samples` until plan 5's clocks (Task 10).
@@ -62,11 +65,11 @@ Not in this plan: `node-elapsed` in beats and bars, `beat-position` and other cl
 - **Standing rules:** the spec is the source of truth; spec changes are approved first and land with the code; never weaken or skip a test; stage files by explicit path; never stage `.acousma-tabspaces-session.el`, `driver.dylib`, `nvim.log`, `odin-issue-draft.md` or `docs/superpowers/specs/report.pdf`.
 - **Platform:** macOS arm64 first, then Linux arm64 (nami-linux: `tools/linux-check.sh`, then `lisp/patterns/test.sh` and `test.sh engine`, from a fresh clone) and Linux amd64 (CI).
 - **Tests:** Parachute for Lisp, `core:testing` for Odin, from the repository root with `make test`. Run targeted tests while working and `make test` once before each task's commit. Real-time and loopback checks need the user's audio hardware; give the user the command instead of running it.
-- **Process:** Full tier: a fresh implementer per task, a review after each, and a whole-branch review on Opus at the end. One branch (`plan-03b-language-types`), one PR (two if D1 is accepted), no pushes to main.
+- **Process:** Full tier: a fresh implementer per task, a review after each, and a whole-branch review on Opus at the end. 3b on `plan-03b-language-types` and 3b2 on its own branch, one PR each, no pushes to main.
 
 ## Review Focus
 
-1. **Integer edge cases in SIMD and scalar code:** x / 0, x mod 0, the most negative value / −1, shifts of 64 and more and of negative amounts, and NaN, ±inf and 1e300 converted to `i32` and `u8`. Expected: the D2 values, no trap, and SIMD output equal to scalar output. Test in Task 3.
+1. **Integer edge cases in SIMD and scalar code:** x / 0, x mod 0, the most negative value / −1 and its `mod`/`rem` −1 at every signed width, shifts of 64 and more and of negative amounts, and NaN, ±inf and 1e300 converted to `i32` and `u8`. Expected: the D2 values, no trap, and SIMD output equal to scalar output. Test in Task 3.
 2. **Array parameters at their edges:** an empty vector, one exactly at `:max`, one longer than `:max`, a list or a number sent to an array parameter, a vector sent to an f64 parameter, and an array set mid-block. Expected: lengths 0 and max work; the rest are errors naming the parameter (the number case suggests `#(…)`); a mid-block set takes effect at its sample offset with all elements at once. Tests in Task 5.
 3. **A runtime loop count of 0, −3, NaN, max + 5, or one that changes at an offset inside a block.** Expected: 0, 0, 0 and max iterations, the new count from its offset on, and no read past the state sized to max. Test in Task 7.
 4. **A delay time that is negative, NaN, beyond its maximum, or ranged but driven out of range by its parameter, at 44.1, 48 and 96 kHz.** Expected: clamped to [0, max] (NaN gives 0), never a read outside the line, and a line sized for each rate. Test in Task 8.
@@ -142,6 +145,7 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
 - Produces: `(ir-value-types ir)` returns `value-type`s carrying the element.
 
 - [ ] **Step 1: Write failing tests:**
+  - `int-min-div`: for each of `i8 i16 i32 i64`, MIN / −1 is MIN, and MIN `mod` −1 and MIN `rem` −1 are 0, both as constants (init rate) and as parameters (block rate) and per sample, scalar and at SIMD widths 2, 3 and 4. It must pass on macOS arm64, nami-linux (arm64) and CI (amd64, where `idiv` traps).
   - `int-promotion`: `(+ (i32 x) 1)` is `:i32`; `(+ (i32 x) 1.5d0)` is `:f64`; `(+ (i32 x) (u8 y))` is a compile error naming `i32` and `u8`; `(+ (u8 x) 300)` is a compile error naming 300 and `u8`.
   - `int-reference`: a synth computing each D2 case per sample (`/`, `mod`, `rem`, `ash` by −70 … 70, `wrap-bits` at 1, 17 and 64 bits, conversions of NaN, ±inf, 1d300, −0.5d0 and 2.5d0 to `i32`, `u8` and `i64`) matches a Lisp reference bit for bit, through the harness.
   - `int-simd`: the same synth at widths 2, 3 and 4 equals the scalar build bit for bit.
@@ -149,7 +153,7 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
   - `int-state`: an LFSR defugen (`u32` state, taps 17 and 14, `wrap-bits` 17) gives the reference's sequence for 2¹⁷ samples and repeats with period 2¹⁷ − 1.
   - `f64-unchanged`: the hashes and outputs of the existing test synthdefs are unchanged except through `*compiler-version*` (outputs bit-equal).
 - [ ] **Step 2: Run** `make test-lisp`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Emit integer division and remainder through emitted helpers that test the divisor (scalar `if b == 0 { 0 } else …`; SIMD `select` with a divisor replaced by 1), shifts through a clamped count, and float-to-int as `select(isnan, 0, cast(clamp(x, lo, hi)))`. Add the D2 wording to the spec.
+- [ ] **Step 3: Implement.** Emit integer division and remainder through emitted helpers that test the divisor: a divisor of 0, and a divisor of −1 for signed types, never reach the hardware instruction (scalar: `b == 0 → 0`, `b == -1 → wrapping negation` for `/` and `0` for `mod`/`rem`; SIMD: `select` with the divisor replaced by 1 in those lanes), shifts through a clamped count, and float-to-int as `select(isnan, 0, cast(clamp(x, lo, hi)))`. Add the D2 wording to the spec.
 - [ ] **Step 4: Run** `make test`. Expected: PASS. **Step 5: Commit** `feat(compiler): integer types, bitwise operations and wrap-bits`.
 
 ### Task 4: Typed parameters and `defparam-type` (ABI v3)
@@ -261,11 +265,11 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
 - [ ] **Step 1: Write failing tests:** `local-feedback-delay`: a comb `(local-feedback (y :delay 37) (+ x (* 0.5 y)))` matches its Lisp reference bit for bit at block sizes 64, 16 and 1, and at width 2 with SIMD; `d = 1` equals the same body written with `fb`. `local-feedback-block`: at block size 64 the delay is 64 samples, at 32 it is 32. `local-feedback-errors`: d = 0, a non-literal d, and `:delay` with `:block` are compile errors.
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement.** **Step 4: Run** `make test`. Expected: PASS. **Step 5: Commit** `feat(compiler): local-feedback with a delay of d samples or one block`.
 
-**Part A checkpoint.** Run the Linux check, push, check CI and report to the user. If D1 was accepted, open the PR here and stop. Part B then becomes plan 3b2, on its own branch after the merge.
+**End of plan 3b.** Whole-branch review on Opus; macOS `make test` and `make check-docs`; the Linux check on nami-linux from a fresh clone; push; green CI; PR; report to the user and stop. Plan 3b2 (Part B) starts on its own branch after the merge.
 
 ---
 
-# Part B
+# Part B: plan 3b2 (own branch and PR, after 3b merges)
 
 ### Task 10: Time values inside synths
 
@@ -350,8 +354,8 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
 - [ ] **Step 1: Write failing tests:** `imd-known-answer`: tones at 1013.7 and 1187.3 Hz of amplitude 0.5 each, plus products at f2 − f1 and 2f1 − f2 of amplitudes 0.005 and 0.002, give `10 log10((0.005² + 0.002²) / (2 × 0.5²))` ± 0.1 dB; with no products, at most −140 dB. `zipper-known-answer`: for a test ugen `(* in gain)`, the step's residual is computed by a Lisp reference from the same definition, and the measurement equals it ± 0.1 dB; a ugen that smooths its gain over 4800 samples gives at most −140 dB.
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement.** **Step 4: Run** `make test`. Expected: PASS. **Step 5: Commit** `feat(measure): intermodulation and zipper noise`.
 
-### Final: roadmap, review and PR
+### End of plan 3b2: roadmap, review and PR
 
-- [ ] Record in `docs/roadmap.md`, in this PR, any feature moved between plans, and with D1 the 3b/3b2 split. Update `*compiler-version*` notes and the README if a version changed.
+- [ ] Record in `docs/roadmap.md`, in this PR, any feature moved between plans. Update the README if a version changed.
 - [ ] Whole-branch review on Opus; fix findings.
 - [ ] macOS `make test` and `make check-docs`; the Linux check on nami-linux from a fresh clone; push; green CI; PR; report to the user.
