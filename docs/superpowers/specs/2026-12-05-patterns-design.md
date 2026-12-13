@@ -64,7 +64,7 @@ Why: SuperCollider's pattern system becomes inconsistent and hard to reason abou
 Within the core, three pattern models were considered:
 - **Functions of time (as in TidalCycles):** chosen as the core.
 - **Lazy streams** (SuperCollider, cl-patterns, `sc-sequencers`): rejected as the core because of the friction above, but kept as a kind of pattern; see "Generators".
-- **Score algebra** (Euterpea): its sequential and parallel combinators are included for composed passages.
+- **Score algebra** (Euterpea): its sequential and parallel combinators are included for composed phrases.
 
 ## Design
 
@@ -82,14 +82,14 @@ Within the core, three pattern models were considered:
 - **A cycle** is the unit that `cat`, `<>` alternation and the `{ }` and `#{ }` brackets fit into. A pattern chooses its cycle, as one of:
   - **the bar** (default): one bar of the pattern's timeline, so it follows the time signature. A four-step string in a 7/8 bar gives four even steps over 3½ beats.
   - **a fixed length** in beats (`:cycle (beats 5)`), regardless of meter.
-  - **free**: no cycle at all. A finite passage has its own natural length and runs across bar or tala boundaries; a korvai spanning several tala cycles is the typical case.
+  - **free**: no cycle at all. A finite phrase has its own natural length and runs across bar or tala boundaries; a korvai spanning several tala cycles is the typical case.
 - **Meters are general cycles,** not only Western bars:
   - **Additive groupings,** such as 2+2+3 for a Balkan 7/8.
   - **Named talas** with their angas: Adi (4+2+2), Rupaka, Misra chapu (3+2+2), Khanda chapu, and the 35-tala system's structures. A tala is a meter with grouping; sam is beat 1 of its cycle; position queries report the anga and beat within it.
   - **Nadai (gati)**, the subdivision of the beat (tisra 3, chatusra 4, khanda 5, misra 7, sankeerna 9), is a timeline property like swing, which patterns and step strings can follow, and which can change mid-cycle.
-- **Alignment operators** place passages relative to the cycle rather than by start time:
-  - `land-on`: end a finite passage exactly on a target (the next sam, or bar 5 beat 1), working out its start.
-  - **Offsets** from sam (eduppu): start a passage a given number of beats or subdivisions after or before the cycle start.
+- **Alignment operators** place phrases relative to the cycle rather than by start time:
+  - `land-on`: end a finite phrase exactly on a target (the next sam, or bar 5 beat 1), working out its start.
+  - **Offsets** from sam (eduppu): start a phrase a given number of beats or subdivisions after or before the cycle start.
   - **Tihai and korvai helpers:** a phrase repeated three times with a gap, sized so the last note lands on the target. Gaps and phrase lengths are exact rationals, so the landing is exact.
 
 ### From events to synths
@@ -113,17 +113,17 @@ Within the core, three pattern models were considered:
   - `stack` (parallel);
   - `fast`, `slow`, `shift`, `every`, `when`;
   - `fit` to a number of bars;
-  - Euterpea-style sequential and parallel composition of finite passages, for composed forms.
-- **Passage length.** A passage's length survives transformation:
+  - Euterpea-style sequential and parallel composition of finite phrases, for composed forms.
+- **Phrase length.** A phrase's length survives transformation:
   - The `!` operators, `pmap`, `as-field`, `structure-only` and `nudge` keep the length of the side whose structure is kept. With structure from both sides (`!+!` and the like), the result has the shorter of the two lengths.
-  - `fast` and `slow` by a plain number scale the length by the same factor: `(fast 2 p)` on a 4-beat passage is a 2-beat passage.
+  - `fast` and `slow` by a plain number scale the length by the same factor: `(fast 2 p)` on a 4-beat phrase is a 2-beat phrase.
   - `shift` by a plain amount changes the length by that amount; a negative shift cuts the start. If no length remains, the result is silence.
   - Other transformations keep the length.
   - A patterned amount, such as `(fast (seq 1 2) p)`, drops the length: the result is endless.
-- **`rev`** on a passage reverses the whole passage. On an endless pattern it reverses each cycle, and takes an optional `:over n` to reverse each n-beat span instead: `(rev (slow 2 (seq 1 2 3 4)) :over 8)` gives 4 3 2 1. The result stays endless.
-- **Bar-by-bar functions stay bar by bar on a passage.**
-  - `palindrome` on a passage plays it forwards, then the whole passage backwards, as one passage of twice the length. On an endless pattern it stays per cycle: forwards in even cycles, `rev` in odd ones.
-  - The functions that choose cycles (`every-n`, `whenmod`, `when-cycle`, `chunk`, `within`, `some-cycles-by`, `iter`) give their function an endless view of a passage, so `(every-n 2 #'rev passage)` reverses each chosen bar in place. The passage length is restored on the result.
+- **`rev`** on a phrase reverses the whole phrase. On an endless pattern it reverses each cycle, and takes an optional `:over n` to reverse each n-beat span instead: `(rev (slow 2 (seq 1 2 3 4)) :over 8)` gives 4 3 2 1. The result stays endless.
+- **Bar-by-bar functions stay bar by bar on a phrase.**
+  - `palindrome` on a phrase plays it forwards, then the whole phrase backwards, as one phrase of twice the length. On an endless pattern it stays per cycle: forwards in even cycles, `rev` in odd ones.
+  - The functions that choose cycles (`every-n`, `whenmod`, `when-cycle`, `chunk`, `within`, `some-cycles-by`, `iter`) give their function an endless view of a phrase, so `(every-n 2 #'rev phrase)` reverses each chosen bar in place. The phrase length is restored on the result.
 - **Tidal's standard transformations,** with the same meanings: `rev`, `every`, `whenmod`, `sometimesBy` and its family, `degradeBy`, `iter`, `palindrome`, `off`, `superimpose`, `jux` (once panning exists), `ply`, `linger`, `chunk`, `segment`, `range`, `swingBy`, `nudge`, and continuous signals (`sine`, `saw`, `tri`, `square`, `rand`, `perlin`) sampled at event times. Sample-slicing ones (`chop`, `striate`, `slice`) come once samples exist (engine plan 7).
 - **Multichannel tuples** for chords are kept from `sc-sequencers`: a tuple value expands into simultaneous events. The wrap rule is SuperCollider's, as in the engine's language.
 
@@ -226,8 +226,8 @@ The `music-scales` model is ported into `nami-scales` and extended: *(Spec note,
 ### Live use
 
 - **Named players.** `(play-pattern :name pattern :timeline tl :quant :bar)` starts or replaces a pattern. A replacement takes effect at the next quantisation boundary, not mid-note, and only once it has passed its trial query (see "Errors").
-- **From start.** `play-pattern` takes `:from-start`. With `:from-start t`, the pattern's beat 0 is placed at the swap beat. A passage, or anything that begins at beat 0, then plays from its beginning whenever it is played, and its cycle and pass numbers (and so its seeded random choices) count from there. With `:from-start nil`, the pattern keeps absolute beats from the scheduler's start, so players stay in phase with each other. The default is `t` for a passage (a pattern with a length) and `nil` otherwise: a passage plays once from the swap and ends, and a cyclic pattern keeps its phase. A pattern counts as a passage when it carries a length; see "Passage length" for how transformations keep it.
-- **Empty trial.** When a new player's trial cycle has no notes, `play-pattern` logs a warning once for that call, suggesting `passage` outermost or `:from-start t`, since the usual cause is a passage played at beats that have already gone by.
+- **From start.** `play-pattern` takes `:from-start`. With `:from-start t`, the pattern's beat 0 is placed at the swap beat. A phrase, or anything that begins at beat 0, then plays from its beginning whenever it is played, and its cycle and pass numbers (and so its seeded random choices) count from there. With `:from-start nil`, the pattern keeps absolute beats from the scheduler's start, so players stay in phase with each other. The default is `t` for a phrase (a pattern with a length) and `nil` otherwise: a phrase plays once from the swap and ends, and a cyclic pattern keeps its phase. A pattern counts as a phrase when it carries a length; see "Phrase length" for how transformations keep it.
+- **Empty trial.** When a new player's trial cycle has no notes, `play-pattern` logs a warning once for that call, suggesting `phrase` outermost or `:from-start t`, since the usual cause is a phrase played at beats that have already gone by.
 - **Changes to a timeline** (harmony, tempo, loop) take effect for everything not yet rendered.
 - **Query window.** The live renderer queries a short window ahead of the clock (the scheduler lookahead) and sends events. Redefinitions therefore become audible within one window.
 - **Stalls.** If the scheduler finds itself more than four lookaheads behind its clock (0.8 s at the default lookahead of 1/5 s), as after the computer sleeps or a pattern function stops in the debugger, it skips ahead: it resumes from now on the same beat grid, so every player stays in phase, and it does not query the missed span. Every note in that span would be dropped, or sent late, anyway. It logs one line (`stalled X s; skipped beats A–B`; rate-limited like other live-play log lines; the totals stay exact) and adds the span, in beats and in seconds, to the stall totals of `late-count`; no note in it counts as late or dropped. Below the threshold, nothing is skipped, and the late and dropped counts stay exact. A generator still steps through the skipped beats when it is next queried, because its state depends on every step.

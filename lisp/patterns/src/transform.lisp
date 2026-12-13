@@ -37,7 +37,7 @@ zero-width span gives one call, for the cycle containing START."
 
 (defun per-cycle (p q chooser)
   "A pattern that plays Q in the cycles where (CHOOSER n) is true, else P. A
-cycle piece is queried whole, so wholes keep their extent. A passage P keeps
+cycle piece is queried whole, so wholes keep their extent. A phrase P keeps
 its length."
   (keep-length
    (%make-pattern
@@ -71,7 +71,7 @@ cycle."
 (defun select-by-position (p q pred)
   "The events of Q whose whole start (part start, if continuous) is in a cycle
 n at position pos for which (PRED n pos) is true, and the other events of P.
-A passage P keeps its length."
+A phrase P keeps its length."
   (keep-length
    (%make-pattern
     (lambda (start end ctx emit)
@@ -100,12 +100,12 @@ a time t becomes SUM - t, so a whole or part [a, b) becomes [SUM - b, SUM - a)."
                      (- sum pe) (- sum ps) v))))
 
 (defun rev (p &key over)
-  "Return P played backwards. A passage is reversed whole: its wholes and parts
-are mirrored about the middle of the passage, and it keeps its length. An
+  "Return P played backwards. A phrase is reversed whole: its wholes and parts
+are mirrored about the middle of the phrase, and it keeps its length. An
 endless pattern has each cycle reversed, mirrored about the middle of the
 cycle; with OVER, a positive rational number of beats, each OVER-beat span
 from beat 0 is reversed instead. The result of an endless pattern is endless.
-OVER with a passage signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a
+OVER with a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a
 float OVER TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
 Examples:
@@ -113,14 +113,14 @@ Examples:
 => (3 2 1)
 (mapcar #'event-value (query (rev (seq 1 (seq 2 3))) 0 4))
 => (3 2 1)
-(let ((p (rev (passage (seq 1 2) 3))))
-  (list (passage-length p) (query p 0 4)))
+(let ((p (rev (phrase (seq 1 2) 3))))
+  (list (phrase-length p) (query p 0 4)))
 => (3 (#<EVENT 2 whole [0, 1) part [0, 1)> #<EVENT 1 whole [1, 3) part [1, 3)>))
 (mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4))) 0 8))
 => (2 1 4 3)
 (mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4)) :over 8) 0 8))
 => (4 3 2 1)
-(handler-case (rev (passage (seq 1 2) 4) :over 2)
+(handler-case (rev (phrase (seq 1 2) 4) :over 2)
   (pattern-error () :signalled))
 => :SIGNALLED"
   (let* ((p (to-pattern p))
@@ -129,7 +129,7 @@ Examples:
       (when length
         (error 'pattern-error
                :value over
-               :detail "rev's :over applies only to an endless pattern; a passage is reversed whole"))
+               :detail "rev's :over applies only to an endless pattern; a phrase is reversed whole"))
       (check-time over)
       (unless (plusp over)
         (error 'bad-span :value over :detail "rev's :over must be a positive rational")))
@@ -202,8 +202,8 @@ Examples:
 
 (defun every-n (n fn p &key (offset 0))
   "Return P with FN applied to it in the cycles c where (mod (- c OFFSET) N)
-is 0. FN is called once, with P (a passage without its length, so FN works
-cycle by cycle), and its result is made a pattern by TO-PATTERN; a passage
+is 0. FN is called once, with P (a phrase without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a phrase
 keeps its length. N must be a positive integer and OFFSET an integer, else
 PATTERN-ERROR is signalled.
 
@@ -220,9 +220,9 @@ Examples:
 
 (defun when-cycle (pred fn p)
   "Return P with FN applied to it in the cycles c where (PRED c) is true. PRED
-takes the cycle number, an integer. FN is called once, with P (a passage
+takes the cycle number, an integer. FN is called once, with P (a phrase
 without its length, so FN works cycle by cycle), and its result is made a
-pattern by TO-PATTERN; a passage keeps its length.
+pattern by TO-PATTERN; a phrase keeps its length.
 
 Examples:
 (mapcar #'event-value (query (when-cycle #'oddp #'rev (seq 1 2)) 0 12))
@@ -233,8 +233,8 @@ Examples:
 (defun whenmod (a b fn p)
   "Return P with FN applied to it in the cycles c where (mod c A) >= B. A
 must be a positive integer and B an integer, else PATTERN-ERROR is signalled.
-FN is called once, with P (a passage without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+FN is called once, with P (a phrase without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
 length.
 
 Examples:
@@ -247,8 +247,8 @@ Examples:
                (lambda (c) (>= (mod c a) b)))))
 
 (defun palindrome (p)
-  "Return the passage P followed by (rev P), the whole passage backwards, as a
-passage of twice the length. An endless P plays P in even cycles and (rev P)
+  "Return the phrase P followed by (rev P), the whole phrase backwards, as a
+phrase of twice the length. An endless P plays P in even cycles and (rev P)
 in odd ones. Cycle c plays source cycle c, so a pattern that varies by cycle
 plays its own cycles in order. For such patterns this differs from Tidal's
 slowcat-based code, which plays source cycle (floor c 2) in both; it matches
@@ -257,8 +257,8 @@ Tidal's documentation of palindrome and Strudel's palindrome.
 Examples:
 (mapcar #'event-value (query (palindrome (seq 1 2 3)) 0 12))
 => (1 2 3 3 2 1 1 2 3)
-(let ((p (palindrome (passage (seq 1 2 3 4) 4))))
-  (list (passage-length p) (mapcar #'event-value (query p 0 8))))
+(let ((p (palindrome (phrase (seq 1 2 3 4) 4))))
+  (list (phrase-length p) (mapcar #'event-value (query p 0 8))))
 => (8 (1 2 3 4 4 3 2 1))"
   (let ((p (to-pattern p)))
     (if (pattern-length p)
@@ -282,7 +282,7 @@ Examples:
   "Return P stacked with (FN (shift AMOUNT P)): the copy moved later by
 AMOUNT beats, a rational or a pattern of them, before FN is applied. FN is
 called once, with the shifted pattern. Events of the shifted copy that began
-before the query span show with their parts clipped to it. A passage P keeps
+before the query span show with their parts clipped to it. A phrase P keeps
 its length, the copy cut at its end, unless AMOUNT is a pattern: then the
 result is endless.
 
@@ -301,7 +301,7 @@ Examples:
   "Return P with each event repeated N times within its whole, as N equal
 events. N is a positive integer or a pattern of them, applied with an inner
 BIND; any other N signals PATTERN-ERROR. A continuous event is left as it
-is. P is made a pattern by TO-PATTERN. A passage keeps its length, unless N is
+is. P is made a pattern by TO-PATTERN. A phrase keeps its length, unless N is
 a pattern: then the result is endless.
 
 Examples:
@@ -382,8 +382,8 @@ Examples:
   "Return P with FN applied to the events whose whole starts at a position
 in the cycle within [START, END), given as fractions of a cycle (rationals);
 the other events are unchanged. For a continuous event the part start counts.
-FN is called once, with P (a passage without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+FN is called once, with P (a phrase without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
 length.
 
 Examples:
@@ -401,9 +401,9 @@ Examples:
 (defun chunk (n fn p)
   "Return P with FN applied, in cycle c, to the (mod c N)-th of N equal parts
 of the cycle, from 0, chosen by whole start. N must be a positive integer,
-else PATTERN-ERROR is signalled. FN is called once, with P (a passage without
+else PATTERN-ERROR is signalled. FN is called once, with P (a phrase without
 its length, so FN works cycle by cycle), and its result is made a pattern by
-TO-PATTERN; a passage keeps its length.
+TO-PATTERN; a phrase keeps its length.
 
 Examples:
 (mapcar #'event-value
@@ -441,7 +441,7 @@ pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
 an Nth of the context's cycle, whatever its length. N must be a positive
 integer. A moved event can start in the next slice, and the moved copy of the
 last event of the previous cycle can appear at the start of the span. A
-passage keeps its length, an event moved past its end cut there, unless
+phrase keeps its length, an event moved past its end cut there, unless
 AMOUNT is a pattern: then the result is endless.
 
 Examples:
@@ -461,7 +461,7 @@ Examples:
 in every value. Every value must be a fields map, else FIELDS-ERROR is
 signalled when the pattern is queried. A float AMOUNT signals
 TIME-NOT-RATIONAL. The events of P do not move; the renderer applies the
-nudge. A passage keeps its length.
+nudge. A phrase keeps its length.
 
 Examples:
 (query (nudge 1/8 (seq (fields :note 60) (fields :note 62))) 0 4)

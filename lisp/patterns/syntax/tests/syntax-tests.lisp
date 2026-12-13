@@ -62,6 +62,45 @@
   :parent nami-syntax/tests
   (fail (rd "#2{a b}") 'reader-error))
 
+(define-test hash-f
+  :parent nami-syntax/tests
+  (is equal `(,(np "FIELDS") :freq 440 :amp 0.2) (rd "#f(:freq 440 :amp 0.2)"))
+  (is equal `(,(np "FIELDS") :freq 440) (rd "#F(:freq 440)"))
+  (is equal `(,(np "FIELDS")) (rd "#f()"))
+  ;; values are forms, evaluated as usual
+  (is equal `(,(np "FIELDS") :freq (* 2 220) :note ,(intern "X" "CL-USER"))
+      (rd "#f(:freq (* 2 220) :note x)"))
+  (is eql 440 (nami-patterns:field (eval (rd "#f(:freq (* 2 220))")) :freq))
+  ;; brackets inside work as everywhere else
+  (is equal `(,(np "FIELDS") :freq (cl:list 110 165)) (rd "#f(:freq [110 165])")))
+
+(define-test hash-f-instrument
+  :parent nami-syntax/tests
+  (let ((tone (intern "TONE" "CL-USER")))
+    (is equal `(,(np "FIELDS") :instrument (quote ,tone) :amp 1/4)
+        (rd "#f(:instrument tone :amp 1/4)"))
+    (is eq tone (nami-patterns:field (eval (rd "#f(:instrument tone)")) :instrument))
+    ;; an explicit quote, a keyword or a form is left as written
+    (is equal `(,(np "FIELDS") :instrument (quote ,tone)) (rd "#f(:instrument 'tone)"))
+    (is equal `(,(np "FIELDS") :instrument :tone) (rd "#f(:instrument :tone)"))
+    (is equal `(,(np "FIELDS") :instrument (,(intern "F" "CL-USER")))
+        (rd "#f(:instrument (f))"))
+    ;; only the value after :instrument, and only in a key position
+    (is equal `(,(np "FIELDS") :freq ,tone) (rd "#f(:freq tone)"))
+    (is equal `(,(np "FIELDS") :tag :instrument :x ,tone)
+        (rd "#f(:tag :instrument :x tone)"))
+    ;; an odd list reads as written; fields signals when it is called
+    (is equal `(,(np "FIELDS") :amp 1 :instrument) (rd "#f(:amp 1 :instrument)"))
+    (fail (eval (rd "#f(:amp 1 :instrument)")) 'nami-patterns:fields-error)))
+
+(define-test hash-f-errors
+  :parent nami-syntax/tests
+  (fail (rd "#2f(:a 1)") 'reader-error)
+  (fail (rd "#f :a") 'reader-error)
+  (fail (rd "#f (:a 1)") 'reader-error)
+  (fail (rd "#f(:a . 1)") 'reader-error)
+  (fail (rd "#f(:a 1") 'end-of-file))
+
 (define-test read-suppress
   :parent nami-syntax/tests
   ;; A form skipped by #+(or) is read with *READ-SUPPRESS*: nothing signals.
@@ -69,6 +108,9 @@
   (is eql 7 (rd "#+(or) #{1 2} 7"))
   (is eql 7 (rd "#+(or) #2{1 2} 7"))
   (is eql 7 (rd "#+(or) [1 {2 #{3}}] 7"))
+  (is eql 7 (rd "#+(or) #f(:instrument tone :freq 440) 7"))
+  (is eql 7 (rd "#+(or) #2f(:a 1) 7"))
+  (is eql 7 (rd "#+(or) #f(:a . 1) 7"))
   ;; Nor when nami-patterns is not loaded (hidden here by a rename).
   (let ((package (find-package "NAMI-PATTERNS")))
     (unwind-protect
@@ -76,7 +118,9 @@
            (rename-package package "NAMI-PATTERNS-HIDDEN-FOR-A-TEST")
            (is eql 7 (rd "#+(or) {1 _ 2} 7"))
            (is eql 7 (rd "#+(or) #{1 2} 7"))
-           (fail (rd "{1 2}") 'reader-error))
+           (is eql 7 (rd "#+(or) #f(:freq 440) 7"))
+           (fail (rd "{1 2}") 'reader-error)
+           (fail (rd "#f(:freq 440)") 'reader-error))
       (rename-package package "NAMI-PATTERNS"))))
 
 (define-test evaluation
@@ -89,7 +133,10 @@
         (nami-patterns:tuple-values (second (events-of p 0 4)))))
   (is = 0 (length (events-of (eval (rd "{}")) 0 4)))
   (is equal '(1 2) (events-of (eval (rd "#{1 2}")) 0 8))
-  (is equal '(1 3) (events-of (eval (rd "{1 _ 3}")) 0 4)))
+  (is equal '(1 3) (events-of (eval (rd "{1 _ 3}")) 0 4))
+  (is equal '(60 64)
+      (mapcar (lambda (f) (nami-patterns:field f :note))
+              (events-of (eval (rd "{#f(:note 60) #f(:note 64)}")) 0 4))))
 
 (define-test closers
   :parent nami-syntax/tests

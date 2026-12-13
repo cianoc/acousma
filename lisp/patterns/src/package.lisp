@@ -25,9 +25,9 @@
    #:to-pattern #:pure #:silence #:pmap #:pfilter #:pfilter-onsets
    #:bind #:join #:fast #:slow #:shift #:with-cycle #:cycle-number #:pass-number
    #:repeat-each-pass
-   ;; sequencing and passages
+   ;; sequencing and phrases
    #:seq #:fastcat #:cat #:timecat #:stack
-   #:passage #:passage-length #:then #:par #:fit #:loop-passage
+   #:phrase #:phrase-length #:then #:par #:fit #:loop-phrase
    ;; combining values
    #:combine #:merge-patterns #:value-op #:pmin #:pmax
    #:!> #:>! #:!>! #:!< #:<! #:!<! #:!+ #:+! #:!+! #:!- #:-! #:!-! #:!* #:*! #:!*! #:!/ #:/! #:!/! #:!% #:%! #:!%!

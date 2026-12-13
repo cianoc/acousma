@@ -195,7 +195,7 @@ Examples:
   "Return P sampled N times per cycle, each sample at the midpoint of its
 slot. The events have wholes, the slots, so a continuous P becomes discrete.
 P is made a pattern by TO-PATTERN. A discrete P is sampled too: each slot
-takes the value of P at its midpoint. A passage keeps its length, the slots
+takes the value of P at its midpoint. A phrase keeps its length, the slots
 cut at its end, unless N is a pattern: then the result is endless.
 
 Examples:
@@ -342,8 +342,8 @@ Examples:
 (defun some-cycles-by (x fn p &key (salt 0) repeat-each-pass)
   "Return P with FN applied to whole cycles: cycle n plays (FN P) when
 (rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P (a passage without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a passage keeps its
+called once, with P (a phrase without its length, so FN works cycle by
+cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
 length. With
 REPEAT-EACH-PASS every pass chooses as pass 0 does.
 

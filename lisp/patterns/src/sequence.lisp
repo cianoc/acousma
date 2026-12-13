@@ -1,4 +1,4 @@
-;;;; Sequencing, stacking and finite passages.
+;;;; Sequencing, stacking and finite phrases.
 ;;;;
 ;;;; seq, cat and timecat place their children in cycles through the cycle
 ;;;; API only (cycle-start, cycle-end, map-cycles), so they assume nothing
@@ -7,7 +7,7 @@
 ;;;; slots of one cycle are disjoint and in increasing order, and cycles come
 ;;;; in increasing order, so the emission order is the query order.
 ;;;;
-;;;; A passage is a pattern whose meta plist holds :length (beats). Meta is
+;;;; A phrase is a pattern whose meta plist holds :length (beats). Meta is
 ;;;; always read as a plist, and the patterns built here start a fresh one,
 ;;;; since their structure differs from their inputs'.
 
@@ -158,31 +158,31 @@ Examples:
               (%query c start end ctx emit)))
           nil nil)))))
 
-;;; Passages
+;;; Phrases
 
-(defun passage-length (x)
-  "Return the length in beats of the passage X. Signal PATTERN-ERROR when X is
-not a passage. Transformations keep or change the length; see PASSAGE.
+(defun phrase-length (x)
+  "Return the length in beats of the phrase X. Signal PATTERN-ERROR when X is
+not a phrase. Transformations keep or change the length; see PHRASE.
 
 Examples:
-(passage-length (passage (seq :a :b) 3))
+(phrase-length (phrase (seq :a :b) 3))
 => 3
-(handler-case (passage-length (pure 1)) (pattern-error () :not-a-passage))
-=> :NOT-A-PASSAGE"
+(handler-case (phrase-length (pure 1)) (pattern-error () :not-a-phrase))
+=> :NOT-A-PHRASE"
   (let ((len (and (pattern-p x) (getf (pattern-meta x) :length))))
     (unless len
       (error 'pattern-error :value x
-                            :detail "expected a passage (a pattern with a length)"))
+                            :detail "expected a phrase (a pattern with a length)"))
     len))
 
 (defun check-length (length)
   (check-time length)
   (unless (plusp length)
     (error 'bad-span :value length
-                     :detail "a passage length must be a positive rational"))
+                     :detail "a phrase length must be a positive rational"))
   length)
 
-(defun passage (p length)
+(defun phrase (p length)
   "Return P as a finished piece of LENGTH beats (a rational > 0): every
 event's whole and part are clipped to [0, LENGTH), and events outside are
 dropped. The result is a pattern whose meta holds :LENGTH. P is made a pattern
@@ -193,82 +193,82 @@ STRUCTURE-ONLY and NUDGE keep the length of the side whose structure is kept;
 with structure from both sides, the shorter of two lengths, or the one there
 is. FAST and SLOW by a number scale it, and SHIFT by a number changes it by
 the amount (a negative amount cuts the start; with no length left, the result
-is silence). REV reverses the whole passage. The other transformations keep
+is silence). REV reverses the whole phrase. The other transformations keep
 the length, cutting at its end any event they move past it. A patterned
 amount (FAST, SLOW, SHIFT, PLY, OFF, SWING-BY, SEGMENT) makes the result
 endless.
 
 Examples:
-(query (passage (seq :a :b) 3) 0 8)
+(query (phrase (seq :a :b) 3) 0 8)
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 3) part [2, 3)>)
-(pattern-meta (passage (seq :a :b) 3))
+(pattern-meta (phrase (seq :a :b) 3))
 => (:LENGTH 3)
-(passage-length (fast 2 (!> (passage (euclid 3 8) 4) (fields :note 60))))
+(phrase-length (fast 2 (!> (phrase (euclid 3 8) 4) (fields :note 60))))
 => 2
-(pattern-meta (fast (seq 1 2) (passage (seq :a :b) 4)))
+(pattern-meta (fast (seq 1 2) (phrase (seq :a :b) 4)))
 => NIL"
   (check-length length)
   (clip-to-length (to-pattern p) length))
 
-(defun then (&rest passages)
-  "Return the passages in sequence, each shifted by the sum of the lengths
-before it, as a passage whose length is the sum. At least one passage is
-required, else PATTERN-ERROR is signalled; an argument that is not a passage
+(defun then (&rest phrases)
+  "Return the phrases in sequence, each shifted by the sum of the lengths
+before it, as a phrase whose length is the sum. At least one phrase is
+required, else PATTERN-ERROR is signalled; an argument that is not a phrase
 signals it too.
 
 Examples:
-(let ((p (then (passage (pure :a) 4) (passage (pure :b) 2))))
-  (list (passage-length p)
+(let ((p (then (phrase (pure :a) 4) (phrase (pure :b) 2))))
+  (list (phrase-length p)
         (mapcar #'event-value (query p 0 8))
         (mapcar #'event-part-start (query p 0 8))))
 => (6 (:A :B) (0 4))"
-  (when (null passages)
-    (error 'pattern-error :detail "then needs at least one passage"))
+  (when (null phrases)
+    (error 'pattern-error :detail "then needs at least one phrase"))
   (let ((total 0)
         (shifted '()))
-    (dolist (p passages)
-      (push (shift total (clip-to-length p (passage-length p))) shifted)
-      (incf total (passage-length p)))
+    (dolist (p phrases)
+      (push (shift total (clip-to-length p (phrase-length p))) shifted)
+      (incf total (phrase-length p)))
     (clip-to-length (apply #'stack (nreverse shifted)) total)))
 
-(defun par (&rest passages)
-  "Return the passages in parallel, as a passage whose length is the longest.
-At least one passage is required, else PATTERN-ERROR is signalled; an argument
-that is not a passage signals it too.
+(defun par (&rest phrases)
+  "Return the phrases in parallel, as a phrase whose length is the longest.
+At least one phrase is required, else PATTERN-ERROR is signalled; an argument
+that is not a phrase signals it too.
 
 Examples:
-(let ((p (par (passage (pure :a) 4) (passage (pure :b) 2))))
-  (list (passage-length p)
+(let ((p (par (phrase (pure :a) 4) (phrase (pure :b) 2))))
+  (list (phrase-length p)
         (mapcar #'event-value (query p 0 8))
         (mapcar #'event-part-end (query p 0 8))))
 => (4 (:A :B) (4 2))"
-  (when (null passages)
-    (error 'pattern-error :detail "par needs at least one passage"))
-  (clip-to-length (apply #'stack passages)
-                  (reduce #'max (mapcar #'passage-length passages))))
+  (when (null phrases)
+    (error 'pattern-error :detail "par needs at least one phrase"))
+  (clip-to-length (apply #'stack phrases)
+                  (reduce #'max (mapcar #'phrase-length phrases))))
 
-(defun fit (length passage)
-  "Return PASSAGE with time scaled so that it lasts LENGTH beats, a positive
-rational, as a passage of that length.
+(defun fit (length phrase)
+  "Return PHRASE with time scaled so that it lasts LENGTH beats, a positive
+rational, as a phrase of that length.
 
 Examples:
-(let ((p (fit 2 (passage (seq :a :b) 4))))
-  (list (passage-length p)
+(let ((p (fit 2 (phrase (seq :a :b) 4))))
+  (list (phrase-length p)
         (mapcar #'event-part-start (query p 0 4))))
 => (2 (0 1))"
   (check-length length)
-  (clip-to-length (fast (/ (passage-length passage) length) passage) length))
+  (clip-to-length (fast (/ (phrase-length phrase) length) phrase) length))
 
-(defun loop-passage (passage)
-  "Return an infinite pattern repeating PASSAGE every PASSAGE-LENGTH beats
+(defun loop-phrase (phrase)
+  "Return an infinite pattern repeating PHRASE every PHRASE-LENGTH beats
 from beat 0, and before it.
 
 Examples:
-(let ((p (loop-passage (passage (seq :a :b) 4))))
+(let ((p (loop-phrase (phrase (seq :a :b) 4))))
   (list (mapcar #'event-value (query p 0 8))
         (mapcar #'event-value (query p -4 0))))
 => ((:A :B :A :B) (:A :B))"
-  (let ((len (passage-length passage)))
+  (let ((len (phrase-length phrase)))
     (%make-pattern
      (lambda (start end ctx emit)
        (loop for j = (floor start len) then (1+ j)
@@ -276,11 +276,11 @@ Examples:
              while (< off end)
              do (flet ((back (time) (+ time off)))
                   (declare (inline back))
-                  (%query passage
+                  (%query phrase
                           (- (max start off) off) (- (min end (+ off len)) off)
                           ctx
                           (lambda (ws we ps pe v)
                             (funcall emit
                                      (and ws (back ws)) (and we (back we))
                                      (back ps) (back pe) v))))))
-     nil (pattern-ordered passage))))
+     nil (pattern-ordered phrase))))
