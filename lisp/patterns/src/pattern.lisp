@@ -42,7 +42,7 @@ Examples:
 (pattern-p 1)
 => NIL"
       (documentation 'pattern-meta 'function)
-      "Return the META plist the pattern was made with. A passage keeps its
+      "Return the META plist the pattern was made with. A phrase keeps its
 length there, under :LENGTH.
 
 Examples:
@@ -50,7 +50,7 @@ Examples:
                               (declare (ignore start end ctx emit)))
                             '(:name \"x\")))
 => (:NAME \"x\")
-(pattern-meta (passage (pure 1) 4))
+(pattern-meta (phrase (pure 1) 4))
 => (:LENGTH 4)")
 
 (defmethod print-object ((p pattern) stream)
@@ -92,16 +92,16 @@ or zero-width fragments, for such a span, so callers keep only the continuous
 events. Signals honour this; query and do-events still reject START >= END."
   (funcall (pattern-fn pattern) start end ctx emit))
 
-;;; Passage length. A passage keeps its length in beats in its meta plist,
+;;; Phrase length. A phrase keeps its length in beats in its meta plist,
 ;;; under :length, and its events lie inside [0, length). A transformation
 ;;; that keeps its input's events where they are (a value change, a filter)
 ;;; passes the length on in its own meta (LENGTH-META); one that may move
 ;;; events, or add some, is clipped to the length (KEEP-LENGTH), so that
-;;; PASSAGE-LENGTH stays truthful. Both cost nothing for an endless pattern.
+;;; PHRASE-LENGTH stays truthful. Both cost nothing for an endless pattern.
 
 (declaim (inline pattern-length))
 (defun pattern-length (p)
-  "The length in beats of the passage P, or nil when P is endless or not a
+  "The length in beats of the phrase P, or nil when P is endless or not a
 pattern."
   (and (pattern-p p) (getf (pattern-meta p) :length)))
 
@@ -110,7 +110,7 @@ pattern."
   (and length (list :length length)))
 
 (defun clip-to-length (p length)
-  "P with every whole and part clipped to [0, LENGTH), as a passage."
+  "P with every whole and part clipped to [0, LENGTH), as a phrase."
   (%make-pattern
    (lambda (start end ctx emit)
      (let ((qs (max start 0))
@@ -125,13 +125,13 @@ pattern."
    (pattern-ordered p)))
 
 (defun drop-length (p)
-  "P without a passage length: P itself when it has none."
+  "P without a phrase length: P itself when it has none."
   (if (pattern-length p)
       (%make-pattern (pattern-fn p) nil (pattern-ordered p))
       p))
 
 (defun keep-length (result source)
-  "RESULT clipped to the length of the passage SOURCE, as a passage of that
+  "RESULT clipped to the length of the phrase SOURCE, as a phrase of that
 length; RESULT itself when SOURCE is endless."
   (let ((length (pattern-length source)))
     (if length (clip-to-length result length) result)))
@@ -230,13 +230,13 @@ Examples:
 
 (defun pmap (fn p)
   "Return P with each value replaced by (FN value). P is made a pattern by
-TO-PATTERN. A function result signals FIELDS-ERROR. A passage keeps its
+TO-PATTERN. A function result signals FIELDS-ERROR. A phrase keeps its
 length.
 
 Examples:
 (mapcar #'event-value (query (pmap #'1+ (seq 1 2)) 0 4))
 => (2 3)
-(passage-length (pmap #'1+ (passage (seq 1 2) 4)))
+(phrase-length (pmap #'1+ (phrase (seq 1 2) 4)))
 => 4"
   (let ((p (to-pattern p)))
     (%make-pattern
@@ -248,7 +248,7 @@ Examples:
 
 (defun pfilter (pred p)
   "Return the events of P whose value satisfies the predicate PRED. P is made
-a pattern by TO-PATTERN. A passage keeps its length.
+a pattern by TO-PATTERN. A phrase keeps its length.
 
 Examples:
 (mapcar #'event-value (query (pfilter #'evenp (seq 1 2 3 4)) 0 4))
@@ -265,7 +265,7 @@ Examples:
 (defun pfilter-onsets (p)
   "Return the events of P that are onsets: they have a whole that starts where
 the part does. P is made a pattern by TO-PATTERN. Fragments cut off by the
-query span, and continuous events, are dropped. A passage keeps its length.
+query span, and continuous events, are dropped. A phrase keeps its length.
 
 Examples:
 (length (query (shift 1/4 (seq :a :b)) 0 4))
@@ -286,7 +286,7 @@ Examples:
 
 (defun %fast (factor p)
   "P sped up by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
-silence. A passage's length is divided by FACTOR."
+silence. A phrase's length is divided by FACTOR."
   (check-time factor)
   (when (minusp factor)
     (error 'bad-span :value factor :detail "fast/slow factor must not be negative"))
@@ -306,7 +306,7 @@ silence. A passage's length is divided by FACTOR."
 
 (defun %slow (factor p)
   "P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
-silence. A passage's length is multiplied by FACTOR."
+silence. A phrase's length is multiplied by FACTOR."
   (check-time factor)
   (when (minusp factor)
     (error 'bad-span :value factor :detail "fast/slow factor must not be negative"))
@@ -316,7 +316,7 @@ silence. A passage's length is multiplied by FACTOR."
 
 (defun %shift (amount p)
   "P moved later by AMOUNT beats (earlier when AMOUNT is negative). A
-passage's length changes by AMOUNT: a negative AMOUNT cuts its start, and
+phrase's length changes by AMOUNT: a negative AMOUNT cuts its start, and
 when no length remains the result is silence."
   (check-time amount)
   (let* ((p (to-pattern p))
@@ -344,7 +344,7 @@ when no length remains the result is silence."
 (defun with-cycle (p cycle)
   "Return P queried with the context's cycle replaced by CYCLE, a positive
 rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN. A passage keeps its length.
+CYCLE signals BAD-SPAN. A phrase keeps its length.
 
 Examples:
 (mapcar #'event-value (query (cycle-number) 0 8))
@@ -364,7 +364,7 @@ Examples:
 
 (defun repeat-each-pass (p)
   "Return P queried with pass 0, so every pass repeats the first. P is made a
-pattern by TO-PATTERN. A passage keeps its length.
+pattern by TO-PATTERN. A phrase keeps its length.
 
 Examples:
 (mapcar #'event-value (query (pass-number) 0 8 (make-context :pass 3)))

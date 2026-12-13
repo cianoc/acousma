@@ -586,7 +586,7 @@ Examples:
              (incf (unfolding-depth u))
              (unwind-protect (unfold-query u start end ctx emit)
                (decf (unfolding-depth u))))))
-       ;; The events are the structure's, so a passage keeps its length.
+       ;; The events are the structure's, so a phrase keeps its length.
        (length-meta (pattern-length structure)) nil))))
 
 (defun counter (structure &key (from 0) (by 1) (region-start 0) (salt 0)

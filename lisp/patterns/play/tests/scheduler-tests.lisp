@@ -1026,8 +1026,8 @@ that reaches it."))
           (onsets backend)))
 
 (defun two-tones (&optional (base 1))
-  "A passage of four beats: tone BASE on beat 0, tone BASE + 1 on beat 2."
-  (nami-patterns:passage (nami-patterns:seq (tone base) (tone (+ base 1))) 4))
+  "A phrase of four beats: tone BASE on beat 0, tone BASE + 1 on beat 2."
+  (nami-patterns:phrase (nami-patterns:seq (tone base) (tone (+ base 1))) 4))
 
 (defun alternating ()
   "A cyclic pattern that tells its cycles apart: in an even cycle tones 1
@@ -1035,24 +1035,24 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
   (nami-patterns:cat (nami-patterns:seq (tone 1) (tone 2))
                      (nami-patterns:seq (tone 3) (tone 4))))
 
-(define-test from-start-passage
+(define-test from-start-phrase
   :parent nami-play/tests
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
       (step-through s backend 0 9/2)
       (is = 9 (nami-play::scheduler-horizon s))
-      ;; A passage plays from its start by default, at the swap beat.
+      ;; A phrase plays from its start by default, at the swap beat.
       (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'p (two-tones))))
       (step-through s backend 46/10 12)
       (is equal '(12 14) (onset-beats s backend))
       (is equal '(1 2) (freqs backend)))))
 
-(define-test from-start-nil-passage
+(define-test from-start-nil-phrase
   :parent nami-play/tests
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
       (step-through s backend 0 9/2)
-      ;; With absolute beats, the passage lies in [0, 4), long sent.
+      ;; With absolute beats, the phrase lies in [0, 4), long sent.
       (is equal '(:scheduled 12)
           (multiple-value-list (play-pattern 'p (two-tones) :from-start nil)))
       (step-through s backend 46/10 12)
@@ -1084,10 +1084,10 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
       (step-through s backend 0 1/2)
       (is = 1 (nami-play::scheduler-horizon s))
       ;; The trial assumes the boundary at beat 4, but the scheduler sends up
-      ;; to beat 5 while it runs: the swap is at beat 8, and the new passage's
+      ;; to beat 5 while it runs: the swap is at beat 8, and the new phrase's
       ;; beat 0 is there, not at 4.
       (let* ((stepped nil)
-             (next (nami-patterns:passage
+             (next (nami-patterns:phrase
                     (nami-patterns:pmap (lambda (x)
                                           (unless stepped
                                             (setf stepped t)
@@ -1131,12 +1131,12 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
         ;; A control: at absolute beats the values differ.
         (isnt equal first-play absolute)))))
 
-;;; A transformed passage keeps its length, so it plays from its start by
+;;; A transformed phrase keeps its length, so it plays from its start by
 ;;; default; an empty trial logs one warning per call.
 
-(defun euclid-passage ()
-  "A four-beat passage with fields merged in: onsets on beats 0, 3/2 and 3."
-  (nami-patterns:!> (nami-patterns:passage (nami-patterns:euclid 3 8) 4) (tone 1)))
+(defun euclid-phrase ()
+  "A four-beat phrase with fields merged in: onsets on beats 0, 3/2 and 3."
+  (nami-patterns:!> (nami-patterns:phrase (nami-patterns:euclid 3 8) 4) (tone 1)))
 
 (defun empty-trial-count (s name)
   "How many empty-trial warnings S's log holds for player NAME."
@@ -1144,13 +1144,13 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
                   :test #'equal))
       0))
 
-(define-test transformed-passage-plays-from-start
+(define-test transformed-phrase-plays-from-start
   :parent nami-play/tests
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
       (step-through s backend 0 9/2)
       (true (< 8 (nami-play::scheduler-horizon s)))
-      (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'x (euclid-passage))))
+      (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'x (euclid-phrase))))
       (step-through s backend 46/10 12)
       (is equal '(12 27/2 15) (onset-beats s backend))
       (is = 0 (empty-trial-count s 'x)))))
@@ -1160,15 +1160,15 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
       (step-through s backend 0 9/2)
-      ;; With absolute beats, the passage's beats [0, 4) are long sent.
+      ;; With absolute beats, the phrase's beats [0, 4) are long sent.
       (is equal '(:scheduled 12)
-          (multiple-value-list (play-pattern 'x (euclid-passage) :from-start nil)))
+          (multiple-value-list (play-pattern 'x (euclid-phrase) :from-start nil)))
       (is = 1 (empty-trial-count s 'x))
       ;; Another call logs again, once.
-      (play-pattern 'x (euclid-passage) :from-start nil)
+      (play-pattern 'x (euclid-phrase) :from-start nil)
       (is = 2 (empty-trial-count s 'x))
       ;; A trial with notes logs nothing.
-      (play-pattern 'y (euclid-passage))
+      (play-pattern 'y (euclid-phrase))
       (play-pattern 'z (tone 1))
       (is = 0 (empty-trial-count s 'y))
       (is = 0 (empty-trial-count s 'z))

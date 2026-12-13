@@ -1,5 +1,5 @@
-;;;; Tests for a passage's length through transformations (design doc,
-;;;; "Passage length").
+;;;; Tests for a phrase's length through transformations (design doc,
+;;;; "Phrase length").
 
 (in-package #:nami-patterns/tests)
 
@@ -8,7 +8,7 @@
   (getf (pattern-meta p) :length))
 
 (defun inside-length-p (p)
-  "True when every event of the passage P over [-8, 16) has its part, and its
+  "True when every event of the phrase P over [-8, 16) has its part, and its
 whole when it has one, inside [0, length)."
   (let ((l (len p)))
     (every (lambda (e)
@@ -19,8 +19,8 @@ whole when it has one, inside [0, length)."
            (evs p -8 16 :cycle 4))))
 
 (defun p4 (&rest values)
-  "A 4-beat passage of VALUES in sequence (1 2 3 4 by default)."
-  (passage (apply #'seq (or values '(1 2 3 4))) 4))
+  "A 4-beat phrase of VALUES in sequence (1 2 3 4 by default)."
+  (phrase (apply #'seq (or values '(1 2 3 4))) 4))
 
 ;;; The ! operators, a value and a pattern of the right kind for each family.
 
@@ -38,8 +38,8 @@ whole when it has one, inside [0, length)."
   :parent nami-patterns/tests
   (dolist (family *bang-families*)
     (destructuring-bind (left right both v) family
-      (let ((a4 (passage (seq v v) 4))
-            (b2 (passage (pure v) 2))
+      (let ((a4 (phrase (seq v v) 4))
+            (b2 (phrase (pure v) 2))
             (endless (pure v)))
         (flet ((op (name &rest args) (apply (symbol-function name) args)))
           ;; Left structure: the left side's length, or none.
@@ -64,12 +64,12 @@ whole when it has one, inside [0, length)."
           (true (inside-length-p (op both a4 b2)))
           (true (inside-length-p (op left a4 endless))))))))
 
-(define-test bang-keeps-passage-events
+(define-test bang-keeps-phrase-events
   :parent nami-patterns/tests
-  (let ((p (!> (passage (seq (fields :n 1) (fields :n 2)) 4) (fields :amp 1))))
+  (let ((p (!> (phrase (seq (fields :n 1) (fields :n 2)) 4) (fields :amp 1))))
     (is eql 4 (len p))
     (is equal '(0 2) (onsets (evs p 0 16 :cycle 4))))
-  (let ((p (!+! (p4) (passage (pure 10) 2))))
+  (let ((p (!+! (p4) (phrase (pure 10) 2))))
     (is evs= '((0 1 0 1 11) (1 2 1 2 12)) (evs p -4 8 :cycle 4))))
 
 (define-test value-functions-keep-length
@@ -125,9 +125,9 @@ whole when it has one, inside [0, length)."
   (is eql nil (len (swing-by (seq 1/3 1/4) 4 (p4)))))
 
 (defun keepers ()
-  "Every other one-pattern transformation, applied to a 4-beat passage."
+  "Every other one-pattern transformation, applied to a 4-beat phrase."
   (let ((p (p4))
-        (f (passage (seq (fields :n 1) (fields :n 2)) 4))
+        (f (phrase (seq (fields :n 1) (fields :n 2)) 4))
         (add10 (lambda (q) (!+! q 10))))
     (list (list 'rev (rev p))
           (list 'iter (iter 4 p))
@@ -152,10 +152,10 @@ whole when it has one, inside [0, length)."
           (list 'almost-never (almost-never add10 p))
           (list 'almost-always (almost-always add10 p))
           (list 'some-cycles-by (some-cycles-by 1/2 add10 p))
-          (list 'segment (segment 3 (passage saw 4)))
+          (list 'segment (segment 3 (phrase saw 4)))
           (list 'range (range 1 2 p))
           (list 'range-patterned (range (seq 1 2) 3 p))
-          (list 'expand-tuples (expand-tuples (passage (pure (tuple 1 2)) 4)))
+          (list 'expand-tuples (expand-tuples (phrase (pure (tuple 1 2)) 4)))
           (list 'pfilter (pfilter #'evenp p))
           (list 'pfilter-onsets (pfilter-onsets p))
           (list 'with-cycle (with-cycle p 2))
@@ -186,19 +186,19 @@ whole when it has one, inside [0, length)."
   (is evs= '((0 2 0 2 1) (2 4 2 4 2))
       (evs (every-n 1 (lambda (q) (slow 2 q)) (p4)) -4 8 :cycle 4)))
 
-;;; Bar-by-bar functions on a passage (design doc, "Bar-by-bar functions stay
-;;; bar by bar on a passage").
+;;; Bar-by-bar functions on a phrase (design doc, "Bar-by-bar functions stay
+;;; bar by bar on a phrase").
 
 (defun two-bars ()
-  "A two-bar (8-beat) passage: 1 2 in bar 0, 3 4 in bar 1."
-  (passage (slow 2 (seq 1 2 3 4)) 8))
+  "A two-bar (8-beat) phrase: 1 2 in bar 0, 3 4 in bar 1."
+  (phrase (slow 2 (seq 1 2 3 4)) 8))
 
 (defun bar-values (p from to)
   "The values of P's events over [FROM, TO), by onset."
   (mapcar #'event-value
           (sort (query p from to) #'< :key #'event-part-start)))
 
-(define-test palindrome-on-a-passage
+(define-test palindrome-on-a-phrase
   :parent nami-patterns/tests
   (let ((p (palindrome (two-bars))))
     (is eql 16 (len p))
@@ -221,9 +221,9 @@ whole when it has one, inside [0, length)."
     (check 'within (within 0 1/2 #'rev (two-bars)) '(2 2 4 4))
     (check 'some-cycles-by (some-cycles-by 1 #'rev (two-bars)) '(2 1 4 3))
     ;; iter shows bar 1 from its middle on into the next bar; past the
-    ;; passage's end there is nothing, so 3 is not heard.
+    ;; phrase's end there is nothing, so 3 is not heard.
     (check 'iter (iter 2 (two-bars)) '(1 2 4)))
-  ;; The function sees an endless view: it is not a passage.
+  ;; The function sees an endless view: it is not a phrase.
   (let (seen)
     (every-n 1 (lambda (q) (setf seen (len q)) q) (two-bars))
     (is eql nil seen)))

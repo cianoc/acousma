@@ -201,7 +201,7 @@ finish rather than cut off. The scheduler keeps running with no players;
 `(shutdown-scheduler)` stops it, and `(engine:quit engine:*server*)` stops the
 engine.
 
-## Rhythms and passages
+## Rhythms and phrases
 
 `euclid` makes a rhythm: its notes are empty `fields` maps, so you merge the
 values in with `!>`. The `!` marks the side whose rhythm is kept, so here the
@@ -219,16 +219,16 @@ position is a chord:
 => (0 3/2 3)
 ```
 
-A pattern repeats for ever. `passage` gives it a length, and a passage plays
-once. `play-pattern` starts a passage at its beat 0 at the swap beat
-(`:from-start` is true by default for a passage), so it plays from its
+A pattern repeats for ever. `phrase` gives it a length, and a phrase plays
+once. `play-pattern` starts a phrase at its beat 0 at the swap beat
+(`:from-start` is true by default for a phrase), so it plays from its
 beginning whenever you play it, and then ends. The length survives the `!`
-operators and the other transformations, so the passage can be inside the
+operators and the other transformations, so the phrase can be inside the
 merge, as here, or outside it:
 
 ```lisp
 (play-pattern 'hits
-              (!> (passage (euclid 3 8) 4)
+              (!> (phrase (euclid 3 8) 4)
                   (fields :instrument 'sine-tone :freq [110 165] :amp 1/8)))
 => :SCHEDULED
 ```
@@ -236,7 +236,7 @@ merge, as here, or outside it:
 `fast` and `slow` scale the length, and `shift` moves its end:
 
 ```lisp
-(passage-length (fast 2 (passage *hits* 4)))
+(phrase-length (fast 2 (phrase *hits* 4)))
 => 2
 ```
 
@@ -246,10 +246,10 @@ merge, as here, or outside it:
 ```
 
 Pass `:from-start t` to play a repeating pattern from its beginning too. With
-`:from-start nil` a passage keeps absolute beats, so it plays only if its beats
+`:from-start nil` a phrase keeps absolute beats, so it plays only if its beats
 are still ahead of the scheduler, which in practice means right after the
-scheduler starts; use it to line a passage up with absolute beats at the start
-of a session. A passage whose beats have gone by plays nothing, and
+scheduler starts; use it to line a phrase up with absolute beats at the start
+of a session. A phrase whose beats have gone by plays nothing, and
 `play-pattern` logs a warning suggesting `:from-start t`.
 
 ## Render to a file

@@ -34,18 +34,18 @@ logged and not sent until a later PLAY-PATTERN builds it."
 
 (defun warn-empty-trial (log name events start)
   "Logs a warning on LOG under (NAME :EMPTY-TRIAL) when the trial EVENTS, from
-beat START, hold no onset, so no note: most often a passage played at beats
+beat START, hold no onset, so no note: most often a phrase played at beats
 that have already gone by. Never signals."
   (unless (some #'event-onset-p events)
     (safe-log log (list name :empty-trial)
               (make-condition
                'simple-warning
-               :format-control "the trial cycle, beats ~A–~A, has no notes; a passage whose beats have gone by plays nothing: make PASSAGE the outermost function, or play it with :FROM-START T"
+               :format-control "the trial cycle, beats ~A–~A, has no notes; a phrase whose beats have gone by plays nothing: make PHRASE the outermost function, or play it with :FROM-START T"
                :format-arguments (list start (+ start *trial-beats*)))
               name)))
 
-(defun passage-pattern-p (pattern)
-  "True when PATTERN is a passage: a pattern whose meta holds a :LENGTH."
+(defun phrase-pattern-p (pattern)
+  "True when PATTERN is a phrase: a pattern whose meta holds a :LENGTH."
   (and (pattern-p pattern) (getf (pattern-meta pattern) :length) t))
 
 (defun check-pitch-env (pitch-env)
@@ -61,7 +61,7 @@ pattern function may call the public API. The trial's instruments are built
 before the player is published, so the scheduler thread does not build them
 at the same time. The swap beat is the boundary the trial assumed, or a later
 one if the horizon has passed it meanwhile. FROM-START (:DEFAULT means T for
-a passage) plays PATTERN shifted so that its beat 0 is the swap beat: the
+a phrase) plays PATTERN shifted so that its beat 0 is the swap beat: the
 trial queries it shifted to the boundary it assumes, and the player gets it
 shifted to the swap beat actually used, chosen under the scheduler's lock at
 publication. When LAUNCH, the scheduler's thread is started, but only if the
@@ -71,7 +71,7 @@ to that scheduler instead, and SCHEDULER, never launched, is dropped with no
 hook installed and no thread. Returns PLAY-PATTERN's values."
   (check-pitch-env pitch-env)
   (let* ((from-start (if (eq from-start :default)
-                         (passage-pattern-p pattern)
+                         (phrase-pattern-p pattern)
                          from-start))
          (context (make-context :seed seed))
          (log (scheduler-log scheduler)))
@@ -129,8 +129,8 @@ sent past it meanwhile. A new name starts at the swap beat; a replaced
 player plays the old pattern up to it. The trial runs outside the scheduler's
 lock, so a pattern function may call this API. A failed trial does not start
 the scheduler. A trial that succeeds with no notes logs one warning for the
-call, under (NAME :EMPTY-TRIAL), suggesting PASSAGE outermost or :FROM-START
-T, since the usual cause is a passage played at beats that have gone by; the
+call, under (NAME :EMPTY-TRIAL), suggesting PHRASE outermost or :FROM-START
+T, since the usual cause is a phrase played at beats that have gone by; the
 player is still published. An instrument whose build fails is only logged: the status is
 still :SCHEDULED, and the notes that use it are not sent but logged, without
 the scheduler trying the build again. A later PLAY-PATTERN whose trial uses
@@ -148,14 +148,14 @@ FROM-START T places PATTERN's beat 0 at the swap beat, so it plays from its
 beginning whenever it is played, and its cycle and pass numbers (and so its
 seeded random choices) count from there. With FROM-START NIL, PATTERN keeps
 absolute beats from the scheduler's start, so players stay in phase with each
-other. The default, :DEFAULT, is T for a passage (a pattern with a length; see
-PASSAGE) and NIL otherwise: a passage plays once from the swap and ends, and a
-cyclic pattern keeps its phase. A transformed passage is still a passage: the
-! operators and the other transformations keep its length (see PASSAGE), so
-(play-pattern 'x (!> (passage (euclid 3 8) 4) (fields ...))) plays it from its
-start. With FROM-START NIL a passage plays only if its beats [0, length) are
+other. The default, :DEFAULT, is T for a phrase (a pattern with a length; see
+PHRASE) and NIL otherwise: a phrase plays once from the swap and ends, and a
+cyclic pattern keeps its phase. A transformed phrase is still a phrase: the
+! operators and the other transformations keep its length (see PHRASE), so
+(play-pattern 'x (!> (phrase (euclid 3 8) 4) (fields ...))) plays it from its
+start. With FROM-START NIL a phrase plays only if its beats [0, length) are
 still ahead of the scheduler, which in practice means right after the
-scheduler starts: use it to line a passage up with absolute beats at the
+scheduler starts: use it to line a phrase up with absolute beats at the
 start of a session. The swap beat is the one actually used: when the
 scheduler has sent past the trial's boundary, PATTERN's beat 0 is the later
 beat, and the trial queried it placed at the boundary it assumed.
@@ -167,10 +167,10 @@ that note is skipped.
 The engine example boots a :NULL engine (no audio device) and plays a tone;
 a new scheduler's first swap beat is 0. The first plain one stops any
 scheduler, then shows the error with no engine. The second defines a
-synthdef (on the Lisp side only) and plays a passage on a scheduler stepped
+synthdef (on the Lisp side only) and plays a phrase on a scheduler stepped
 by hand with a recording backend (no engine): at 120 bpm beat B is at
-1/5 + B/2 s. The scheduler has sent up to beat 2 when the passage is played,
-so the swap is at beat 4, and the passage's notes, on its beats 0 and 2,
+1/5 + B/2 s. The scheduler has sent up to beat 2 when the phrase is played,
+so the swap is at beat 4, and the phrase's notes, on its beats 0 and 2,
 sound at beats 4 and 6.
 
 Examples (engine):
@@ -205,7 +205,7 @@ Examples:
                         (nami-play::scheduler-step s))))
         (run-to 1)
         (let ((played (multiple-value-list
-                       (play-pattern 'intro (passage (seq tone tone) 4)))))
+                       (play-pattern 'intro (phrase (seq tone tone) 4)))))
           (run-to 5)
           (list played (mapcar #'third (recording-notes backend)))))))
   => ((:SCHEDULED 4) (11/5 16/5))"
