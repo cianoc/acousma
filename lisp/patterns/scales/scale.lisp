@@ -2,7 +2,15 @@
 
 (in-package #:nami-scales)
 
-(defstruct (scale (:constructor %make-scale (name tuning reference-step reference-freq naming))
+(defstruct (scale (:constructor %make-scale
+                      (name tuning reference-step reference-freq naming
+                       &aux
+                         (ref-cents (float (tuning-step-cents tuning reference-step) 1d0))
+                         (period-base (floor reference-step (tuning-size tuning)))
+                         (period-freqs (period-freq-table tuning reference-step
+                                                          reference-freq))
+                         (period-ratio (float (step-value-ratio (tuning-period tuning))
+                                              1d0))))
                   (:copier nil))
   (name nil :read-only t)
   (tuning nil :read-only t)
@@ -14,7 +22,16 @@
   ;; (the usual case while playing) do no parsing and no float arithmetic.
   (note-steps (make-hash-table :test 'eq :synchronized t) :read-only t)
   (spellings (make-hash-table :test 'equal :synchronized t) :read-only t)
-  (freqs (make-hash-table :test 'eql :synchronized t) :read-only t))
+  (freqs (make-hash-table :test 'eql :synchronized t) :read-only t)
+  ;; For typed arithmetic that conses nothing: the reference step's cents;
+  ;; the frequencies of the period holding the reference step (period number
+  ;; PERIOD-BASE), each computed as STEP-FREQ defines it; and the period's
+  ;; ratio. Any other integer step is one of these times a power of the period.
+  (ref-cents 0d0 :type double-float :read-only t)
+  (period-base 0 :type fixnum :read-only t)
+  (period-freqs (make-array 1 :element-type 'double-float :initial-element 440d0)
+   :type (simple-array double-float (*)) :read-only t)
+  (period-ratio 2d0 :type double-float :read-only t))
 
 (defconstant +freq-cache-limit+ 4096
   "The most integer steps whose frequencies one scale caches.")
@@ -131,18 +148,55 @@ Examples:
                                 :value reference-step)))))
       (%make-scale name tuning step (float reference-freq 1d0) naming))))
 
+(defun ref-ratio (tuning ref step)
+  "The ratio of STEP above the step REF of TUNING: exact when both steps are
+integers and their ratios rational, else a double-float."
+  (if (integerp step)
+      (let ((a (tuning-step-ratio tuning step))
+            (b (tuning-step-ratio tuning ref)))
+        (if (and (rationalp a) (rationalp b))
+            (/ a b)
+            (cents->ratio (- (tuning-step-cents tuning step) (tuning-step-cents tuning ref)))))
+      (cents->ratio (- (tuning-step-cents tuning step) (tuning-step-cents tuning ref)))))
+
 (defun step-ratio (scale step)
-  "The ratio of STEP above the reference step of SCALE: exact when both steps
-are integers and their ratios rational, else a double-float."
-  (let* ((tuning (scale-tuning scale))
-         (ref (scale-reference-step scale)))
-    (if (integerp step)
-        (let ((a (tuning-step-ratio tuning step))
-              (b (tuning-step-ratio tuning ref)))
-          (if (and (rationalp a) (rationalp b))
-              (/ a b)
-              (cents->ratio (- (tuning-step-cents tuning step) (tuning-step-cents tuning ref)))))
-        (cents->ratio (- (tuning-step-cents tuning step) (tuning-step-cents tuning ref))))))
+  "The ratio of STEP above the reference step of SCALE (see REF-RATIO)."
+  (ref-ratio (scale-tuning scale) (scale-reference-step scale) step))
+
+(defun period-freq-table (tuning ref ref-freq)
+  "The frequencies of the steps of the period holding the step REF, which
+sounds at REF-FREQ: the reference frequency times the exact ratio, rounded
+once."
+  (let* ((n (tuning-size tuning))
+         (base (* n (floor ref n)))
+         (v (make-array n :element-type 'double-float)))
+    (dotimes (r n v)
+      (setf (aref v r) (* ref-freq (float (ref-ratio tuning ref (+ base r)) 1d0))))))
+
+(defun integer-step-freq (scale k)
+  "The frequency of the integer step K: a step of the reference's period,
+times the period's ratio to the power of the periods between. With an octave
+period this is a power of two, which is exact, so the result is the same as
+from the exact ratio."
+  (declare (type fixnum k) (optimize speed))
+  (let* ((pf (scale-period-freqs scale))
+         (n (length pf)))
+    (multiple-value-bind (q r) (floor k n)
+      (let ((f (aref pf r))
+            (dq (- q (scale-period-base scale)))
+            (p (scale-period-ratio scale)))
+        (declare (type double-float f) (type fixnum dq))
+        (cond ((= p 2d0) (scale-float f dq))
+              ((>= dq 0) (dotimes (i dq f) (setf f (* f p))))
+              (t (dotimes (i (- dq) f) (setf f (/ f p)))))))))
+
+(declaim (inline fractional-step-freq))
+(defun fractional-step-freq (scale x)
+  "The frequency of the real step X (a STEP-DOUBLE), interpolated in cents."
+  (declare (type step-double x) (optimize speed))
+  (* (the double-float (scale-reference-freq scale))
+     (expt 2d0 (/ (- (real-step-cents (scale-tuning scale) x) (scale-ref-cents scale))
+                  1200d0))))
 
 (defun step-freq (scale step)
   "Return the frequency in Hz, a double-float, of the step STEP (a real) of
@@ -159,14 +213,21 @@ Examples:
   (unless (realp step)
     (error 'scale-error :detail "a step must be a real" :value step))
   (flet ((compute () (* (scale-reference-freq scale) (float (step-ratio scale step) 1d0))))
-    (if (integerp step)
-        (let ((table (scale-freqs scale)))
-          (or (gethash step table)
-              (let ((f (compute)))
-                (when (< (hash-table-count table) +freq-cache-limit+)
-                  (setf (gethash step table) f))
-                f)))
-        (compute))))
+    (cond ((typep step 'fixnum)
+           (let ((table (scale-freqs scale)))
+             (or (gethash step table)
+                 (let ((f (integer-step-freq scale step)))
+                   (when (< (hash-table-count table) +freq-cache-limit+)
+                     (setf (gethash step table) f))
+                   f))))
+          ((integerp step) (compute))
+          ;; a double-float is passed on as it is: (FLOAT STEP 1D0) would
+          ;; unbox and box it again
+          ((typep step 'step-double) (fractional-step-freq scale step))
+          (t (let ((x (float step 1d0)))
+               (if (typep x 'step-double)
+                   (fractional-step-freq scale x)
+                   (compute)))))))
 
 (defun note-step (scale keyword)
   "Return the integer step of SCALE named by the note KEYWORD (see

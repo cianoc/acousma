@@ -66,7 +66,8 @@ that parsing a note name or building a keyword costs.")
          (env (nami-scales:make-pitch-env :mode dorian
                                           :harmony (nami-scales:chord :g7 :octave 3)))
          (just (nami-scales:make-pitch-env :mode (nami-scales:mode :minor :a3 :scale :just-c)))
-         (edo31 (nami-scales:make-pitch-env :scale :31-edo-a440)))
+         (edo31 (nami-scales:make-pitch-env :scale :31-edo-a440))
+         (transposed (nami-scales:make-pitch-env :mode dorian :transpose 2)))
     (list (list "note :a4" :a4 env)
           (list "note :c+4" :c+4 env)
           (list "note :e^4 (31-EDO)" :e^4 edo31)
@@ -75,11 +76,30 @@ that parsing a note name or building a keyword costs.")
           (list "degree 2 (just)" (nami-scales:degree 2) just)
           (list "chord-tone 2" (nami-scales:chord-tone 2) env)
           (list "chord-tone :third" (nami-scales:chord-tone :third) env)
-          (list "midi 60" (nami-scales:midi 60) env))))
+          (list "midi 60" (nami-scales:midi 60) env)
+          ;; computed on every call: fractional steps and degrees (glides,
+          ;; signals), a step past the cache's limit, and a frequency
+          (list "midi 60.37 (fractional)" (nami-scales:midi 60.37d0) env)
+          (list "degree 2.5 (fractional)" (nami-scales:degree 2.5d0) env)
+          (list "degree 2.5 (fractional, just)" (nami-scales:degree 2.5d0) just)
+          (list "degree 5/2 (rational)" (nami-scales:degree 5/2) env)
+          (list "degree 2.5 transposed 2" (nami-scales:degree 2.5d0) transposed)
+          (list "midi 5000 (past the cache)" (nami-scales:midi 5000) env)
+          (list "midi 5000 (past the cache, just)" (nami-scales:midi 5000) just)
+          (list "hz 440.5" (nami-scales:hz 440.5d0) env))))
+
+(defun fill-step-caches ()
+  "Fill the frequency caches of the scales PITCH-CASES uses, so that a step
+outside them is past the limit."
+  (dolist (scale (list (nami-scales:find-scale :12-edo-a440) (nami-scales:find-scale :just-c)))
+    (loop for k from -2000 below 2200 do (nami-scales:step-freq scale k))))
 
 (defun measure-pitches (&key (count 200000))
   "Resolve each kind of pitch (PITCH-CASES) 1000 times to warm its scale's
-caches, then COUNT times more. Returns a list of (label bytes-per-pitch)."
+caches, then COUNT times more. The registered scales' step caches are filled
+first, so a step past them is computed on every call. Returns a list of
+(label bytes-per-pitch)."
+  (fill-step-caches)
   (loop for (label pitch env) in (pitch-cases)
         collect (progn
                   (dotimes (i 1000) (nami-scales:resolve-pitch pitch env))

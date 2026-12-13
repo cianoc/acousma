@@ -56,3 +56,29 @@
     (is = limit (hash-table-count (nami-scales::scale-freqs s)))
     ;; steps cached before the limit was reached still are
     (true (eq (step-freq s 69) (step-freq s 69)))))
+
+;;; Fractional steps and degrees are computed with typed double-floats; the
+;;; frequency is the same whichever way it is reached.
+(define-test fractional-resolution-agrees
+  :parent nami-scales/tests
+  (dolist (m (list (mode :dorian :d4) (mode :minor :a3 :scale :just-c)
+                   (make-mode :31-edo-a440 :d4 '(5 3 5 5 5 3 5))
+                   (make-mode (make-scale :bohlen-pierce :reference-step 0) 0 '(2 1 2 1 2 1 2 1 1))))
+    (let ((env (make-pitch-env :mode m)))
+      (loop for d from -12.25d0 to 12d0 by 0.37d0
+            do (multiple-value-bind (step scale) (resolve-step (degree d) env)
+                 (true (= (step-freq scale step) (resolve-pitch (degree d) env))))
+               (multiple-value-bind (step scale) (resolve-step (degree d :octave 1) env)
+                 (true (= (step-freq scale step) (resolve-pitch (degree d :octave 1) env)))))
+      (let ((tenv (make-pitch-env :mode m :transpose 3)))
+        (dolist (d '(5/2 -7/3 2.5d0 -1.75d0 4d0))
+          (multiple-value-bind (step scale) (resolve-step (degree d) tenv)
+            (true (= (step-freq scale step) (resolve-pitch (degree d) tenv))))
+          (multiple-value-bind (step scale) (resolve-step (degree d) env)
+            (true (= (step-freq scale step) (resolve-pitch (degree d) env))))))
+      ;; an integral double-float degree lands on the integer step
+      (is = (resolve-pitch (degree 2) env) (resolve-pitch (degree 2d0) env))))
+  ;; a fractional step past the cache, and a double step, agree with cents
+  (let ((s (find-scale :12-edo-a440)))
+    (true (< (abs (- (step-freq s 60.5d0) (* 440d0 (expt 2d0 (/ (- 60.5d0 69) 12))))) 1d-9))
+    (is = (step-freq s 60.5d0) (step-freq s 121/2))))

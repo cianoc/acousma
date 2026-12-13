@@ -172,8 +172,10 @@ rational), or nil."
     (%midi
      (values (%midi-n pitch) (env-scale env) nil))
     (%hz
-     (let ((scale (env-scale env)))
-       (values (freq-step scale (%hz-f pitch)) scale (float (%hz-f pitch) 1d0))))
+     ;; the step is worked out only when asked for (RESOLVE-STEP), since
+     ;; resolving to Hz does not need it
+     (let ((f (%hz-f pitch)))
+       (values nil (env-scale env) (if (typep f 'double-float) f (float f 1d0)))))
     (%degree
      (let ((mode (or (%degree-mode pitch) (pitch-env-mode env)
                      (missing pitch :mode "a degree needs a mode: give one to DEGREE or in the pitch environment"))))
@@ -185,7 +187,8 @@ rational), or nil."
      (let ((above (if (%ratio-p pitch) (%ratio-above pitch) (%cents-above pitch))))
        (multiple-value-bind (step scale)
            (if above
-               (base-step above env)
+               (multiple-value-bind (s sc f) (base-step above env)
+                 (values (or s (freq-step sc f)) sc))
                (let ((mode (or (pitch-env-mode env)
                                (missing pitch :mode "a ratio or cents pitch with no :above is measured from the mode root"))))
                  (values (mode-root-step mode) (mode-scale mode))))
@@ -228,8 +231,32 @@ Examples:
 (handler-case (resolve-step (degree 4) (make-pitch-env))
   (pitch-error (c) (pitch-error-missing c)))
 => :MODE"
-  (multiple-value-bind (step scale) (%resolve pitch env)
-    (values step scale)))
+  (multiple-value-bind (step scale freq) (%resolve pitch env)
+    (values (or step (freq-step scale freq)) scale)))
+
+(defun fractional-degree-hz (pitch env)
+  "The Hz of PITCH when it is a fractional degree (a double-float, as from a
+glide or a signal, or a ratio such as 5/2) in ENV transposed by a whole
+number of steps (or none), computed without boxing its step; else nil, and
+RESOLVE-PITCH takes the general path, which gives the same result."
+  (when (and (%degree-p pitch) (pitch-env-p env))
+    (let ((n (%degree-n pitch))
+          (tr (pitch-env-transpose env))
+          (mode (or (%degree-mode pitch) (pitch-env-mode env))))
+      (when (and mode (typep tr 'fixnum) (typep n '(or double-float ratio)))
+        (let ((shift (* (%degree-octave pitch) (period-steps mode))))
+          (when (typep shift 'fixnum)
+            (if (typep n 'double-float)
+                (when (typep n '(double-float -1d12 1d12))
+                  (fractional-degree-freq mode n shift tr))
+                ;; num/den in double-floats is the correctly rounded value,
+                ;; as (FLOAT N 1D0) is, but stays unboxed
+                (let ((num (numerator n)) (den (denominator n)))
+                  (when (and (typep num '(integer #.(- (expt 2 53)) #.(expt 2 53)))
+                             (typep den '(integer 1 #.(expt 2 53))))
+                    (let ((d (/ (float num 1d0) (float den 1d0))))
+                      (when (< -1d12 d 1d12)
+                        (fractional-degree-freq mode d shift tr))))))))))))
 
 (defun resolve-pitch (pitch env)
   "Return the frequency in Hz, a double-float, that PITCH resolves to in the
@@ -242,5 +269,6 @@ Examples:
 => 554.3652619537442d0
 (resolve-pitch (ratio-pitch 3/2 :above :a4) (make-pitch-env))
 => 660.0d0"
-  (multiple-value-bind (step scale freq) (%resolve pitch env)
-    (or freq (step-freq scale step))))
+  (or (fractional-degree-hz pitch env)
+      (multiple-value-bind (step scale freq) (%resolve pitch env)
+        (or freq (step-freq scale step)))))

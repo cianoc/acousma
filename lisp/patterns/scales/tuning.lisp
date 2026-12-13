@@ -2,13 +2,52 @@
 
 (in-package #:nami-scales)
 
-(defstruct (tuning (:constructor %make-tuning (name description steps period edo))
+(defstruct (tuning (:constructor %make-tuning
+                       (name description steps period edo
+                        &aux (cents (step-cents-table steps period))))
                    (:copier nil))
   (name nil :read-only t)
   (description nil :read-only t)
   (steps #() :type simple-vector :read-only t)
   (period 2 :read-only t)
-  (edo nil :read-only t))
+  (edo nil :read-only t)
+  ;; the cents of each step as a double-float, then the period's cents last,
+  ;; for arithmetic that conses nothing (see INT-STEP-CENTS)
+  (cents (make-array 1 :element-type 'double-float :initial-element 1200d0)
+   :type (simple-array double-float (*)) :read-only t))
+
+(defun step-cents-table (steps period)
+  (let* ((n (length steps))
+         (v (make-array (1+ n) :element-type 'double-float)))
+    (dotimes (i n)
+      (setf (aref v i) (float (step-value-cents (svref steps i)) 1d0)))
+    (setf (aref v n) (float (step-value-cents period) 1d0))
+    v))
+
+;;; Typed step arithmetic. A step's cents and a frequency are computed with
+;;; double-floats only, so a resolution that is not cached (a fractional step,
+;;; a step past a scale's cache) conses nothing but its result.
+
+(deftype step-double () '(double-float -1d15 1d15))
+
+(declaim (inline int-step-cents real-step-cents))
+(defun int-step-cents (tuning k)
+  "The cents of the integer step K (a fixnum) of TUNING, a double-float."
+  (declare (type fixnum k) (optimize speed))
+  (let* ((c (tuning-cents tuning))
+         (n (1- (length c))))
+    (multiple-value-bind (q r) (floor k n)
+      (+ (* (float q 1d0) (aref c n)) (aref c r)))))
+
+(defun real-step-cents (tuning x)
+  "The cents of the real step X (a STEP-DOUBLE) of TUNING, interpolated
+linearly between its neighbouring integer steps."
+  (declare (type step-double x) (optimize speed))
+  (let* ((lo (floor x))
+         (frac (- x (float lo 1d0)))
+         (a (int-step-cents tuning lo))
+         (b (int-step-cents tuning (1+ lo))))
+    (+ a (* frac (- b a)))))
 
 (defmethod print-object ((tuning tuning) stream)
   (print-unreadable-object (tuning stream :type t)
@@ -190,15 +229,15 @@ Examples:
 => 50.0d0"
   (unless (realp step)
     (error 'scale-error :detail "a step must be a real" :value step))
-  (if (integerp step)
-      (multiple-value-bind (q r) (floor step (tuning-size tuning))
-        (+ (* q (step-value-cents (tuning-period tuning)))
-           (step-value-cents (svref (tuning-steps tuning) r))))
-      (let* ((lo (floor step))
-             (frac (float (- step lo) 1d0))
-             (a (tuning-step-cents tuning lo))
-             (b (tuning-step-cents tuning (1+ lo))))
-        (+ a (* frac (- b a))))))
+  (cond ((typep step 'fixnum) (int-step-cents tuning step))
+        ((integerp step)
+         (multiple-value-bind (q r) (floor step (tuning-size tuning))
+           (+ (* q (step-value-cents (tuning-period tuning)))
+              (step-value-cents (svref (tuning-steps tuning) r)))))
+        (t (let ((x (float step 1d0)))
+             (unless (typep x 'step-double)
+               (error 'scale-error :detail "a step must lie within 1e15 of 0" :value step))
+             (real-step-cents tuning x)))))
 
 (defun tuning-step-ratio (tuning step)
   "Return the frequency ratio of the step STEP of TUNING above its first

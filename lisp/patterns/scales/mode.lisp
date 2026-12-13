@@ -151,16 +151,68 @@ Examples:
   (multiple-value-bind (q r) (floor degree (mode-size mode))
     (+ (mode-root-step mode) (* q (period-steps mode)) (svref (mode-degrees mode) r))))
 
+(declaim (inline cents-offset-in))
+(defun cents-offset-in (tuning cents lo hi)
+  "CENTS-TO-STEP's step as two values, typed: the integer step less LO at or
+below CENTS, and the fraction (a double-float, 0d0 on a step) above it."
+  (declare (type double-float cents) (type fixnum lo hi) (optimize speed))
+  (loop for k of-type fixnum from lo below hi
+        for a of-type double-float = (int-step-cents tuning k)
+        for b of-type double-float = (int-step-cents tuning (1+ k))
+        when (<= a cents b)
+          do (return (values (- k lo) (/ (- cents a) (- b a))))
+        finally (return (values (- hi lo) 0d0))))
+
 (defun cents-to-step (tuning cents lo hi)
   "The real step between the integer steps LO and HI of TUNING whose cents,
 interpolated, equal CENTS."
-  (loop for k from lo below hi
-        for a = (tuning-step-cents tuning k)
-        for b = (tuning-step-cents tuning (1+ k))
-        when (<= a cents b)
-          do (let ((frac (/ (- cents a) (- b a))))
-               (return (if (zerop frac) k (+ k frac))))
-        finally (return hi)))
+  (if (and (typep cents 'double-float) (typep lo 'fixnum) (typep hi 'fixnum))
+      (multiple-value-bind (k frac) (cents-offset-in tuning cents lo hi)
+        (if (zerop frac) (+ lo k) (+ (float (+ lo k) 1d0) frac)))
+      (loop for k from lo below hi
+            for a = (tuning-step-cents tuning k)
+            for b = (tuning-step-cents tuning (1+ k))
+            when (<= a cents b)
+              do (let ((frac (/ (- cents a) (- b a))))
+                   (return (if (zerop frac) k (+ k frac))))
+            finally (return hi))))
+
+(declaim (inline %fractional-degree-step))
+(defun %fractional-degree-step (mode d shift)
+  "The step of the fractional degree D of MODE plus SHIFT, as two values: the
+integer step at or below it and the fraction above (0d0 on a step)."
+  (declare (type (double-float -1d12 1d12) d) (type fixnum shift) (optimize speed))
+  (let* ((tuning (scale-tuning (mode-scale mode)))
+         (lo (floor d))
+         (s1 (integer-degree-step mode lo))
+         (s2 (integer-degree-step mode (1+ lo))))
+    (declare (type fixnum s1 s2))
+    (let* ((a (int-step-cents tuning s1))
+           (b (int-step-cents tuning s2))
+           (cents (+ a (* (- d (float lo 1d0)) (- b a)))))
+      (multiple-value-bind (k frac) (cents-offset-in tuning cents s1 s2)
+        (values (the fixnum (+ shift s1 k)) frac)))))
+
+(defun fractional-degree-step (mode d shift)
+  "The step of the fractional degree D (a double-float) of MODE, plus SHIFT
+steps: interpolated in cents between its neighbouring degrees. Typed, so it
+conses only its result."
+  (declare (type (double-float -1d12 1d12) d) (type fixnum shift) (optimize speed))
+  (multiple-value-bind (k frac) (%fractional-degree-step mode d shift)
+    (if (zerop frac) k (+ (float k 1d0) frac))))
+
+(declaim (inline fractional-degree-freq))
+(defun fractional-degree-freq (mode d shift transpose)
+  "STEP-FREQ of FRACTIONAL-DEGREE-STEP plus TRANSPOSE steps, computed without
+boxing the step, in the same order as the general path: the degree's step,
+then the transposition added."
+  (declare (type (double-float -1d12 1d12) d) (type fixnum shift transpose)
+           (optimize speed))
+  (multiple-value-bind (k frac) (%fractional-degree-step mode d shift)
+    (if (zerop frac)
+        (step-freq (mode-scale mode) (+ k transpose))
+        (fractional-step-freq (mode-scale mode)
+                              (+ (+ (float k 1d0) frac) (float transpose 1d0))))))
 
 (defun degree-step (mode degree &key (octave 0))
   "Return the step of degree DEGREE of MODE, OCTAVE periods up (or down).
@@ -185,14 +237,21 @@ Examples:
   (let ((shift (* octave (period-steps mode))))
     (if (integerp degree)
         (+ shift (integer-degree-step mode degree))
-        (let* ((tuning (scale-tuning (mode-scale mode)))
-               (lo (floor degree))
-               (s1 (integer-degree-step mode lo))
-               (s2 (integer-degree-step mode (1+ lo)))
-               (a (tuning-step-cents tuning s1))
-               (b (tuning-step-cents tuning s2))
-               (cents (+ a (* (float (- degree lo) 1d0) (- b a)))))
-          (+ shift (cents-to-step tuning cents s1 s2))))))
+        ;; a double-float degree is passed on as it is (binding it would
+        ;; unbox it and box it again for the call)
+        (if (and (typep degree '(double-float -1d12 1d12)) (typep shift 'fixnum))
+            (fractional-degree-step mode degree shift)
+            (let ((d (float degree 1d0)))
+             (if (and (typep d '(double-float -1d12 1d12)) (typep shift 'fixnum))
+              (fractional-degree-step mode d shift)
+              (let* ((tuning (scale-tuning (mode-scale mode)))
+                     (lo (floor degree))
+                     (s1 (integer-degree-step mode lo))
+                     (s2 (integer-degree-step mode (1+ lo)))
+                     (a (tuning-step-cents tuning s1))
+                     (b (tuning-step-cents tuning s2))
+                     (cents (+ a (* (float (- degree lo) 1d0) (- b a)))))
+                (+ shift (cents-to-step tuning cents s1 s2)))))))))
 
 (defun mode-subset (mode indices &key name)
   "Return a MODE made of the degrees of MODE at INDICES, a list of distinct
