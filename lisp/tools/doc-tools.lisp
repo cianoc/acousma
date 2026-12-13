@@ -21,21 +21,11 @@
 
 ;;; Packages
 
-(defparameter *system-packages*
-  '(("nami-engine" . "NAMI"))
-  "The systems whose package is not named like the system: (system-name .
-package-name). SYSTEM-PACKAGE consults it when no package is named like the
-system.")
-
 (defun system-package (system-name)
-  "The package named like SYSTEM-NAME (upcased), else the one *SYSTEM-PACKAGES*
-gives for it; SYSTEM-NAME may be a package."
+  "The package named like SYSTEM-NAME (upcased); SYSTEM-NAME may be a package."
   (if (packagep system-name)
       system-name
       (or (find-package (string-upcase (string system-name)))
-          (let ((entry (assoc (string system-name) *system-packages*
-                              :test #'string-equal)))
-            (and entry (find-package (cdr entry))))
           (error "No package for system ~A." system-name))))
 
 (defun ensure-user-package (system-name)
@@ -368,16 +358,28 @@ values, PACKAGE and READTABLE when there are none."
         (setf pos next)))
     (values package readtable)))
 
-(defun run-guide-examples (path &key engine (system "nami-patterns") readtable)
+(defun run-guide-examples (path &key engine (system "nami-patterns") package readtable)
   "Run the examples in each ```lisp block of the Markdown file PATH, in order.
 Blocks tagged `lisp no-run`, other tags or no tag are skipped. A block's first
 form may be (in-package ...) or (named-readtables:in-readtable ...), which set
 the package or readtable for it and later blocks (so may a second leading form
-of the other kind); the default package is SYSTEM's user package and the
-default readtable READTABLE, else the current one. Return failures (\"file:line\" form
-expected actual-or-condition)."
-  (let ((package (ensure-user-package system))
+of the other kind). The default package is the user package (see
+ENSURE-USER-PACKAGE) of PACKAGE, a package designator, when given, else of
+SYSTEM's package, the one named like SYSTEM; give PACKAGE for a system whose
+package is named otherwise. The default readtable is READTABLE, else the
+current one. Return failures (\"file:line\" form expected actual-or-condition).
+A guide with no block tagged exactly `lisp` fails with one such failure (form
+and expected NIL) when nothing else failed, so a guide whose blocks are all
+`lisp no-run` cannot pass with nothing run.
+For example (run-guide-examples \"docs/guides/engine-getting-started.md\"
+:engine t :system \"nami-engine\" :package \"NAMI\") reads the guide in
+NAMI-USER."
+  (let ((package (ensure-user-package
+                  (if package
+                      (or (find-package package) (error "No package ~A." package))
+                      system)))
         (readtable readtable)
+        (runnable 0)
         (failures '()))
     (dolist (blk (guide-blocks path))
       (destructuring-bind (info line text) blk
@@ -394,6 +396,7 @@ expected actual-or-condition)."
                   failures)
             (setf tags nil))
           (when (equal tags '("lisp"))
+            (incf runnable)
             (handler-case
                 (progn
                   (multiple-value-setq (package readtable)
@@ -404,4 +407,10 @@ expected actual-or-condition)."
                               package engine readtable))
                     (push f failures)))
               (error (c) (push (list label nil nil c) failures)))))))
+    (when (and (zerop runnable) (null failures))
+      (push (list (file-namestring path) nil nil
+                  (make-condition 'simple-error
+                                  :format-control "No runnable code block (tagged `lisp`) in ~A."
+                                  :format-arguments (list path)))
+            failures))
     (nreverse failures)))

@@ -82,11 +82,16 @@ variables that persist from one sample to the next; the built-in `saw`,
 ```
 
 `render-offline` renders whatever a function schedules to a WAV file, on an
-engine of its own:
+engine of its own, and returns the file's path:
 
-```lisp no-run
-(nami:render-offline (lambda () (nami:free (nami:play 'tone :at 0) :at 1))
-                     "tone.wav" :duration 3/2)
+```lisp
+(defparameter *wav* (merge-pathnames "nami-tone.wav" (uiop:temporary-directory)))
+(file-namestring
+ (nami:render-offline (lambda () (nami:free (nami:play 'tone :at 0) :at 1))
+                      *wav* :duration 3/2))
+=> "nami-tone.wav"
+(delete-file *wav*)
+=> T
 ```
 
 ## Documentation

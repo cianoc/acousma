@@ -115,8 +115,8 @@ booted and left running."
 
 ;;; The getting-started guide and lisp/README.md run as written, in order, on
 ;;; a :null engine booted here: their own (boot) blocks are `lisp no-run`,
-;;; since the default driver opens the audio device. The guide deletes the WAV
-;;; file it renders; this also covers a run that failed before that step.
+;;; since the default driver opens the audio device. Each deletes the WAV file
+;;; it renders; the tests also cover a run that failed before that step.
 (define-test engine-guide-examples
   :parent nami-engine/doc-tests
   (with-example-environment ()
@@ -125,7 +125,7 @@ booted and left running."
            (nami:boot :driver :null)
            (is equal '() (nami-doc-tools:run-guide-examples
                           (repository-file "docs/guides/engine-getting-started.md")
-                          :engine t :system "nami-engine")))
+                          :engine t :system "nami-engine" :package "NAMI")))
       (let ((wav (and (find-package "ENGINE-TUTORIAL")
                       (find-symbol "*WAV*" "ENGINE-TUTORIAL"))))
         (when (and wav (boundp wav))
@@ -134,10 +134,41 @@ booted and left running."
 (define-test engine-readme-examples
   :parent nami-engine/doc-tests
   (with-example-environment ()
-    (nami:boot :driver :null)
-    (is equal '() (nami-doc-tools:run-guide-examples
-                   (repository-file "lisp/README.md")
-                   :engine t :system "nami-engine"))))
+    (unwind-protect
+         (progn
+           (nami:boot :driver :null)
+           (is equal '() (nami-doc-tools:run-guide-examples
+                          (repository-file "lisp/README.md")
+                          :engine t :system "nami-engine" :package "NAMI")))
+      ;; The README deletes the WAV file it renders; this covers a failed run.
+      (let ((wav (find-symbol "*WAV*" "NAMI-USER")))
+        (when (and wav (boundp wav))
+          (uiop:delete-file-if-exists (symbol-value wav)))))))
+
+(defmacro with-guide-file ((path text) &body body)
+  "Runs BODY with PATH bound to a scratch Markdown file holding TEXT."
+  `(let ((,path (merge-pathnames (format nil "build/doc-guide-~D.md"
+                                         (cffi:foreign-funcall "getpid" :int))
+                                 (nami:repository-root))))
+     (unwind-protect
+          (progn (with-open-file (s ,path :direction :output :if-exists :supersede)
+                   (write-string ,text s))
+                 ,@body)
+       (uiop:delete-file-if-exists ,path))))
+
+;;; RUN-GUIDE-EXAMPLES: :PACKAGE names the package whose user package the
+;;; examples are read in (nami-engine's package is NAMI), and a guide with no
+;;; runnable block fails rather than passing with nothing run.
+(define-test guide-runner
+  :parent nami-engine/doc-tests
+  (with-guide-file (path (format nil "```lisp~%(symbol-package 'boot)~%=> #<PACKAGE \"NAMI\">~%```~%"))
+    (is equal '() (nami-doc-tools:run-guide-examples path :system "nami-engine" :package "NAMI")))
+  (with-guide-file (path (format nil "Prose.~%~%```lisp no-run~%(boot)~%```~%~%```text~%x~%```~%"))
+    (let ((failures (nami-doc-tools:run-guide-examples path :system "nami-engine" :package "NAMI")))
+      (is = 1 (length failures))
+      (true (typep (fourth (first failures)) 'error))))
+  (with-guide-file (path "No blocks at all.")
+    (is = 1 (length (nami-doc-tools:run-guide-examples path :package "NAMI")))))
 
 (define-test reference-up-to-date
   :parent nami-engine/doc-tests

@@ -85,7 +85,7 @@ From the repository root, in an SBCL REPL:
 
     (asdf:load-asd (merge-pathnames "lisp/nami-engine.asd" (uiop:getcwd)))
     (asdf:load-system :nami-engine)
-    (nami:defsynth test-tone ((freq 220) (cutoff 1000) (q 0.707) (amp 0.25))
+    (nami:defsynth test-tone ((freq 220) (cutoff 1000) (q 707/1000) (amp 1/4))
       (out 0 (list (* amp (lpf (saw freq) cutoff q)) (* amp (lpf (saw freq) cutoff q)))))
     (nami:boot)
     (nami:play 'test-tone :args '(:freq 330))   ; you should hear a tone
