@@ -38,7 +38,9 @@ them, and at least :init (a computation is never a :constant node)."
 (defun expression-op-p (op)
   "True when OP is an arithmetic or expression-language IR op computed from
 its operands alone (no state)."
-  (or (member op '(:+ :- :* :/ :neg))
+  (or (member op '(:+ :- :* :/ :neg
+                   ;; Numeric types and integer operations (types.lisp).
+                   :convert :mod :rem :logand :logior :logxor :lognot :ash :wrap-bits))
       (and (find op *expression-operators* :key #'third)
            (not (eq op :sample-rate)))))
 
@@ -58,7 +60,7 @@ its operands alone (no state)."
       ((:const :param :input :sample-rate :fb-var) '())
       (:chan (list (first operands)))
       (:out (rest operands))
-      (t operands))))
+      (t (node-operand-ids op operands)))))
 
 (defun live-nodes (ir)
   "By id, whether each node of IR can reach an output: an :out node, a node
@@ -128,7 +130,8 @@ that is live."
 ;;; _, prev.
 ;;;
 ;;; It also holds the layout of the state and of Shared, as Odin field names
-;;; (all f64): the state is p (the parameters), then STATE-FIELDS; Shared is
+;;; (each of its node's element type, LOOP-IR-FIELD-ELEMENT; the parameters
+;;; are f64): the state is p (the parameters), then STATE-FIELDS; Shared is
 ;;; the initial state image (a whole State), sample_rate, then SHARED-FIELDS.
 ;;; A field named n<id> (n<id>c<k>) holds node ID's value (channel k), and
 ;;; n<id>_prev (n<id>c<k>_prev) the state of a :z1 or :fb-var node. The
@@ -148,9 +151,10 @@ that is live."
   (node-state-fields '())               ; the state of the nodes in SEGMENT (NODE-STATE-FIELDS), in order
   (regions '())                         ; LOOP-IR-REGIONS's
   (block-value-fields '())              ; the block values, in the state, in UPDATE order
-  (state-initial-values '()))           ; ((field id k) ...): image fields set to channel K of
+  (state-initial-values '())            ; ((field id k) ...): image fields set to channel K of
                                         ; node ID (a :constant or :init node) in LOAD: the
                                         ; initial values of ugen state variables; the rest are 0
+  (field-elements (make-hash-table :test 'equal))) ; field name -> element type
 
 (defun loop-ir-node (lir id)
   (aref (loop-ir-nodes lir) id))
@@ -160,6 +164,15 @@ that is live."
 
 (defun loop-ir-width (lir id)
   (value-type-width (aref (loop-ir-types lir) id)))
+
+(defun loop-ir-element (lir id)
+  "The element type of node ID (types.lisp)."
+  (value-type-element (aref (loop-ir-types lir) id)))
+
+(defun loop-ir-field-element (lir field)
+  "The element type of the state or Shared field FIELD (a name)."
+  (or (gethash field (loop-ir-field-elements lir))
+      (error "No field ~S." field)))
 
 (defun resolve-channel (lir id k)
   "The node and channel that channel K of node ID is, through :pack and
@@ -209,7 +222,7 @@ the nodes IDS reads, through :pack and :chan."
      lir
      ;; (An :fb node reads its variable: it stores its value there.)
      (cond ((member (second node) '(:input :fb-var)) '())
-           (t (cddr node))))))
+           (t (node-inputs node))))))
 
 (defun loop-ir-output-reads (lir)
   "The node ids the :out nodes write."
@@ -310,6 +323,16 @@ a list that is never read), the others in IR order."
                         append (multiple-value-bind (init k) (resolve-channel lir (fourth node) 0)
                                  (mapcar (lambda (field) (list field init k))
                                          (channel-fields lir id '("prev"))))))
+          ;; Each field has its node's element type.
+          (flet ((note (id fields)
+                   (dolist (f fields)
+                     (setf (gethash f (loop-ir-field-elements lir)) (loop-ir-element lir id)))))
+            (dolist (id (loop-ir-segment lir))
+              (note id (node-state-fields lir id)))
+            (loop for (nil id) in (loop-ir-update-steps lir)
+                  do (note id (node-channel-bases lir id)))
+            (dolist (id (loop-ir-shared-values lir))
+              (note id (node-channel-bases lir id))))
           lir)))))
 
 ;;; Regions (spec, compiler stage 4). The :sample nodes form regions: the

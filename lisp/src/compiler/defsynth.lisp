@@ -82,6 +82,22 @@ SuperCollider, so stateful ugens in either branch keep advancing); pi and
 (sample-rate); and (let ((name value) ...) body ...) and let*, which name
 signals (no nodes are created for the names; a name shadows a parameter).
 
+Numeric types: signals are f64 unless converted with (i8 x), (i16 x),
+(i32 x), (i64 x), (u8 x), (u16 x), (u32 x), (u64 x) or back with (f64 x).
+Integers wrap on overflow and take +, -, *, / (truncating), (mod a b) (the
+sign of b), (rem a b) (the sign of a), min, max, abs, the comparisons and
+if, (logand a b ...), (logior a b ...), (logxor a b ...), (lognot a),
+(ash a n) (left for positive n, right for negative n; n an integer) and
+(wrap-bits a n) (the low N bits, N a literal from 1 to 64, sign-extended
+for a signed type). Division, mod and rem by 0 give 0, and the most
+negative value divided by -1 wraps to itself. Converting a float to an
+integer truncates toward zero and saturates at the type's limits; NaN gives
+0. An integer literal takes the type of the integer it meets (a compile
+error if it does not fit); an integer and a float combine as floats; two
+different integer types need an explicit conversion. Comparisons give f64
+1 or 0. OUT, ugen inputs and parameters are f64: an integer reaching them
+is converted.
+
 Feedback of one sample: (z1 x) is x's value one sample earlier (0 at the
 node's first sample), and (fb (y) expr) is expr's value, in which y names
 that value one sample earlier (0 at the first sample; y is bound only
@@ -114,7 +130,12 @@ Examples:
 => ((\"freq\" 440.0d0) (\"amp\" 0.25d0))
 (defsynth doc-stereo ((freq 220)) (out 0 (list (saw freq) (saw (* freq 3/2)))))
 (synthdef-num-outputs 'doc-stereo)
-=> 2"
+=> 2
+(defsynth doc-crush ((x 1/3)) (out 0 (/ (f64 (i16 (* x 32767))) 32767)))
+=> DOC-CRUSH
+(handler-case (defsynth doc-mixed ((x 1) (y 2)) (out 0 (+ (i32 x) (u8 y))))
+  (synth-compile-error (c) (synth-compile-error-message c)))
+=> \"+ combines i32 and u8: two integer types combine only through an explicit conversion, as in (i32 x).\""
   `(define-synthdef ',name ',params ',body))
 
 (defun synthdef-ir (name)

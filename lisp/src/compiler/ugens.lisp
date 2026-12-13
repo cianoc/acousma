@@ -5,15 +5,16 @@
 ;;;; compiled once into an IR template and inlined at each call, an optional
 ;;;; pure-Lisp reference implementation, and metadata the test framework
 ;;;; reads (latency, characteristic frequency, ...). The built-in ugens are in
-;;;; ugen-library.lisp. Everything is f64, and the operation order of a
-;;;; built-in's body is the contract with its reference: change neither
-;;;; without changing both (and the ugen's :VERSION).
+;;;; ugen-library.lisp. Every ugen input is f64 (an integer argument is
+;;;; converted), and the operation order of a built-in's body is the
+;;;; contract with its reference: change neither without changing both (and
+;;;; the ugen's :VERSION).
 ;;;;
 ;;;; libm functions are declared as foreign procs (m_<name>): they are the same
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.17.0"
+(defparameter *compiler-version* "0.18.0"
   "The version of the defsynth compiler, a string; part of every synthdef
 hash, so a new compiler rebuilds every synthdef.
 
@@ -95,7 +96,10 @@ digits becomes _, and a leading digit gets a s_ prefix."
 
 (defparameter *reserved-operator-names*
   (append '("+" "-" "*" "/" "OUT" "LIST" "PARAM" "CONST" "INPUT" "%INPUT" "LET" "LET*" "PI"
-            "CHAN" "MIX" "SPLAY" "PACK" "Z1" "FB" "FB-VAR" "STATE" "SETF" "ARG")
+            "CHAN" "MIX" "SPLAY" "PACK" "Z1" "FB" "FB-VAR" "STATE" "SETF" "ARG"
+            ;; Numeric types and integer operations (types.lisp).
+            "MOD" "REM" "LOGAND" "LOGIOR" "LOGXOR" "LOGNOT" "ASH" "WRAP-BITS" "CONVERT"
+            "F64" "I8" "I16" "I32" "I64" "U8" "U16" "U32" "U64")
           (mapcar #'first *expression-operators*))
   "Names a ugen cannot take (see DEFUGEN).")
 

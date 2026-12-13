@@ -1153,6 +1153,22 @@ SuperCollider, so stateful ugens in either branch keep advancing); pi and
 (sample-rate); and (let ((name value) ...) body ...) and let*, which name
 signals (no nodes are created for the names; a name shadows a parameter).
 
+Numeric types: signals are f64 unless converted with (i8 x), (i16 x),
+(i32 x), (i64 x), (u8 x), (u16 x), (u32 x), (u64 x) or back with (f64 x).
+Integers wrap on overflow and take +, -, *, / (truncating), (mod a b) (the
+sign of b), (rem a b) (the sign of a), min, max, abs, the comparisons and
+if, (logand a b ...), (logior a b ...), (logxor a b ...), (lognot a),
+(ash a n) (left for positive n, right for negative n; n an integer) and
+(wrap-bits a n) (the low N bits, N a literal from 1 to 64, sign-extended
+for a signed type). Division, mod and rem by 0 give 0, and the most
+negative value divided by -1 wraps to itself. Converting a float to an
+integer truncates toward zero and saturates at the type's limits; NaN gives
+0. An integer literal takes the type of the integer it meets (a compile
+error if it does not fit); an integer and a float combine as floats; two
+different integer types need an explicit conversion. Comparisons give f64
+1 or 0. OUT, ugen inputs and parameters are f64: an integer reaching them
+is converted.
+
 Feedback of one sample: (z1 x) is x's value one sample earlier (0 at the
 node's first sample), and (fb (y) expr) is expr's value, in which y names
 that value one sample earlier (0 at the first sample; y is bound only
@@ -1188,6 +1204,11 @@ Examples:
 (defsynth doc-stereo ((freq 220)) (out 0 (list (saw freq) (saw (* freq 3/2)))))
 (synthdef-num-outputs 'doc-stereo)
 => 2
+(defsynth doc-crush ((x 1/3)) (out 0 (/ (f64 (i16 (* x 32767))) 32767)))
+=> DOC-CRUSH
+(handler-case (defsynth doc-mixed ((x 1) (y 2)) (out 0 (+ (i32 x) (u8 y))))
+  (synth-compile-error (c) (synth-compile-error-message c)))
+=> "+ combines i32 and u8: two integer types combine only through an explicit conversion, as in (i32 x)."
 ```
 
 ### defugen
@@ -1213,11 +1234,15 @@ checked there, not at definition).
 The body is the language of DEFSYNTH bodies (without OUT), plus (state
 (var init) ...) as its first form, per-instance and per-channel variables
 starting at INIT (a constant or init-rate expression: constants and
-(sample-rate) only), and (setf var expr) at the body's top level (or in
-the body of a LET or LET* there, but not in an argument, an IF branch or a
-binding's value), after which later forms of the same sample see the new
-value, and so does the next sample. The value of the last form is the ugen's output. A ugen may
-call the ugens defined before it, but not itself. The body is compiled when the DEFUGEN
+(sample-rate) only; (var init :type u32) gives the variable a numeric type,
+f64 or an integer type, else it has INIT's), and (setf var expr) at the
+body's top level (or in the body of a LET or LET* there, but not in an
+argument, an IF branch or a binding's value), after which later forms of
+the same sample see the new value, and so does the next sample (EXPR must
+have the variable's type: an integer literal takes it, and an integer given
+to an f64 variable is converted). The value of the last form is the ugen's
+output. Its inputs are f64. A ugen may call the ugens defined before it,
+but not itself. The body is compiled when the DEFUGEN
 form is evaluated (an error then is a SYNTH-COMPILE-ERROR naming the ugen)
 into an IR template, inlined at each call with fresh state; a multichannel
 call is one instance per channel.
@@ -1261,6 +1286,13 @@ Examples:
 => DOC-RAMP
 (getf (ugen-metadata 'doc-ramp) :state)
 => (PHASE)
+(defugen doc-lfsr ()
+  :description "A 17-bit LFSR, taps 17 and 14, from 1 to 131071."
+  (state (s 1 :type u32))
+  (let ((y (f64 s)))
+    (setf s (wrap-bits (logior (ash s 1) (logand (logxor (ash s -16) (ash s -13)) 1)) 17))
+    y))
+=> DOC-LFSR
 ```
 
 ## Generic functions

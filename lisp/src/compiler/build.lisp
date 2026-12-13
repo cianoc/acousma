@@ -806,7 +806,8 @@ ENV is the build environment snapshot to hash and build with."
                                (loop for d in synthdefs append (libm-functions-used (%synthdef-ir d)))
                                :test #'string=)
                               #'string<)
-                      (merge-vector-libm-functions (mapcar #'vector-libm-functions loop-irs)))
+                      (merge-vector-libm-functions (mapcar #'vector-libm-functions loop-irs))
+                      (merge-integer-elements (mapcar #'loop-ir-integer-elements loop-irs)))
          (emit-descriptor-table
           s (loop for d in synthdefs
                   for lir in loop-irs

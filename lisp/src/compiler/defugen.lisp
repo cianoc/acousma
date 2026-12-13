@@ -11,16 +11,24 @@
 ;;;;
 ;;;; The body is the synth language of DEFSYNTH bodies (without OUT), plus:
 ;;;;
-;;;;   (state (var init) ...)  as the first form: per-instance, per-channel
+;;;;   (state (var init [:type type]) ...)
+;;;;                           as the first form: per-instance, per-channel
 ;;;;                           variables. INIT is a one-channel constant or
 ;;;;                           init-rate expression; its value is the
 ;;;;                           variable's at the first sample, written into the
-;;;;                           initial state image in LOAD.
+;;;;                           initial state image in LOAD. The variable has
+;;;;                           INIT's element type, or TYPE (f64, i32, u8, ...;
+;;;;                           types.lisp): an integer literal INIT is then a
+;;;;                           constant of TYPE, and an integer INIT of an f64
+;;;;                           variable is converted.
 ;;;;   (setf var expr)         at the top level of the body (or in the body of
 ;;;;                           a LET or LET* there): later forms of the same
 ;;;;                           sample see the new value, and so does the next
 ;;;;                           sample. EXPR is one channel wide (per channel
-;;;;                           of the call).
+;;;;                           of the call), of the variable's element type:
+;;;;                           an integer literal takes it, an integer value
+;;;;                           given to an f64 variable is converted, and any
+;;;;                           other mismatch is an error.
 ;;;;
 ;;;; The value of the last form is the ugen's output. A state variable is an
 ;;;; (:fb-var 1 init) node holding the value it had at the end of the last
@@ -89,7 +97,7 @@ the value stored into it."
                            (:arg (nth (first operands) expands))
                            ((:const :sample-rate :fb-var) nil)
                            (:chan (aref dependent (first operands)))
-                           (t (some (lambda (o) (aref dependent o)) operands)))
+                           (t (some (lambda (o) (aref dependent o)) (node-operand-ids op operands))))
                      (mark id))
                    (when (and (eq op :fb) (aref dependent (second operands)))
                      (mark (first operands)))))))
@@ -110,7 +118,7 @@ once."
                                ((:const :sample-rate) t)
                                ((:arg :param :input :fb-var :z1 :fb) nil)
                                (:chan (walk (third node)))
-                               (t (every #'walk (cddr node))))))))))
+                               (t (every #'walk (node-operand-ids (second node) (cddr node)))))))))))
       (walk id))))
 
 (defun state-form-p (form)
@@ -120,14 +128,19 @@ once."
   (and (symbolp x) x (not (eq x t)) (not (keywordp x))))
 
 (defun compile-state-form (graph form ugen)
-  "Adds the state variables of FORM, (state (var init) ...), to GRAPH and
-binds them; returns their STATE-BINDINGs in order."
+  "Adds the state variables of FORM, (state (var init [:type type]) ...), to
+GRAPH and binds them; returns their STATE-BINDINGs in order."
   (unless (proper-list-p form)
     (compile-error form "STATE takes a list of (variable init) pairs."))
   (let ((bindings '()))
     (dolist (spec (rest form) (nreverse bindings))
-      (unless (and (proper-list-p spec) (= (length spec) 2) (valid-variable-p (first spec)))
-        (compile-error form "A STATE variable must be (name init), not ~S." spec))
+      (unless (and (proper-list-p spec) (member (length spec) '(2 4)) (valid-variable-p (first spec))
+                   (or (= (length spec) 2) (eq (third spec) :type)))
+        (compile-error form "A STATE variable must be (name init) or (name init :type type), not ~S."
+                       spec))
+      (when (and (= (length spec) 4) (not (element-named (fourth spec))))
+        (compile-error spec "~S is not a numeric type; the types are f64, i8, i16, i32, i64, u8, ~
+                             u16, u32 and u64." (fourth spec)))
       (let ((name (first spec)))
         (when (find (symbol-name name) bindings
                     :key (lambda (b) (symbol-name (state-binding-name b))) :test #'string=)
@@ -135,9 +148,18 @@ binds them; returns their STATE-BINDINGs in order."
         (when (find (symbol-name name) (ugen-inputs ugen)
                     :key (lambda (i) (symbol-name (input-name i))) :test #'string=)
           (compile-error form "State variable ~S has the name of an input." name))
-        (let ((init (compile-expression graph (second spec))))
+        (let* ((element (and (= (length spec) 4) (element-named (fourth spec))))
+               (init (if (and element (integer-element-p element) (integerp (second spec)))
+                         (integer-literal-node graph spec (second spec) element)
+                         (compile-expression graph (second spec)))))
           (unless (flat-width-1-p graph init)
             (compile-error spec "The init of state variable ~S must be one channel." name))
+          (when (and element (not (eq element (graph-element graph init))))
+            (if (eq element :f64)
+                (setf init (convert-node graph init :f64))
+                (compile-error spec "The init of state variable ~S is ~(~A~), not ~(~A~); convert ~
+                                     it, as in (~(~A~) x)."
+                               name (graph-element graph init) element element)))
           (unless (constant-or-init-p graph init)
             (compile-error spec "The init of state variable ~S must be a constant or init-rate ~
                                  expression (of constants and (sample-rate) only)." name))
@@ -160,9 +182,18 @@ channel), from here on and for the next sample. Returns the last value."
                (unless (state-binding-p binding)
                  (compile-error form "~S is not a state variable: SETF sets only the variables of ~
                                       the ugen's STATE form." name))
-               (let ((v (compile-expression graph value)))
+               (let ((v (compile-expression graph value))
+                     (element (graph-element graph (state-binding-var binding))))
                  (unless (flat-width-1-p graph v)
                    (compile-error form "The value given to state variable ~S must be one channel." name))
+                 ;; The variable's element type (types.lisp).
+                 (unless (eq (graph-element graph v) element)
+                   (setf v (cond ((eq element :f64) (convert-node graph v :f64))
+                                 ((integerp value) (integer-literal-node graph form value element))
+                                 (t (compile-error form "The value given to state variable ~S is ~
+                                                         ~(~A~), not ~(~A~); convert it, as in ~
+                                                         (~(~A~) x)."
+                                                   name (graph-element graph v) element element)))))
                  (setf (state-binding-value binding) v
                        last v))))
     last))
@@ -255,6 +286,9 @@ widenable, and each expanding argument 1 or WIDTH wide). Returns the value."
                                             (mapcar #'m (rest operands)))
                                      :intern nil))
                   (:chan (value-channel graph (m (first operands)) (second operands)))
+                  ;; Literal operands (types.lisp) are kept.
+                  (:convert (add-node graph op (list (first operands) (m (second operands)))))
+                  (:wrap-bits (add-node graph op (list (m (first operands)) (second operands))))
                   (t (add-node graph op (mapcar #'m operands)))))))
       (m (template-output template)))))
 
@@ -348,7 +382,8 @@ declared :EXPAND NIL get their whole value, which must be flat."
     (when (member name *inlining* :test #'string=)
       (compile-error form "~A calls itself (in ~S); a ugen cannot be recursive." name form))
     (let ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
-          (values (ugen-call-arguments graph form ugen)))
+          ;; Ugen inputs are f64: integer arguments are converted.
+          (values (mapcar (lambda (v) (value-to-f64 graph v)) (ugen-call-arguments graph form ugen))))
       (loop for v in values
             for input in (ugen-inputs ugen)
             unless (or (input-expands-p input) (integerp v))
@@ -495,11 +530,15 @@ checked there, not at definition).
 The body is the language of DEFSYNTH bodies (without OUT), plus (state
 (var init) ...) as its first form, per-instance and per-channel variables
 starting at INIT (a constant or init-rate expression: constants and
-(sample-rate) only), and (setf var expr) at the body's top level (or in
-the body of a LET or LET* there, but not in an argument, an IF branch or a
-binding's value), after which later forms of the same sample see the new
-value, and so does the next sample. The value of the last form is the ugen's output. A ugen may
-call the ugens defined before it, but not itself. The body is compiled when the DEFUGEN
+(sample-rate) only; (var init :type u32) gives the variable a numeric type,
+f64 or an integer type, else it has INIT's), and (setf var expr) at the
+body's top level (or in the body of a LET or LET* there, but not in an
+argument, an IF branch or a binding's value), after which later forms of
+the same sample see the new value, and so does the next sample (EXPR must
+have the variable's type: an integer literal takes it, and an integer given
+to an f64 variable is converted). The value of the last form is the ugen's
+output. Its inputs are f64. A ugen may call the ugens defined before it,
+but not itself. The body is compiled when the DEFUGEN
 form is evaluated (an error then is a SYNTH-COMPILE-ERROR naming the ugen)
 into an IR template, inlined at each call with fresh state; a multichannel
 call is one instance per channel.
@@ -540,7 +579,14 @@ Examples:
   phase)
 => DOC-RAMP
 (getf (ugen-metadata 'doc-ramp) :state)
-=> (PHASE)"
+=> (PHASE)
+(defugen doc-lfsr ()
+  :description \"A 17-bit LFSR, taps 17 and 14, from 1 to 131071.\"
+  (state (s 1 :type u32))
+  (let ((y (f64 s)))
+    (setf s (wrap-bits (logior (ash s 1) (logand (logxor (ash s -16) (ash s -13)) 1)) 17))
+    y))
+=> DOC-LFSR"
   (let ((options '())
         (body options-and-body))
     (loop while (and body (keywordp (first body)))
