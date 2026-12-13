@@ -55,7 +55,13 @@ id order, so the output is the same on every call.
   ;;   ...
   ;;   \"n0\" -> \"n9\";
   ;;   ...
-  ;; }"
+  ;; }
+
+Examples:
+(defsynth doc-gain ((amp 1/2)) (out 0 (* amp 3)))
+(let ((dot (with-output-to-string (s) (synthdef-graphviz 'doc-gain s))))
+  (list (search \"digraph \\\"doc-gain\\\" {\" dot) (search \"\\\"n2\\\" -> \\\"n3\\\";\" dot)))
+=> (0 228)"
   (let* ((lir (lower-to-loop-ir (synthdef-ir name)))
          (live (live-nodes (loop-ir-ir lir)))
          (nodes (remove-if-not (lambda (n) (aref live (first n))) (loop-ir-ir lir)))

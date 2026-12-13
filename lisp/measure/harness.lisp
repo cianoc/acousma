@@ -12,7 +12,12 @@
 ;;;; foreign functions are called through pointers looked up at load.
 
 (defvar *harness-library-path* nil
-  "The harness library. NIL means build/libnami_harness.<ext> under the repository.")
+  "The harness library LOAD-HARNESS-LIBRARY loads, a pathname or namestring.
+NIL means build/libnami_harness.<ext> under the repository.
+
+Examples:
+(let ((*harness-library-path* nil)) *harness-library-path*)
+=> NIL")
 
 (defun harness-library-path ()
   (or *harness-library-path*
@@ -22,9 +27,28 @@
 (define-condition harness-error (error)
   ((message :initarg :message :reader harness-error-message))
   (:report (lambda (c s) (write-string (harness-error-message c) s)))
-  (:documentation "A harness call failed, or was refused before any foreign call."))
+  (:documentation "A harness call failed, or was refused before any foreign call.
+HARNESS-ERROR-MESSAGE says why; the report is the message.
+
+Examples:
+(handler-case (window :triangle 4)
+  (harness-error (c) (harness-error-message c)))
+=> \"window: unknown kind :TRIANGLE; known: :RECT, :HANN, :BLACKMAN-HARRIS.\""))
+
+(setf (documentation 'harness-error-message 'function)
+      "Returns why the harness call failed, a string, from the HARNESS-ERROR C.
+
+Examples:
+(harness-error-message (make-condition 'harness-error :message \"refused\"))
+=> \"refused\"")
 
 (defun harness-error (control &rest args)
+  "Signals a HARNESS-ERROR whose message is CONTROL formatted with ARGS.
+
+Examples:
+(handler-case (harness-error \"~D frames\" 3)
+  (harness-error (c) (princ-to-string c)))
+=> \"3 frames\""
   (error 'harness-error :message (apply #'format nil control args)))
 
 ;;; State set by LOAD-HARNESS-LIBRARY and cleared by HARNESS-LIBRARY-SAVE-HOOK.
@@ -41,7 +65,13 @@
 (defun load-harness-library ()
   "Loads the harness library from *HARNESS-LIBRARY-PATH* (once; again if the
 path now names another file) and looks up its exports; returns its namestring.
-Every function here calls it, so calling it directly is never required."
+Every function here calls it, so calling it directly is never required.
+Signals HARNESS-ERROR when the library is missing (run `make harness`) or
+lacks one of the harness's symbols.
+
+Examples:
+(stringp (load-harness-library))
+=> T"
   (let ((path (uiop:native-namestring (harness-library-path))))
     (unless (equal path *harness-library*)
       (unless (probe-file path)
@@ -88,7 +118,12 @@ foreign state. Open HARNESS-LIBRARY objects do not survive saving."
   status)
 
 (defun now-ns ()
-  "CLOCK_MONOTONIC in nanoseconds, from the harness (for timing runs)."
+  "Returns CLOCK_MONOTONIC in nanoseconds, an integer, from the harness (for
+timing runs).
+
+Examples:
+(let ((a (now-ns))) (<= a (now-ns)))
+=> T"
   (ah-call "ah_now_ns" :uint64))
 
 ;;; Foreign layouts (harness.odin Def_Info, engine/abi Param_Desc).
@@ -110,14 +145,79 @@ foreign state. Open HARNESS-LIBRARY objects do not survive saving."
 ;;; Libraries
 
 (defstruct (synthdef-info (:constructor make-synthdef-info (name params num-in num-out latency)))
-  "One synthdef of a harness library. NAME is the descriptor name (for
-compiler-built libraries the hex content hash); PARAMS is a list of
-(name default min max), name a string."
+  "One synthdef of a harness library, an element of LIBRARY-DEFS. NAME is the
+descriptor name (for compiler-built libraries the hex content hash); PARAMS
+is a list of (name default min max), name a string; NUM-IN and NUM-OUT are
+its audio input and output channels and LATENCY its latency in samples. Read
+them with SYNTHDEF-INFO-NAME, -PARAMS, -NUM-IN, -NUM-OUT and -LATENCY.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (typep (aref (library-defs lib) 0) 'synthdef-info)
+    (close-synthdef-library lib)))
+=> T"
   (name "" :type string :read-only t)
   (params '() :type list :read-only t)
   (num-in 0 :type fixnum :read-only t)
   (num-out 0 :type fixnum :read-only t)
   (latency 0 :type integer :read-only t))
+
+(setf (documentation 'synthdef-info-name 'function)
+      "Returns the descriptor name of the SYNTHDEF-INFO INFO, a string: for a
+compiler-built library, the synthdef's hash.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (string= (synthdef-info-name (aref (library-defs lib) 0))
+                     (nami:synthdef-hash 'doc-tone 64))
+    (close-synthdef-library lib)))
+=> T"
+      (documentation 'synthdef-info-params 'function)
+      "Returns the parameters of the SYNTHDEF-INFO INFO, a list of (name
+default min max) with NAME a string and the others double-floats.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (mapcar (lambda (p) (subseq p 0 2))
+                     (synthdef-info-params (aref (library-defs lib) 0)))
+    (close-synthdef-library lib)))
+=> ((\"freq\" 440.0d0) (\"amp\" 0.25d0))"
+      (documentation 'synthdef-info-num-in 'function)
+      "Returns the number of audio input channels of the SYNTHDEF-INFO INFO.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (synthdef-info-num-in (aref (library-defs lib) 0))
+    (close-synthdef-library lib)))
+=> 0"
+      (documentation 'synthdef-info-num-out 'function)
+      "Returns the number of output channels of the SYNTHDEF-INFO INFO.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (synthdef-info-num-out (aref (library-defs lib) 0))
+    (close-synthdef-library lib)))
+=> 1"
+      (documentation 'synthdef-info-latency 'function)
+      "Returns the latency of the SYNTHDEF-INFO INFO, in samples.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (synthdef-info-latency (aref (library-defs lib) 0))
+    (close-synthdef-library lib)))
+=> 0")
 
 (defclass harness-library ()
   ((pointer :initarg :pointer :accessor library-pointer)
@@ -127,7 +227,51 @@ compiler-built libraries the hex content hash); PARAMS is a list of
                :documentation "The block size the library was built for, as given to OPEN-SYNTHDEF-LIBRARY.")
    (defs :initarg :defs :reader library-defs
          :documentation "A vector of SYNTHDEF-INFO, in descriptor order."))
-  (:documentation "A synthdef library opened in the harness. Close it with CLOSE-SYNTHDEF-LIBRARY."))
+  (:documentation "A synthdef library opened in the harness by OPEN-SYNTHDEF-LIBRARY.
+LIBRARY-SAMPLE-RATE, LIBRARY-BLOCK-SIZE and LIBRARY-DEFS read how it was
+opened and its synthdefs. Close it with CLOSE-SYNTHDEF-LIBRARY.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (typep lib 'harness-library)
+    (close-synthdef-library lib)))
+=> T"))
+
+(setf (documentation 'library-sample-rate 'function)
+      "Returns the sample rate LIB was opened at, as given to
+OPEN-SYNTHDEF-LIBRARY.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (library-sample-rate lib)
+    (close-synthdef-library lib)))
+=> 48000"
+      (documentation 'library-block-size 'function)
+      "Returns the block size LIB was built for, as given to
+OPEN-SYNTHDEF-LIBRARY.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (library-block-size lib)
+    (close-synthdef-library lib)))
+=> 64"
+      (documentation 'library-defs 'function)
+      "Returns the synthdefs of LIB, a vector of SYNTHDEF-INFO in descriptor
+order; DEF arguments index it.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (length (library-defs lib))
+    (close-synthdef-library lib)))
+=> 1")
 
 (defmethod print-object ((lib harness-library) stream)
   (print-unreadable-object (lib stream :type t)
@@ -152,7 +296,17 @@ compiler-built libraries the hex content hash); PARAMS is a list of
 shared data is built and `load` called at SAMPLE-RATE. BLOCK-SIZE, required,
 is the block size the library was built for (BUILD-SYNTHDEF's :BLOCK-SIZE), a
 power of two: `load` is given it in Load_Env.block_size, it is recorded, and
-RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
+RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY. Signals
+HARNESS-ERROR for a missing or invalid BLOCK-SIZE or SAMPLE-RATE, or a
+library the harness cannot open.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (library-sample-rate lib)
+    (close-synthdef-library lib)))
+=> 48000"
   (unless (and (typep block-size '(integer 1 #.(1- (expt 2 31))))
                (zerop (logand block-size (1- block-size))))
     (harness-error "open-synthdef-library: :block-size is required, a power of two (the block size ~A was built for), got ~S."
@@ -175,7 +329,15 @@ RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
                                    'vector)))))
 
 (defun close-synthdef-library (lib)
-  "Closes LIB. Safe to call more than once."
+  "Closes LIB and returns NIL. Safe to call more than once; LIB cannot be
+run after.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (list (close-synthdef-library lib) (close-synthdef-library lib)))
+=> (NIL NIL)"
   (let ((p (library-pointer lib)))
     (when p
       (setf (library-pointer lib) nil)
@@ -183,8 +345,16 @@ RUN-SYNTHDEF refuses any other. Returns a HARNESS-LIBRARY."
   nil)
 
 (defun library-load-block-size (lib)
-  "The Load_Env.block_size LIB's synthdefs were loaded with, read back from
-the harness."
+  "Returns the Load_Env.block_size LIB's synthdefs were loaded with, read
+back from the harness.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (library-load-block-size lib)
+    (close-synthdef-library lib)))
+=> 64"
   (ah-call "ah_block_size" :pointer (live-pointer lib) :int32))
 
 ;;; Running
@@ -237,7 +407,11 @@ decimal, so 0.707 gives 0.707d0."
 (defun ftz-enabled-p ()
   "True if the calling thread flushes subnormal numbers to zero now (from the
 harness). SBCL itself does not: RUN-SYNTHDEF sets the mode only inside its
-harness calls."
+harness calls.
+
+Examples:
+(ftz-enabled-p)
+=> NIL"
   (eql 1 (ah-call "ah_ftz_enabled" :int32)))
 
 (defun library-def-info (lib def what)
@@ -297,8 +471,19 @@ caller in errors."
 ;;; one, for tests of the three init phases and of reuse.
 
 (defstruct (synthdef-instance (:constructor %make-synthdef-instance (pointer lib info)))
-  "An instance in the harness (ah_new): prepared, not yet started. Free it
-with FREE-SYNTHDEF-INSTANCE."
+  "An instance in the harness (ah_new), made by NEW-SYNTHDEF-INSTANCE:
+prepared, not yet started. Start it with START-SYNTHDEF-INSTANCE, run it
+with RENDER-SYNTHDEF-INSTANCE and free it with FREE-SYNTHDEF-INSTANCE (or
+use WITH-SYNTHDEF-INSTANCE).
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (with-synthdef-instance (inst lib)
+                    (typep inst 'synthdef-instance))
+    (close-synthdef-library lib)))
+=> T"
   pointer lib info)
 
 (defun live-instance-pointer (inst)
@@ -307,7 +492,18 @@ with FREE-SYNTHDEF-INSTANCE."
 
 (defun new-synthdef-instance (lib &key (def 0) (ftz t))
   "A new instance of synthdef DEF of LIB: zeroed state, then `prepare`.
-FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE."
+FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE.
+Returns a SYNTHDEF-INSTANCE; free it with FREE-SYNTHDEF-INSTANCE.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (let ((inst (new-synthdef-instance lib)))
+                    (prog1 (state-equals-image-p inst)
+                      (free-synthdef-instance inst)))
+    (close-synthdef-library lib)))
+=> T"
   (let* ((info (library-def-info lib def "new-synthdef-instance"))
          (pointer (ah-call "ah_new" :pointer (live-pointer lib) :int32 def :pointer)))
     (when (cffi:null-pointer-p pointer)
@@ -318,7 +514,16 @@ FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE."
       inst)))
 
 (defun free-synthdef-instance (inst)
-  "Frees INST. Safe to call more than once."
+  "Frees INST and returns NIL. Safe to call more than once.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (let ((inst (new-synthdef-instance lib)))
+                    (list (free-synthdef-instance inst) (free-synthdef-instance inst)))
+    (close-synthdef-library lib)))
+=> (NIL NIL)"
   (let ((p (synthdef-instance-pointer inst)))
     (when p
       (setf (synthdef-instance-pointer inst) nil)
@@ -326,7 +531,18 @@ FTZ is RUN-SYNTHDEF's, for its later START- and RENDER-SYNTHDEF-INSTANCE."
   nil)
 
 (defmacro with-synthdef-instance ((var lib &rest keys) &body body)
-  "Runs BODY with VAR a NEW-SYNTHDEF-INSTANCE of LIB (KEYS are its keys), freed after."
+  "Runs BODY with VAR a NEW-SYNTHDEF-INSTANCE of LIB (KEYS are its keys),
+freed after, and returns BODY's values.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (with-synthdef-instance (inst lib)
+                    (start-synthdef-instance inst :args '(:freq 12000))
+                    (render-synthdef-instance inst :frames 2))
+    (close-synthdef-library lib)))
+=> (#(0.0d0 0.25d0))"
   `(let ((,var (new-synthdef-instance ,lib ,@keys)))
      (unwind-protect (progn ,@body)
        (free-synthdef-instance ,var))))
@@ -450,7 +666,17 @@ and the wall time of the call."
     (values out-vectors group-ns elapsed)))
 
 (defun start-synthdef-instance (inst &key args (start-offset 0))
-  "Runs `start` on INST with ARGS and START-OFFSET, as RUN-SYNTHDEF's."
+  "Runs `start` on INST with ARGS and START-OFFSET, as RUN-SYNTHDEF's, and
+returns INST.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (with-synthdef-instance (inst lib)
+                    (eq inst (start-synthdef-instance inst :args '(:amp 1))))
+    (close-synthdef-library lib)))
+=> T"
   (multiple-value-bind (arg-list offset frac)
       (parse-start-args (synthdef-instance-info inst) args start-offset "start-synthdef-instance")
     (%start-instance inst arg-list offset frac))
@@ -460,7 +686,19 @@ and the wall time of the call."
                                         (block-size (library-block-size (synthdef-instance-lib inst))))
   "Runs the started INST for FRAMES more frames, with INPUTS and EVENTS as
 RUN-SYNTHDEF's (event positions from the start of this call); returns the
-outputs and the wall time as RUN-SYNTHDEF does."
+outputs and the wall time as RUN-SYNTHDEF does. Successive calls continue
+where the last stopped.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (with-synthdef-instance (inst lib)
+                    (start-synthdef-instance inst :args '(:freq 12000))
+                    (list (render-synthdef-instance inst :frames 2)
+                          (render-synthdef-instance inst :frames 2)))
+    (close-synthdef-library lib)))
+=> ((#(0.0d0 0.25d0)) (#(3.061616997868383d-17 -0.25d0)))"
   (multiple-value-bind (in-vectors event-list)
       (parse-run (synthdef-instance-lib inst) (synthdef-instance-info inst)
                  frames inputs events block-size "render-synthdef-instance")
@@ -470,23 +708,58 @@ outputs and the wall time as RUN-SYNTHDEF does."
   "Test-only: runs `reset` on INST (restoring its initial state image; with
 flush-to-zero, as `prepare`) and
 returns it to its state after NEW-SYNTHDEF-INSTANCE, ready to be started
-again."
+again. Returns INST.
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (with-synthdef-instance (inst lib)
+                    (start-synthdef-instance inst)
+                    (render-synthdef-instance inst :frames 8)
+                    (reset-synthdef-instance inst)
+                    (state-equals-image-p inst))
+    (close-synthdef-library lib)))
+=> T"
   (check-status (ah-call "ah_reset" :pointer (live-instance-pointer inst) :int32) "ah_reset")
   inst)
 
 (defun state-equals-image-p (inst)
   "Test-only: true when INST's state bytes equal its synthdef's initial
-state image (compiler-built synthdefs keep it at the start of Shared)."
+state image (compiler-built synthdefs keep it at the start of Shared).
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(let ((lib (open-synthdef-library (nami:build-synthdef 'doc-tone :block-size 64)
+                                  :block-size 64)))
+  (unwind-protect (with-synthdef-instance (inst lib)
+                    (start-synthdef-instance inst)
+                    (render-synthdef-instance inst :frames 8)
+                    (state-equals-image-p inst))
+    (close-synthdef-library lib)))
+=> NIL"
   (= 1 (check-status (ah-call "ah_state_equals_image" :pointer (live-instance-pointer inst) :int32)
                      "ah_state_equals_image")))
 
 (defvar *sample-rate* 48000
   "The sample rate measurements of ugens run at unless given :SAMPLE-RATE,
-and RUN-SYNTHDEF opens a synthdef given by name at.")
+and RUN-SYNTHDEF opens a synthdef given by name at. DEFTEST-UGEN binds it
+to 48000.
+
+Examples:
+(let ((*sample-rate* 96000))
+  (round (characteristic-frequency '(sin-osc :freq 1000) :fundamental)))
+=> 1000")
 
 (defvar *block-size* 64
   "The block size test wrappers of ugens are built and run at by
-measurements, and RUN-SYNTHDEF builds a synthdef given by name for.")
+measurements, and RUN-SYNTHDEF builds a synthdef given by name for.
+DEFTEST-UGEN binds it to 64.
+
+Examples:
+(let ((*block-size* 128))
+  (ugen-output '(sin-osc :freq 12000) 4))
+=> #(0.0d0 1.0d0 1.2246467991473532d-16 -1.0d0)")
 
 (defun run-synthdef (lib &rest keys &key (def 0) frames inputs args events (start-offset 0)
                                         (block-size nil block-size-p) (ftz t)
@@ -521,7 +794,14 @@ caller's, so SBCL's own mode never changes. With FTZ NIL the harness forces
 flush-to-zero off for those calls, whatever the caller's mode, so subnormal
 values appear. (The synthdef's `load` and `prepare` always run flushing, as
 the engine's do, so with FTZ NIL the block values no start argument changes
-are still the ones `load` computed, flushing, into the initial state image.)"
+are still the ones `load` computed, flushing, into the initial state image.)
+
+Examples:
+(nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(run-synthdef 'doc-tone :frames 4 :args '(:freq 12000 :amp 1))
+=> (#(0.0d0 1.0d0 1.2246467991473532d-16 -1.0d0))
+(run-synthdef 'doc-tone :frames 4 :args '(:freq 12000) :start-offset 2)
+=> (#(0.0d0 0.0d0 0.0d0 0.25d0))"
   (declare (ignore def frames inputs args events start-offset ftz))
   (if (typep lib 'harness-library)
       (progn
@@ -563,7 +843,13 @@ are still the ones `load` computed, flushing, into the initial state image.)"
 (defun fft-real (vector)
   "The unnormalised forward FFT of the real VECTOR (length a power of two,
 2 to 2^24), by the engine's own FFT: (values re im), each a
-(simple-array double-float (n/2+1))."
+(simple-array double-float (n/2+1)). The elements must be double-floats.
+
+Examples:
+(fft-real (coerce '(1d0 0d0 0d0 0d0) '(simple-array double-float (*))))
+=> #(1.0d0 1.0d0 1.0d0)
+(nth-value 1 (fft-real (bin-sine 4 1)))
+=> #(0.0d0 -2.0d0 0.0d0)"
   (let* ((x (double-vector vector "fft-real"))
          (n (length x))
          (re (make-array (1+ (floor n 2)) :element-type 'double-float :initial-element 0d0))
@@ -582,7 +868,13 @@ are still the ones `load` computed, flushing, into the initial state image.)"
 
 (defun window (kind n)
   "A periodic analysis window of length N, by the engine's own code: KIND is
-:RECT, :HANN or :BLACKMAN-HARRIS (4-term). A (simple-array double-float (N))."
+:RECT, :HANN or :BLACKMAN-HARRIS (4-term). A (simple-array double-float (N)).
+
+Examples:
+(window :rect 3)
+=> #(1.0d0 1.0d0 1.0d0)
+(window :hann 4)
+=> #(0.0d0 0.49999999999999994d0 1.0d0 0.5000000000000001d0)"
   (let ((code (getf +window-kinds+ kind)))
     (unless code
       (harness-error "window: unknown kind ~S; known: ~{~S~^, ~}." kind

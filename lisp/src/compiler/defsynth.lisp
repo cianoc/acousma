@@ -55,9 +55,14 @@ Reads the build environment (see REFRESH-BUILD-ENVIRONMENT)."
   name)
 
 (defun synthdef-dependencies (name)
-  "The ugens synthdef NAME uses (symbols, sorted by name): the ones it calls
-and, transitively, the ones they call, as it was last compiled. Redefining
-any of them recompiles it (see DEFUGEN)."
+  "Returns the ugens synthdef NAME uses (symbols, sorted by name): the ones
+it calls and, transitively, the ones they call, as it was last compiled.
+Redefining any of them recompiles it (see DEFUGEN). A fresh list.
+
+Examples:
+(defsynth doc-pair ((freq 220)) (out 0 (list (saw freq) (z1 (saw freq)))))
+(synthdef-dependencies 'doc-pair)
+=> (NAMI::SAW)"
   (copy-list (%synthdef-ugens (find-synthdef name))))
 
 (defmacro defsynth (name (&rest params) &body body)
@@ -100,23 +105,49 @@ BUILD-SYNTHDEF turns it into a library. Single-float literals are converted
 through their printed form, with a style warning. The source is kept: when
 a ugen it uses, directly or through other ugens, is redefined, the synthdef
 is compiled again from it (see DEFUGEN and SYNTHDEF-DEPENDENCIES). Returns
-NAME."
+NAME.
+
+Examples:
+(defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+=> DOC-TONE
+(synthdef-params 'doc-tone)
+=> ((\"freq\" 440.0d0) (\"amp\" 0.25d0))
+(defsynth doc-stereo ((freq 220)) (out 0 (list (saw freq) (saw (* freq 3/2)))))
+(synthdef-num-outputs 'doc-stereo)
+=> 2"
   `(define-synthdef ',name ',params ',body))
 
 (defun synthdef-ir (name)
-  "The graph IR of synthdef NAME: a list of nodes (id op . operands) in
-topological order (see graph.lisp)."
+  "Returns the graph IR of synthdef NAME: a list of nodes (id op . operands)
+in topological order (see graph.lisp), the operands of an operation being
+the ids of the nodes it reads.
+
+Examples:
+(defsynth doc-gain ((amp 1/2)) (out 0 (* amp 3)))
+(synthdef-ir 'doc-gain)
+=> ((0 :PARAM 0 \"amp\" 0.5d0) (1 :CONST 3.0d0) (2 :* 0 1) (3 :OUT 0 2))"
   (%synthdef-ir (find-synthdef name)))
 
 (defun synthdef-params (name)
-  "Synthdef NAME's parameters in index order, as a list of (name default):
-the library's parameter name (a lowercase string) and the double-float default."
+  "Returns synthdef NAME's parameters in index order, as a list of (name
+default): the library's parameter name (a lowercase string) and the
+double-float default.
+
+Examples:
+(defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(synthdef-params 'doc-tone)
+=> ((\"freq\" 440.0d0) (\"amp\" 0.25d0))"
   (mapcar (lambda (p) (list (string-downcase (symbol-name (first p))) (second p)))
           (%synthdef-params (find-synthdef name))))
 
 (defun synthdef-num-outputs (name)
-  "The number of output channels of synthdef NAME: the widths of its OUT
-signals, summed."
+  "Returns the number of output channels of synthdef NAME: the widths of its
+OUT signals, summed.
+
+Examples:
+(defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
+(synthdef-num-outputs 'doc-tone)
+=> 1"
   (%synthdef-num-outputs (find-synthdef name)))
 
 (defun synthdef-library-name (name)

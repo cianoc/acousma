@@ -76,12 +76,45 @@
    (kind :initarg :kind :initform "synthdef" :reader synth-compile-error-kind)
    (form :initarg :form :initform nil :reader synth-compile-error-form)
    (message :initarg :message :reader synth-compile-error-message))
+  (:documentation "Signalled when a DEFSYNTH or DEFUGEN body cannot be compiled.
+SYNTH-COMPILE-ERROR-NAME is the synthdef or ugen, SYNTH-COMPILE-ERROR-FORM
+the offending form (or NIL) and SYNTH-COMPILE-ERROR-MESSAGE says what is
+wrong.
+
+Examples:
+(handler-case (defsynth doc-bad () (out 0 (nope 1)))
+  (synth-compile-error (c) (synth-compile-error-message c)))
+=> \"Unknown operator NOPE.\"")
   (:report (lambda (c s)
              (format s "Cannot compile ~A ~S: ~A~@[~%  in: ~S~]"
                      (synth-compile-error-kind c)
                      (synth-compile-error-name c)
                      (synth-compile-error-message c)
                      (synth-compile-error-form c)))))
+
+(setf (documentation 'synth-compile-error-name 'function)
+      "Returns the name (a symbol) of the synthdef or ugen that failed to
+compile, from the SYNTH-COMPILE-ERROR C.
+
+Examples:
+(handler-case (defsynth doc-bad () (out 0 (nope 1)))
+  (synth-compile-error (c) (synth-compile-error-name c)))
+=> DOC-BAD"
+      (documentation 'synth-compile-error-form 'function)
+      "Returns the form that could not be compiled, or NIL, from the
+SYNTH-COMPILE-ERROR C.
+
+Examples:
+(handler-case (defsynth doc-bad () (out 0 (nope 1)))
+  (synth-compile-error (c) (synth-compile-error-form c)))
+=> (NOPE 1)"
+      (documentation 'synth-compile-error-message 'function)
+      "Returns what is wrong, a string, from the SYNTH-COMPILE-ERROR C.
+
+Examples:
+(handler-case (defsynth doc-bad () (out 0 (nope 1)))
+  (synth-compile-error (c) (synth-compile-error-message c)))
+=> \"Unknown operator NOPE.\"")
 
 (define-condition synth-width-error (synth-compile-error) ()
   (:documentation "A compile error in a ugen body that comes from the width of
@@ -91,6 +124,17 @@ Another width of that input may compile."))
 (define-condition single-float-literal (style-warning)
   ((name :initarg :name :reader single-float-literal-name)
    (values :initarg :values :reader single-float-literal-values))
+  (:documentation "A style warning signalled by DEFSYNTH and DEFUGEN for a body
+holding single-float literals, such as 0.5 read with the default
+*READ-DEFAULT-FLOAT-FORMAT*. Each is converted to a double-float through its
+printed form, so 0.707 becomes 0.707d0. Write 0.5d0 or 1/2, or bind
+*READ-DEFAULT-FLOAT-FORMAT* to DOUBLE-FLOAT, to avoid it.
+
+Examples:
+(handler-bind ((single-float-literal #'muffle-warning))
+  (defsynth doc-half () (out 0 0.5))
+  (synthdef-ir 'doc-half))
+=> ((0 :CONST 0.5d0) (1 :OUT 0 0))")
   (:report (lambda (c s)
              (let ((values (single-float-literal-values c)))
                (format s "Synthdef ~S: single-float literal~P ~{~S~^, ~} converted to ~

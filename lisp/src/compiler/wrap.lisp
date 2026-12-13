@@ -45,7 +45,16 @@ wrapper of ugen UGEN-NAME (a symbol, matched by name), of WIDTH lanes (see
 the file comment). Returns (values synthdef-name library-path). The build
 is cached by content hash like any synthdef's. The wrapper is made afresh
 on each call; redefining a ugen it uses drops it from the registry (it is
-not a dependent; see propagate.lisp)."
+not a dependent; see propagate.lisp). The wrapper has a parameter for each
+ranged input, named like it, and reads each unranged input from the
+harness's input channels.
+
+Examples:
+(multiple-value-bind (name library) (ugen-test-synthdef 'lpf)
+  (list name (pathnamep library)))
+=> (NAMI::UGEN-TEST/LPF T)
+(synthdef-params 'nami::ugen-test/lpf)
+=> ((\"freq\" 1000.0d0) (\"q\" 0.707d0))"
   (check-type width (integer 1))
   (let ((ugen (or (find-ugen ugen-name)
                   (error "No ugen named ~S is defined." ugen-name)))

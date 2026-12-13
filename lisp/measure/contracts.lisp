@@ -33,7 +33,14 @@ ugen and can be bound by MACROLET (not in a locked package)."
 operator names a ugen, such as (lpf :freq 1000 :q 0.707), evaluates its
 arguments and returns the ugen spec (lpf :freq 1000 :q 0.707), which the
 measurement functions accept (see UGEN-SPEC); this shadows any function of
-that name within BODY. Wrappers are built on demand."
+that name within BODY. Wrappers are built on demand. Returns the test's name.
+
+Examples:
+(deftest-ugen doc-lpf-attenuates
+  (parachute:true (< (magnitude-at (measure-response (lpf :freq 1000) :n 8192) 4000) -20)))
+=> DOC-LPF-ATTENUATES
+(parachute:status (parachute:test 'doc-lpf-attenuates :report 'parachute:quiet))
+=> :PASSED"
   `(parachute:define-test ,name
      (let ((*sample-rate* 48000)
            (*block-size* 64))
@@ -433,7 +440,12 @@ wrapper at widths 2, 3 (one pad lane) and 4, each lane with its own parameters a
 built with :simd t and :simd nil: bit-equal, and each lane bit-equal to a
 width-1 run with its parameters), (6) determinism. Parameters are drawn with SEED. Each
 failure's message names the check, the ugen, the input signal, the
-parameters and the seed."
+parameters and the seed. UGENS is not evaluated. Returns the number of tests
+defined.
+
+Examples:
+(define-contract-tests :ugens (onepole) :seed 7)
+=> 1"
   (check-type seed integer)
   (let ((names (if (eq ugens :all) (registered-ugen-names) ugens)))
     (dolist (name names)

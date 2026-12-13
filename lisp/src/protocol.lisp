@@ -10,7 +10,13 @@
 ;;;; equal the length, every field must fit and the payload must be consumed
 ;;;; exactly; anything else signals MALFORMED-MESSAGE.
 
-(defconstant +protocol-version+ 5)
+(defconstant +protocol-version+ 5
+  "The version of the wire protocol this client speaks. BOOT sends it in
+HELLO, and the engine refuses a client whose version differs from its own.
+
+Examples:
++protocol-version+
+=> 5")
 (defconstant +header-size+ 16)
 
 (defparameter *command-types*
@@ -31,6 +37,15 @@
 
 (define-condition malformed-message (error)
   ((reason :initarg :reason :reader malformed-message-reason))
+  (:documentation "Signalled by DECODE-REPLY for a message that does not follow
+the wire protocol: shorter than its header, a size field that differs from
+its length, a truncated or unknown field, invalid UTF-8 or trailing bytes.
+The report gives the reason.
+
+Examples:
+(handler-case (decode-reply (make-array 3 :element-type '(unsigned-byte 8)))
+  (malformed-message (c) (princ-to-string c)))
+=> \"Malformed Nami message: 3 bytes is shorter than the 16-byte header\"")
   (:report (lambda (c s) (format s "Malformed Nami message: ~A" (malformed-message-reason c)))))
 
 (defun command-type-code (type)
@@ -129,10 +144,14 @@ PARAMS is a flat list of alternating parameter index and value, e.g. (0 220).
 TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
 accepts any real and is converted to double-float. Conses only the vector
 returned (and the UTF-8 octets of a string with a non-ASCII character).
+Signals an error for an unknown TYPE, the wrong number of FIELDS or a field
+out of range.
 
-Example:
-  (encode-command :status 5)
-  => #(16 0 0 0 8 0 0 0 5 0 0 0 0 0 0 0)   ; length 16, type 8, request id 5"
+Examples:
+(encode-command :status 5)
+=> #(16 0 0 0 8 0 0 0 5 0 0 0 0 0 0 0)
+(length (encode-command :set-param 6 1001 -1 0 0 440))
+=> 50"
   (declare (dynamic-extent fields))
   (let* ((code (command-type-code type))
          (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0) (8 0))))
@@ -216,10 +235,10 @@ Example:
 KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
 :UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE.
 
-Example:
-  (decode-reply (coerce '(16 0 0 0 100 0 0 0 5 0 0 0 0 0 0 0)
-                        '(vector (unsigned-byte 8))))
-  => (:TYPE :OK :REQUEST-ID 5)"
+Examples:
+(decode-reply (coerce '(16 0 0 0 100 0 0 0 5 0 0 0 0 0 0 0)
+                      '(vector (unsigned-byte 8))))
+=> (:TYPE :OK :REQUEST-ID 5)"
   (let ((pos 0)
         (len (length octets)))
     (labels ((bad (fmt &rest args)

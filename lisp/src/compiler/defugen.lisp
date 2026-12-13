@@ -525,7 +525,22 @@ input); MAX-OUTPUT, the bound on |output| (default 1e6); MIN-BLOCK-SIZE,
 the smallest block size it allows (default 1); REFERENCE, NIL or (lambda
 (sample-rate) -> (lambda (inputs) -> y)): a fresh closure per run taking
 the list of every input's value at one sample, in declaration order, and
-computing the same equations in the same order as the body."
+computing the same equations in the same order as the body.
+
+Examples:
+(defugen doc-double (x) (* 2 x))
+=> DOC-DOUBLE
+(defsynth doc-doubled ((freq 100)) (out 0 (doc-double (sin-osc freq))))
+(synthdef-dependencies 'doc-doubled)
+=> (DOC-DOUBLE NAMI::SIN-OSC)
+(defugen doc-ramp ((rate :range (0 1) :default 1/100))
+  :description \"A ramp from 0 to 1 that wraps.\"
+  (state (phase 0))
+  (setf phase (let ((p (+ phase rate))) (- p (floor p))))
+  phase)
+=> DOC-RAMP
+(getf (ugen-metadata 'doc-ramp) :state)
+=> (PHASE)"
   (let ((options '())
         (body options-and-body))
     (loop while (and body (keywordp (first body)))

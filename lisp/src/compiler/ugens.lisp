@@ -14,14 +14,25 @@
 ;;;; bit for bit.
 
 (defparameter *compiler-version* "0.17.0"
-  "The version of the defsynth compiler; part of every synthdef hash.")
+  "The version of the defsynth compiler, a string; part of every synthdef
+hash, so a new compiler rebuilds every synthdef.
+
+Examples:
+(stringp *compiler-version*)
+=> T")
 
 (defvar *vectorize-across-time* t
   "True (the default) to emit each stateless (:vector) region of a synthdef
 as a #simd[4]f64 loop across time, between scalar prologue and epilogue
 loops; NIL to emit every region as one scalar loop. Part of the synthdef
 hash, so the two builds are cached apart; read when the hash is computed
-and the source emitted, in the same thread.")
+and the source emitted, in the same thread.
+
+Examples:
+(defsynth doc-gain ((amp 1/2)) (out 0 (* amp 3)))
+(string= (synthdef-hash 'doc-gain 64)
+         (let ((*vectorize-across-time* nil)) (synthdef-hash 'doc-gain 64)))
+=> NIL")
 
 (defvar *simd* t
   "The default of BUILD-SYNTHDEF's :SIMD option, read when the hash is
@@ -30,7 +41,13 @@ a :per-sample region of width N >= 2 computes its values and state in
 #simd[W]f64 lanes (SIMD across channels; see EMIT-SYNTHDEF-BODY), and
 :vector regions are vectorised across time when *VECTORIZE-ACROSS-TIME*.
 NIL: no SIMD at all; every channel is scalar code. Part of the synthdef
-hash.")
+hash.
+
+Examples:
+(defsynth doc-gain ((amp 1/2)) (out 0 (* amp 3)))
+(string= (synthdef-hash 'doc-gain 64)
+         (let ((*simd* nil)) (synthdef-hash 'doc-gain 64)))
+=> NIL")
 
 ;;; Odin text helpers
 
@@ -149,7 +166,13 @@ variables' names) :TEMPLATE (the IR template with every input one channel
 wide, see TEMPLATE-FORM; NIL for a ugen whose :EXPAND NIL input must be wider)
 :REFERENCE :LATENCY :MIN-BLOCK-SIZE :CHARACTERISTIC :MAX-OUTPUT
 :DESCRIPTION :VERSION :LIBM (the libm functions the template calls, in
-order of first use)."
+order of first use).
+
+Examples:
+(getf (ugen-metadata 'lpf) :characteristic)
+=> (:CUTOFF NAMI::FREQ)
+(ugen-metadata 'no-such-ugen)
+=> NIL"
   (let ((u (find-ugen name)))
     (and u
          (let ((template (ugen-base-template u)))
