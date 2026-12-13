@@ -4,7 +4,7 @@
   :description "Nami play: plays nami-patterns patterns on the Nami engine."
   :version "0.1.0"
   :license "GPL-3.0-or-later"
-  :depends-on ("nami-patterns" "nami-engine" "cffi") ; engine client name
+  :depends-on ("nami-patterns" "nami-scales" "nami-engine" "cffi") ; engine client name
   :pathname "play/"
   :serial t
   :components ((:file "package")
@@ -30,6 +30,7 @@
                (:file "notes-tests")
                (:file "transport-tests")
                (:file "players-tests")
+               (:file "pitch-tests")
                (:file "scheduler-tests")
                (:file "alias-tests")
                (:file "memory-tests")

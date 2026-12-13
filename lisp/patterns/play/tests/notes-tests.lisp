@@ -71,7 +71,7 @@
   (is equal '(:bad-event :instrument)
       (signalled-field (nami-patterns:fields :freq 440)))
   (is equal '(:bad-event :freq)
-      (signalled-field (nami-patterns:fields :instrument 'sine :freq :c4)))
+      (signalled-field (nami-patterns:fields :instrument 'sine :freq :loud)))
   (is equal '(:bad-event :legato)
       (signalled-field (nami-patterns:fields :instrument 'sine :legato 0)))
   (is equal '(:bad-event :legato)

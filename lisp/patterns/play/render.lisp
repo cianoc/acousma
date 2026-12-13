@@ -6,7 +6,7 @@
 ;;; renders them faster than real time.
 
 (defun render-pattern (pattern path &key beats (bpm 120) (tail 1) (seed 0)
-                                         (sample-rate 48000) (format :f32))
+                                         (sample-rate 48000) (format :f32) pitch-env)
   "Renders PATTERN from beat 0 to beat BEATS to the WAV file PATH through the
 engine's offline path (a :null engine that renders faster than real time).
 Returns PATH, or NIL if the render was aborted (see below). The file lasts
@@ -16,14 +16,16 @@ TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are positive and
 TAIL not negative. A missing or non-positive BEATS or a negative TAIL signals
 PLAY-ERROR, and a non-positive BPM signals PATTERN-ERROR (PLAY-ERROR is a kind
 of PATTERN-ERROR, so handling PLAY-ERROR does not catch it). SEED is the
-integer seed of the pattern's random choices, SAMPLE-RATE the file's rate in Hz
+integer seed of the pattern's random choices, PITCH-ENV the pitch environment
+its symbolic pitches resolve against (see PLAY-PATTERN), SAMPLE-RATE the file's rate in Hz
 and FORMAT the engine's sample format, :F32 or :F64. The duration is computed
 exactly, and becomes frames only as the engine rounds it.
 
 The pattern is played as PLAY-PATTERN plays it (see EVENT-NOTES): each event's
 value is a fields map with an :INSTRUMENT, the synthdef's symbol, which must be
 defined (DEFSYNTH); it is built as needed. An error in an event is signalled,
-with two restarts: SKIP-EVENT drops that note and goes on (the file is
+with two restarts (three for a pitch that cannot resolve, which also offers
+USE-VALUE for the field's value): SKIP-EVENT drops that note and goes on (the file is
 written without it), and ABORT abandons the render: no file is written and
 NIL is returned. Leaving by any other non-local exit writes no file either.
 
@@ -57,6 +59,7 @@ Examples:
                                 :beats 3.5)
     (time-not-rational () :not-rational))
   => :NOT-RATIONAL"
+  (check-pitch-env pitch-env)
   (check-time (or beats (error 'play-error :detail "render-pattern needs :beats")))
   (check-bpm bpm)
   (check-time tail)
@@ -70,7 +73,7 @@ Examples:
         (transport (make-transport :bpm bpm))
         (context (make-context :seed seed))
         (players (make-player-table)))
-    (publish-player players 'render pattern 0 context)
+    (publish-player players 'render pattern 0 context pitch-env)
     ;; ABORT unwinds through RENDER-OFFLINE before it sends the render command,
     ;; so nothing is written.
     (restart-case

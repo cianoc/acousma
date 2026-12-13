@@ -233,7 +233,27 @@ narrower type to catch."
       (signal-bad-event event (format nil "~S must be a number" key) key v))
     (check-time v)))
 
-(defun value-notes (event v transport)
+(defvar *empty-pitch-env* (nami-scales:make-pitch-env)
+  "The pitch environment of a player given none: note names and MIDI numbers
+resolve in 12-EDO at A = 440 Hz; degrees and chord tones cannot resolve.")
+
+(defun resolve-field-pitch (event key pitch pitch-env)
+  "PITCH, the value of field KEY of EVENT, resolved to Hz in PITCH-ENV. A pitch
+that cannot resolve signals BAD-EVENT, with a USE-VALUE restart that supplies
+the field's value instead."
+  (restart-case
+      (handler-case (nami-scales:resolve-pitch pitch pitch-env)
+        (nami-scales:scale-error (c)
+          (signal-bad-event event
+                            (format nil "~S: the pitch cannot be resolved: ~A"
+                                    key (nami-scales:scale-error-detail c))
+                            key pitch)))
+    (use-value (value)
+      :report "Use a value for this field."
+      :interactive (lambda () (format *query-io* "Value: ") (list (read *query-io*)))
+      value)))
+
+(defun value-notes (event v transport pitch-env)
   "The note for the fields map V of EVENT, as a list of zero or one notes."
   (unless (fields-p v)
     (signal-bad-event event "the value must be a fields map" nil v))
@@ -253,6 +273,8 @@ narrower type to catch."
       (dolist (key (fields-keys v))
         (unless (member key *reserved-fields*)
           (let ((x (field v key)))
+            (when (nami-scales:pitch-p x)
+              (setf x (resolve-field-pitch event key x pitch-env)))
             (when (and (vectorp x) (not (stringp x)))
               (signal-bad-event
                event
@@ -278,9 +300,13 @@ narrower type to catch."
                     (beat->seconds transport start)
                     (beat->seconds transport end)))))))
 
-(defun event-notes (event transport)
+(defun event-notes (event transport &optional pitch-env)
   "Turns the onset EVENT into notes for the engine, a list of
-(instrument args onset end) with the times in seconds on TRANSPORT.
+(instrument args onset end) with the times in seconds on TRANSPORT. A field
+whose value is a symbolic pitch (NAMI-SCALES:PITCH-P) is resolved to Hz in
+PITCH-ENV (a NAMI-SCALES:PITCH-ENV; nil means an empty one, in which note
+names and MIDI numbers resolve in 12-EDO at A = 440 Hz); one that cannot be
+resolved signals BAD-EVENT, with a USE-VALUE restart for the field's value.
 The event's value must be a fields map; tuples in it expand, one note per
 element. Its :instrument is the synthdef's symbol. The fields :instrument,
 :part, :voice, :rest, :legato and :nudge are not sent; every other field must
@@ -305,9 +331,15 @@ Examples:
                            :part-start 1 :part-end 3/2
                            :value (fields :instrument 'sine :rest t))
                (make-transport))
-  => NIL"
-  (loop for e in (query (expand-tuples (pure (event-value event))) 0 1)
-        append (value-notes event (event-value e) transport)))
+  => NIL
+  (event-notes (make-event :whole-start 0 :whole-end 1
+                           :part-start 0 :part-end 1
+                           :value (fields :instrument 'event-notes-doc-tone :freq :a4))
+               (make-transport))
+  => ((EVENT-NOTES-DOC-TONE (:FREQ 440.0d0) 0 1/2))"
+  (let ((pitch-env (or pitch-env *empty-pitch-env*)))
+    (loop for e in (query (expand-tuples (pure (event-value event))) 0 1)
+          append (value-notes event (event-value e) transport pitch-env))))
 
 (defmacro define-test-synth (name params)
   "Defines a trivial synthdef NAME with PARAMS (a list of parameter names, each
