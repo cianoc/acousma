@@ -47,6 +47,49 @@ are the octave. Signals PITCH-ERROR when there are none."
       (note-error keyword "a note name ends with its octave, digits 0 or more, as in :c4"))
     (values (subseq s 0 (1+ start)) (parse-integer s :start (1+ start)))))
 
+(defun parse-spelling (spelling keyword)
+  "The letter character, sharps less flats and ups less downs of the SPELLING
+string (no octave); KEYWORD names the note in errors."
+  (let ((letter (char spelling 0)))
+    (unless (member letter *letters*)
+      (note-error keyword "a note name starts with a letter from A to G"))
+    (let ((sharps (count #\+ spelling)) (flats (count #\- spelling))
+          (ups (count #\^ spelling)) (downs (count #\V spelling :start 1)))
+      (unless (= (length spelling) (+ 1 sharps flats ups downs))
+        (note-error keyword "accidentals are + - ^ and v, after the letter"))
+      (when (and (plusp sharps) (plusp flats))
+        (note-error keyword "a note name cannot have both sharps and flats"))
+      (when (and (plusp ups) (plusp downs))
+        (note-error keyword "a note name cannot have both ups and downs"))
+      (when (> (max sharps flats) 2)
+        (note-error keyword "at most two sharps or two flats"))
+      (values letter (- sharps flats) (- ups downs)))))
+
+(defun parse-note-uncached (keyword)
+  "PARSE-NOTE's values as a list (letter acc ups octave spelling)."
+  (multiple-value-bind (spelling octave) (split-octave keyword)
+    (when (zerop (length spelling))
+      (note-error keyword "a note name starts with a letter from A to G"))
+    (multiple-value-bind (letter acc ups) (parse-spelling spelling keyword)
+      (list (intern (string letter) :keyword) acc ups octave spelling))))
+
+;;; Every keyword ever parsed as a note maps to its parse, or to :INVALID.
+;;; Keywords are interned, so the table is bounded by the program's keywords;
+;;; it lets PITCH-P and the resolution of a note name do no parsing (and so
+;;; allocate nothing) after the first time.
+(defvar *parsed-notes* (make-hash-table :test 'eq :synchronized t))
+
+(defun parsed-note (keyword)
+  "The cached (letter acc ups octave spelling) of KEYWORD, or nil when it is
+not a note name."
+  (let ((p (gethash keyword *parsed-notes*)))
+    (cond ((consp p) p)
+          ((eq p :invalid) nil)
+          (t (let ((parsed (handler-case (parse-note-uncached keyword)
+                             (pitch-error () :invalid))))
+               (setf (gethash keyword *parsed-notes*) parsed)
+               (and (consp parsed) parsed))))))
+
 (defun parse-note (keyword)
   "Parse the note name KEYWORD and return four values: the letter (a
 keyword from :A to :G), the sharps (positive) or flats (negative), the ups
@@ -64,45 +107,41 @@ Examples:
 => (:E 1 2 5)
 (handler-case (parse-note :h4) (pitch-error () :signalled))
 => :SIGNALLED"
-  (multiple-value-bind (spelling octave) (split-octave keyword)
-    (let ((letter (char spelling 0)))
-      (unless (member letter *letters*)
-        (note-error keyword "a note name starts with a letter from A to G"))
-      (let ((sharps (count #\+ spelling)) (flats (count #\- spelling))
-            (ups (count #\^ spelling)) (downs (count #\V spelling :start 1)))
-        (unless (= (length spelling) (+ 1 sharps flats ups downs))
-          (note-error keyword "accidentals are + - ^ and v, after the letter"))
-        (when (and (plusp sharps) (plusp flats))
-          (note-error keyword "a note name cannot have both sharps and flats"))
-        (when (and (plusp ups) (plusp downs))
-          (note-error keyword "a note name cannot have both ups and downs"))
-        (when (> (max sharps flats) 2)
-          (note-error keyword "at most two sharps or two flats"))
-        (values (intern (string letter) :keyword) (- sharps flats) (- ups downs) octave)))))
+  (let ((p (and (keywordp keyword) (parsed-note keyword))))
+    (unless p
+      ;; not a note name: parse again, uncached, to signal the reason
+      (parse-note-uncached keyword))
+    (destructuring-bind (letter acc ups octave spelling) p
+      (declare (ignore spelling))
+      (values letter acc ups octave))))
 
 (defun naming-period (naming)
   (if (eq (first naming) :fifths) (second naming) (error "table naming has no period here")))
 
 (defun spelling-offset (naming keyword spelling tuning-name)
-  "The offset from C of the same octave of SPELLING under NAMING."
+  "The offset from C of the same octave of SPELLING (a string, no octave)
+under NAMING; KEYWORD names the pitch in errors."
   (ecase (first naming)
     (:fifths
-     (multiple-value-bind (letter acc ups) (parse-note keyword)
+     (multiple-value-bind (letter acc ups) (parse-spelling spelling keyword)
        (when (and (/= ups 0) (not (third (rest naming))))
          (note-error keyword
                      (format nil "^ and v are one step of an equal division other than 12; tuning ~S has none (in 12-EDO use + or -)"
                              tuning-name)
                      :missing :spelling :value tuning-name))
-       (+ (natural-offset naming (char (symbol-name letter) 0))
+       (+ (natural-offset naming letter)
           (* acc (apotome naming))
           ups)))
     (:table
      (or (cdr (assoc spelling (rest naming) :test #'string=))
-         (note-error keyword (format nil "the scale has no note spelled ~A" spelling)
-                     :missing :spelling)))))
+         ;; the spelling goes in the value, not the detail: details name the
+         ;; kind of error, and the player's log keys on them
+         (note-error keyword "the scale has no note of this spelling"
+                     :missing :spelling :value spelling)))))
 
 (defun naming-note-step (naming keyword n tuning-name)
   "The step of the note KEYWORD under NAMING, for a tuning of N steps."
+  ;; a table naming may use any letters, so only the octave is split off
   (multiple-value-bind (spelling octave) (split-octave keyword)
     (+ (* (1+ octave) n) (spelling-offset naming keyword spelling tuning-name))))
 

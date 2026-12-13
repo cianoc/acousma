@@ -8,7 +8,16 @@
   (tuning nil :read-only t)
   (reference-step 0 :read-only t)
   (reference-freq 440d0 :read-only t)
-  (naming nil :read-only t))
+  (naming nil :read-only t)
+  ;; Caches, filled on first use: note keyword -> step, spelling string ->
+  ;; offset from C, integer step -> Hz. They make a resolution that repeats
+  ;; (the usual case while playing) do no parsing and no float arithmetic.
+  (note-steps (make-hash-table :test 'eq :synchronized t) :read-only t)
+  (spellings (make-hash-table :test 'equal :synchronized t) :read-only t)
+  (freqs (make-hash-table :test 'eql :synchronized t) :read-only t))
+
+(defconstant +freq-cache-limit+ 4096
+  "The most integer steps whose frequencies one scale caches.")
 
 (defmethod print-object ((scale scale) stream)
   (print-unreadable-object (scale stream :type t)
@@ -149,7 +158,15 @@ Examples:
 => 392.43834795089793d0"
   (unless (realp step)
     (error 'scale-error :detail "a step must be a real" :value step))
-  (* (scale-reference-freq scale) (float (step-ratio scale step) 1d0)))
+  (flet ((compute () (* (scale-reference-freq scale) (float (step-ratio scale step) 1d0))))
+    (if (integerp step)
+        (let ((table (scale-freqs scale)))
+          (or (gethash step table)
+              (let ((f (compute)))
+                (when (< (hash-table-count table) +freq-cache-limit+)
+                  (setf (gethash step table) f))
+                f)))
+        (compute))))
 
 (defun note-step (scale keyword)
   "Return the integer step of SCALE named by the note KEYWORD (see
@@ -170,7 +187,10 @@ Examples:
     (unless naming
       (error 'pitch-error :pitch keyword :missing :spelling
                           :detail (format nil "scale ~S has no note names" (scale-name scale))))
-    (naming-note-step naming keyword (tuning-size tuning) (tuning-name tuning))))
+    (let ((table (scale-note-steps scale)))
+      (or (gethash keyword table)
+          (setf (gethash keyword table)
+                (naming-note-step naming keyword (tuning-size tuning) (tuning-name tuning)))))))
 
 (defun step-names (scale step)
   "Return the note keywords that spell the integer STEP of SCALE, preferred

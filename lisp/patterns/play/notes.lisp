@@ -237,17 +237,27 @@ narrower type to catch."
   "The pitch environment of a player given none: note names and MIDI numbers
 resolve in 12-EDO at A = 440 Hz; degrees and chord tones cannot resolve.")
 
+(defun unresolved-reason (condition)
+  "The reason text of a pitch that cannot resolve, from the kind of
+CONDITION only: what was missing, never the pitch, the spelling or the
+detail text (see LOG-ERROR for the rule)."
+  (case (and (typep condition 'nami-scales:pitch-error)
+             (nami-scales:pitch-error-missing condition))
+    (:mode "the pitch cannot be resolved: it needs a mode")
+    (:harmony "the pitch cannot be resolved: it needs a harmony")
+    (:octave "the pitch cannot be resolved: the chord root needs an octave")
+    (:function "the pitch cannot be resolved: the harmony has no such chord tone")
+    (:spelling "the pitch cannot be resolved: the scale cannot spell it")
+    (t "the pitch cannot be resolved")))
+
 (defun resolve-field-pitch (event key pitch pitch-env)
   "PITCH, the value of field KEY of EVENT, resolved to Hz in PITCH-ENV. A pitch
 that cannot resolve signals BAD-EVENT, with a USE-VALUE restart that supplies
-the field's value instead."
+the field's value instead; the pitch is its offending value."
   (restart-case
       (handler-case (nami-scales:resolve-pitch pitch pitch-env)
         (nami-scales:scale-error (c)
-          (signal-bad-event event
-                            (format nil "~S: the pitch cannot be resolved: ~A"
-                                    key (nami-scales:scale-error-detail c))
-                            key pitch)))
+          (signal-bad-event event (unresolved-reason c) key pitch)))
     (use-value (value)
       :report "Use a value for this field."
       :interactive (lambda () (format *query-io* "Value: ") (list (read *query-io*)))

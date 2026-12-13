@@ -62,3 +62,33 @@
                               backend (quiet-log) :live t)
     (true (approx= 220d0 (first (freqs backend))))
     (fail (nami-play::play-on s 'q (tone 1) :pitch-env :c-major) 'play-error)))
+
+;;; Many distinct misspellings (and many distinct unresolvable degrees) each
+;;; share one rate-limited log line: log keys never hold the offending value.
+(define-test misspellings-share-one-log-key
+  :parent nami-play/tests
+  (let* ((names '(:c4 :d4 :e4 :f4 :g4 :a4 :b4 :c+4 :d-4 :e+4 :f+4 :g-4))
+         (bp (nami-scales:make-scale :bohlen-pierce :reference-step 0
+                                     :names '((:j . 0) (:k . 1))))
+         (table (nami-play::make-player-table))
+         (log (quiet-log)))
+    (setf (gethash 'p table)
+          (let ((c (nami-patterns:make-context)))
+            (nami-play::make-player 'p (apply #'nami-patterns:seq
+                                              (mapcar (lambda (k) (nami-patterns:fields :instrument 'sine :freq k))
+                                                      names))
+                                    nil 0 c c (nami-scales:make-pitch-env :scale bp))))
+    (render-in-windows table 0 16 1 (make-transport) (make-recording-backend) log :live t)
+    (is = 1 (length (log-counts log)))
+    (is = (* 4 (length names)) (cdr (first (log-counts log))))
+    (let ((bad (handler-case (event-notes (test-event (nami-patterns:fields :instrument 'sine :freq :d4))
+                                          (test-transport) (nami-scales:make-pitch-env :scale bp))
+                 (bad-event (c) c))))
+      (is eq :d4 (nami-patterns:offending-value bad))
+      (false (search "D" (bad-event-reason bad)))))
+  (let ((table (nami-play::make-player-table))
+        (log (quiet-log)))
+    (install table 'q (nami-patterns:seq (nami-patterns:fields :instrument 'sine :freq (nami-scales:degree 1))
+                                         (nami-patterns:fields :instrument 'sine :freq (nami-scales:degree 5/2))))
+    (render-in-windows table 0 8 1 (make-transport) (make-recording-backend) log :live t)
+    (is = 1 (length (log-counts log)))))

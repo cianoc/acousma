@@ -41,9 +41,7 @@
 
 (defun note-keyword-p (x)
   "True when X is a keyword that reads as a note name."
-  (and (keywordp x)
-       (handler-case (progn (parse-note x) t)
-         (pitch-error () nil))))
+  (and (keywordp x) (parsed-note x) t))
 
 (defun pitch-p (x)
   "Return true when X is a symbolic pitch: a note keyword such as :C4, or a
@@ -80,8 +78,9 @@ Examples:
            (unless (and (keywordp name) (notany #'digit-char-p (symbol-name name)))
              (error 'pitch-error :pitch name
                                  :detail "a spelling is a keyword such as :c, with no octave"))
-           ;; validate the spelling by parsing it with a placeholder octave
-           (parse-note (intern (format nil "~A0" (symbol-name name)) :keyword))
+           (when (zerop (length (symbol-name name)))
+             (error 'pitch-error :pitch name :detail "a note name starts with a letter from A to G"))
+           (parse-spelling (symbol-name name) name)
            (%make-note (symbol-name name) octave))))
 
 (defun degree (n &key (octave 0) mode)

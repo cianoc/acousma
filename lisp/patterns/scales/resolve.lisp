@@ -76,9 +76,11 @@ Examples:
   "The step of SPELLING (a string, no octave) in OCTAVE (any integer)."
   (let* ((naming (naming-of scale pitch))
          (n (tuning-size (scale-tuning scale)))
-         (probe (intern (format nil "~A0" spelling) :keyword)))
+         (table (scale-spellings scale)))
     (+ (* (1+ octave) n)
-       (spelling-offset naming probe spelling (tuning-name (scale-tuning scale))))))
+       (or (gethash spelling table)
+           (setf (gethash spelling table)
+                 (spelling-offset naming pitch spelling (tuning-name (scale-tuning scale))))))))
 
 (defun exact-step (scale ratio)
   "The integer step whose ratio to the reference is exactly RATIO (a
