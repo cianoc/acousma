@@ -41,15 +41,19 @@ Examples:
 Checks a level in dB: ACTUAL within TOLERANCE of EXPECTED, or with
 AT-MOST, ACTUAL <= EXPECTED, or with AT-LEAST, ACTUAL >= EXPECTED. Inside a
 Parachute test it records a result like PARACHUTE:TRUE and returns its value;
-elsewhere it returns T or signals MEASUREMENT-ERROR.
+elsewhere it returns T or signals MEASUREMENT-ERROR. (The examples bind
+Parachute's context to NIL, as outside a test.)
 
 Examples:
 
 ```lisp
-(assert-db -60.05d0 -60)
+(let ((parachute:*context* nil))
+  (assert-db -60.05d0 -60))
 => T
-(assert-db -72 -60 :at-most t)
-=> T
+(let ((parachute:*context* nil))
+  (handler-case (assert-db -50 -60 :at-most t)
+    (measurement-error (c) (measurement-error-message c))))
+=> "assert-db failed: -50 dB, expected at most -60 dB."
 ```
 
 ### bin-sine
@@ -192,7 +196,8 @@ FTZ (the engine's mode) the ratio should be about 1. Compare
 Examples:
 
 ```lisp
-(loop for (key) on (denormal-cost '(onepole :freq 1000) :repeat 1) by #'cddr collect key)
+(loop for (key) on (denormal-cost '(lpf :freq 1000) :frames 192000 :repeat 1) by #'cddr
+      collect key)
 => (:NORMAL :DECAYING :RATIO)
 ```
 
@@ -860,7 +865,8 @@ judged: a ratio below 1 is a result too.
 Examples:
 
 ```lisp
-(loop for (key) on (simd-gain '(onepole :freq 1000) :repeat 1) by #'cddr collect key)
+(loop for (key) on (simd-gain '(lpf :freq 1000) :frames 192000 :repeat 1) by #'cddr
+      collect key)
 => (:SCALAR :SIMD :RATIO)
 ```
 
@@ -1366,8 +1372,8 @@ Examples:
 
 ```lisp
 (let ((*block-size* 128))
-  (ugen-output '(sin-osc :freq 12000) 4))
-=> #(0.0d0 1.0d0 1.2246467991473532d-16 -1.0d0)
+  (getf (measure-cost '(onepole :freq 1000)) :blocks))
+=> 3734
 ```
 
 ### *harness-library-path*
@@ -1378,8 +1384,10 @@ NIL means build/libnami_harness.<ext> under the repository.
 Examples:
 
 ```lisp
-(let ((*harness-library-path* nil)) *harness-library-path*)
-=> NIL
+(let ((*harness-library-path* "/nonexistent/libnami_harness.so"))
+  (handler-case (load-harness-library)
+    (harness-error (c) (harness-error-message c))))
+=> "Nami harness library /nonexistent/libnami_harness.so not found (run `make harness`, or set *HARNESS-LIBRARY-PATH*)."
 ```
 
 ### *sample-rate*
@@ -1392,8 +1400,8 @@ Examples:
 
 ```lisp
 (let ((*sample-rate* 96000))
-  (round (characteristic-frequency '(sin-osc :freq 1000) :fundamental)))
-=> 1000
+  (response-sample-rate (measure-response '(onepole :freq 1000) :n 64)))
+=> 96000.0d0
 ```
 
 ## Conditions

@@ -284,12 +284,14 @@ It must not wait for an engine reply, because only the receiver thread
 delivers replies: not ENGINE-STATUS (which signals an error at once when called
 here), and not a PLAY that has to load a synthdef.
 
+The hook runs on the receiver thread, so it sees the global value: set it
+with SETF, not LET. For example, (setf *notification-hook* (lambda (n) (when
+(eq (first n) :late) (push n my-late-events)))) sees every late
+notification, with no rate limit. Its default is DEFAULT-NOTIFICATION-HOOK.
+
 Examples:
-(let* ((seen '())
-       (*notification-hook* (lambda (n) (push n seen))))
-  (funcall *notification-hook* '(:late :node-id 3 :late-by 120 :late-ms 2.5d0))
-  seen)
-=> ((:LATE :NODE-ID 3 :LATE-BY 120 :LATE-MS 2.5d0))")
+(functionp *notification-hook*)
+=> T")
 
 (defconstant +recv-timeout-ms+ 50)
 (defconstant +send-retry-seconds+ 2)

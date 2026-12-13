@@ -18,7 +18,9 @@ it through shared-memory rings.
 - Quicklisp, with these libraries available: `cffi` and `bordeaux-threads`
   (needed by `nami`), and `parachute` (needed by the tests and, at run
   time, by `nami-engine/measure`, whose `deftest-ugen` and contract tests are
-  Parachute tests). `ironclad` is not used.
+  Parachute tests), and `named-readtables` (needed by the documentation
+  tooling, `lisp/tools/nami-doc-tools.asd`, which `make test` runs).
+  `ironclad` is not used.
 - Real-time audio (the `:miniaudio` driver) works on macOS arm64 and on
   Linux, where miniaudio picks PulseAudio, ALSA or JACK. On Linux `make`
   first builds Odin's `vendor/miniaudio` static library (`make miniaudio-lib`),
@@ -45,6 +47,9 @@ Checked on Ubuntu 24.04 (arm64) with `tools/linux-check.sh`:
     make test-loopback   # latency through a loopback device (macOS, BlackHole 2ch:
                          # `brew install blackhole-2ch`); opens audio devices
     make bench-build     # best-of-5 clean build times of synthdef libraries
+    make docs            # regenerates docs/reference/nami-engine*.md from the
+                         # docstrings; commit the result
+    make check-docs      # fails with a diff when those pages are out of date
 
 On Linux, `tools/linux-check.sh` runs `make && make test`, starts PulseAudio
 with a null sink (`nami_null`) and runs `make test-realtime` against it, so
@@ -55,7 +60,8 @@ it needs no sound card; it prints `LINUX CHECK PASSED` or the failing step.
 `.github/workflows/ci.yml` runs on every push and pull request, in one job
 (`linux-amd64`, `ubuntu-latest`): `tools/ci-setup.sh` installs the Odin and
 SBCL releases named in `tools/odin-version` and `tools/sbcl-version`, plus
-Quicklisp and its libraries (cached by version); then `make` and `make test`.
+Quicklisp and its libraries (cached by version); then `make`, `make test`
+and `make check-docs`.
 CI does not run the real-time checks (no audio device); run
 `tools/linux-check.sh` for those. Timing-dependent assertions are reported
 but not asserted when the `CI` environment variable is set.

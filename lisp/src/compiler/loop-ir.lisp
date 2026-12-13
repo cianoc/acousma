@@ -374,8 +374,9 @@ region of width 2 or more across its channels (see *SIMD*).
 
 Examples:
 (defsynth doc-pair ((freq 220)) (out 0 (list (saw freq) (z1 (saw freq)))))
-(synthdef-regions 'doc-pair)
-=> ((:KIND :PER-SAMPLE :NODES (2 4 6 9 10 11 12 13) :WIDTH 1))
+(mapcar (lambda (region) (list (getf region :kind) (getf region :width)))
+        (synthdef-regions 'doc-pair))
+=> ((:PER-SAMPLE 1))
 (defsynth doc-gain ((amp 1/2)) (out 0 (* amp 3)))
 (synthdef-regions 'doc-gain)
 => NIL"

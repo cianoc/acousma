@@ -984,8 +984,10 @@ Examples:
 ```lisp
 (defsynth doc-gain ((amp 1/2)) (out 0 (* amp 3)))
 (let ((dot (with-output-to-string (s) (synthdef-graphviz 'doc-gain s))))
-  (list (search "digraph \"doc-gain\" {" dot) (search "\"n2\" -> \"n3\";" dot)))
-=> (0 228)
+  (list (search "digraph \"doc-gain\" {" dot)
+        (and (search ":PARAM 0 \\\"amp\\\"" dot) t)
+        (and (search " -> " dot) t)))
+=> (0 T T)
 ```
 
 ### synthdef-hash
@@ -1077,8 +1079,9 @@ Examples:
 
 ```lisp
 (defsynth doc-pair ((freq 220)) (out 0 (list (saw freq) (z1 (saw freq)))))
-(synthdef-regions 'doc-pair)
-=> ((:KIND :PER-SAMPLE :NODES (2 4 6 9 10 11 12 13) :WIDTH 1))
+(mapcar (lambda (region) (list (getf region :kind) (getf region :width)))
+        (synthdef-regions 'doc-pair))
+=> ((:PER-SAMPLE 1))
 (defsynth doc-gain ((amp 1/2)) (out 0 (* amp 3)))
 (synthdef-regions 'doc-gain)
 => NIL
@@ -1726,8 +1729,10 @@ namestring. NIL means build/libnami_client.<ext> under the repository, where
 Examples:
 
 ```lisp
-(let ((*client-library-path* nil)) *client-library-path*)
-=> NIL
+(let ((*client-library-path* "/nonexistent/libnami_client.so"))
+  (handler-case (load-client-library)
+    (error (c) (princ-to-string c))))
+=> "Nami client library /nonexistent/libnami_client.so not found (run `make client`, or set *CLIENT-LIBRARY-PATH*)."
 ```
 
 ### *compiler-version*
@@ -1763,8 +1768,10 @@ means build/nami-engine under the repository (REPOSITORY-ROOT).
 Examples:
 
 ```lisp
-(let ((*engine-path* nil)) *engine-path*)
-=> NIL
+(let ((*engine-path* "/nonexistent/nami-engine"))
+  (handler-case (boot :driver :null)
+    (engine-start-failed (c) (engine-start-failed-message c))))
+=> "/nonexistent/nami-engine not found (run `make engine`, or set *ENGINE-PATH*)"
 ```
 
 ### *notification-hook*
@@ -1782,14 +1789,16 @@ It must not wait for an engine reply, because only the receiver thread
 delivers replies: not ENGINE-STATUS (which signals an error at once when called
 here), and not a PLAY that has to load a synthdef.
 
+The hook runs on the receiver thread, so it sees the global value: set it
+with SETF, not LET. For example, (setf *notification-hook* (lambda (n) (when
+(eq (first n) :late) (push n my-late-events)))) sees every late
+notification, with no rate limit. Its default is DEFAULT-NOTIFICATION-HOOK.
+
 Examples:
 
 ```lisp
-(let* ((seen '())
-       (*notification-hook* (lambda (n) (push n seen))))
-  (funcall *notification-hook* '(:late :node-id 3 :late-by 120 :late-ms 2.5d0))
-  seen)
-=> ((:LATE :NODE-ID 3 :LATE-BY 120 :LATE-MS 2.5d0))
+(functionp *notification-hook*)
+=> T
 ```
 
 ### *odin-path*
@@ -1801,8 +1810,10 @@ read while it is bound with LET serves that binding only.
 Examples:
 
 ```lisp
-(let ((*odin-path* "/opt/odin/odin")) *odin-path*)
-=> "/opt/odin/odin"
+(let ((*odin-path* "/nonexistent/odin"))
+  (handler-case (refresh-build-environment)
+    (error (c) (and (search "/nonexistent/odin" (princ-to-string c)) :no-odin))))
+=> :NO-ODIN
 ```
 
 ### *profile-overrides*

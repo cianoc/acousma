@@ -36,19 +36,45 @@ returns their paths."
       (read-sequence v s)
       v)))
 
+(defun quit-servers-except (servers)
+  "Quits every live server not in SERVERS."
+  (dolist (server (nami::live-servers))
+    (unless (member server servers)
+      (nami:quit server))))
+
+(defun run-examples (package &key engine symbols)
+  "NAMI-DOC-TOOLS:RUN-DOC-EXAMPLES on PACKAGE's external symbols (those of
+SYMBOLS when given), one symbol at a time, in the same order, returning the
+same failures. After each symbol's examples, every server they booted and
+left running is quit (an engine example that fails between BOOT and QUIT
+leaks no engine into the next symbol's examples)."
+  (let ((failures '()))
+    (dolist (sym (sort (let ((r '())) (do-external-symbols (s package) (push s r)) r)
+                       #'string< :key #'symbol-name))
+      (when (or (null symbols) (member sym symbols))
+        (let ((before (nami::live-servers)))
+          (unwind-protect
+               (setf failures (append failures
+                                      (nami-doc-tools:run-doc-examples
+                                       package :engine engine :symbols (list sym))))
+            (quit-servers-except before)
+            (unless (and nami:*server* (nami:server-alive-p nami:*server*))
+              (setf nami:*server* nil))))))
+    failures))
+
 (defmacro with-example-environment (() &body body)
   "Runs BODY with a scratch synthdef cache and no current server, so no
-example touches a live server or the user's cache; quits a server an example
-left running."
-  (let ((cache (gensym "CACHE")))
-    `(let* ((,cache (merge-pathnames (format nil "build/doc-examples-synthdefs-~D/"
+example touches a live server or the user's cache; quits any server BODY
+booted and left running."
+  (let ((cache (gensym "CACHE")) (before (gensym "BEFORE")))
+    `(let* ((,before (nami::live-servers))
+            (,cache (merge-pathnames (format nil "build/doc-examples-synthdefs-~D/"
                                              (cffi:foreign-funcall "getpid" :int))
                                      (nami:repository-root)))
             (nami:*synthdef-cache-directory* ,cache)
             (nami:*server* nil))
        (unwind-protect (progn ,@body)
-         (when (and nami:*server* (nami:server-alive-p nami:*server*))
-           (nami:quit))
+         (quit-servers-except ,before)
          (uiop:delete-directory-tree ,cache :validate t :if-does-not-exist :ignore)))))
 
 (defun engine-example-symbols (package)
@@ -69,8 +95,8 @@ left running."
 (define-test doc-examples-run
   :parent nami-engine/doc-tests
   (with-example-environment ()
-    (is equal '() (nami-doc-tools:run-doc-examples "NAMI"))
-    (is equal '() (nami-doc-tools:run-doc-examples "NAMI-ENGINE/MEASURE"))))
+    (is equal '() (run-examples "NAMI"))
+    (is equal '() (run-examples "NAMI-ENGINE/MEASURE"))))
 
 ;;; The engine examples boot on the :null driver, so they need no audio device.
 (define-test doc-examples-engine
@@ -82,8 +108,7 @@ left running."
         ;; Only the symbols with engine examples: the others ran in
         ;; DOC-EXAMPLES-RUN. NIL would select every symbol.
         (when symbols
-          (is equal '() (nami-doc-tools:run-doc-examples package :engine t
-                                                                  :symbols symbols)))))))
+          (is equal '() (run-examples package :engine t :symbols symbols)))))))
 
 (define-test reference-up-to-date
   :parent nami-engine/doc-tests

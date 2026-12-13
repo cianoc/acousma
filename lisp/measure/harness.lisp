@@ -16,8 +16,10 @@
 NIL means build/libnami_harness.<ext> under the repository.
 
 Examples:
-(let ((*harness-library-path* nil)) *harness-library-path*)
-=> NIL")
+(let ((*harness-library-path* \"/nonexistent/libnami_harness.so\"))
+  (handler-case (load-harness-library)
+    (harness-error (c) (harness-error-message c))))
+=> \"Nami harness library /nonexistent/libnami_harness.so not found (run `make harness`, or set *HARNESS-LIBRARY-PATH*).\"")
 
 (defun harness-library-path ()
   (or *harness-library-path*
@@ -748,8 +750,8 @@ to 48000.
 
 Examples:
 (let ((*sample-rate* 96000))
-  (round (characteristic-frequency '(sin-osc :freq 1000) :fundamental)))
-=> 1000")
+  (response-sample-rate (measure-response '(onepole :freq 1000) :n 64)))
+=> 96000.0d0")
 
 (defvar *block-size* 64
   "The block size test wrappers of ugens are built and run at by
@@ -758,8 +760,8 @@ DEFTEST-UGEN binds it to 64.
 
 Examples:
 (let ((*block-size* 128))
-  (ugen-output '(sin-osc :freq 12000) 4))
-=> #(0.0d0 1.0d0 1.2246467991473532d-16 -1.0d0)")
+  (getf (measure-cost '(onepole :freq 1000)) :blocks))
+=> 3734")
 
 (defun run-synthdef (lib &rest keys &key (def 0) frames inputs args events (start-offset 0)
                                         (block-size nil block-size-p) (ftz t)

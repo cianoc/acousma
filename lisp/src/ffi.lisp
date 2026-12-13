@@ -18,16 +18,20 @@ Part of the build environment (see REFRESH-BUILD-ENVIRONMENT): a snapshot
 read while it is bound with LET serves that binding only.
 
 Examples:
-(let ((*odin-path* \"/opt/odin/odin\")) *odin-path*)
-=> \"/opt/odin/odin\"")
+(let ((*odin-path* \"/nonexistent/odin\"))
+  (handler-case (refresh-build-environment)
+    (error (c) (and (search \"/nonexistent/odin\" (princ-to-string c)) :no-odin))))
+=> :NO-ODIN")
 
 (defvar *engine-path* nil
   "The engine executable that BOOT launches, a pathname or namestring. NIL
 means build/nami-engine under the repository (REPOSITORY-ROOT).
 
 Examples:
-(let ((*engine-path* nil)) *engine-path*)
-=> NIL")
+(let ((*engine-path* \"/nonexistent/nami-engine\"))
+  (handler-case (boot :driver :null)
+    (engine-start-failed (c) (engine-start-failed-message c))))
+=> \"/nonexistent/nami-engine not found (run `make engine`, or set *ENGINE-PATH*)\"")
 
 (defvar *client-library-path* nil
   "The client library that LOAD-CLIENT-LIBRARY loads, a pathname or
@@ -35,8 +39,10 @@ namestring. NIL means build/libnami_client.<ext> under the repository, where
 <ext> is SHARED-LIBRARY-EXTENSION.
 
 Examples:
-(let ((*client-library-path* nil)) *client-library-path*)
-=> NIL")
+(let ((*client-library-path* \"/nonexistent/libnami_client.so\"))
+  (handler-case (load-client-library)
+    (error (c) (princ-to-string c))))
+=> \"Nami client library /nonexistent/libnami_client.so not found (run `make client`, or set *CLIENT-LIBRARY-PATH*).\"")
 
 (defun shared-library-extension ()
   "Returns the file extension of shared libraries on this platform:

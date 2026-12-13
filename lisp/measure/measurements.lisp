@@ -1117,7 +1117,8 @@ wrapper at 5.3 ns per frame takes 1.3 ns per channel-sample. Reported, not
 judged: a ratio below 1 is a result too.
 
 Examples:
-(loop for (key) on (simd-gain '(onepole :freq 1000) :repeat 1) by #'cddr collect key)
+(loop for (key) on (simd-gain '(lpf :freq 1000) :frames 192000 :repeat 1) by #'cddr
+      collect key)
 => (:SCALAR :SIMD :RATIO)"
   (unless (typep width '(integer 1))
     (measurement-error "simd-gain: width ~S is not a positive integer." width))
@@ -1155,7 +1156,8 @@ FTZ (the engine's mode) the ratio should be about 1. Compare
 :MAX-NS-PER-BLOCK for spikes.
 
 Examples:
-(loop for (key) on (denormal-cost '(onepole :freq 1000) :repeat 1) by #'cddr collect key)
+(loop for (key) on (denormal-cost '(lpf :freq 1000) :frames 192000 :repeat 1) by #'cddr
+      collect key)
 => (:NORMAL :DECAYING :RATIO)"
   (let ((decaying-x nil))
     (flet ((cost (input-fn)
@@ -1266,13 +1268,17 @@ Examples:
   "Checks a level in dB: ACTUAL within TOLERANCE of EXPECTED, or with
 AT-MOST, ACTUAL <= EXPECTED, or with AT-LEAST, ACTUAL >= EXPECTED. Inside a
 Parachute test it records a result like PARACHUTE:TRUE and returns its value;
-elsewhere it returns T or signals MEASUREMENT-ERROR.
+elsewhere it returns T or signals MEASUREMENT-ERROR. (The examples bind
+Parachute's context to NIL, as outside a test.)
 
 Examples:
-(assert-db -60.05d0 -60)
+(let ((parachute:*context* nil))
+  (assert-db -60.05d0 -60))
 => T
-(assert-db -72 -60 :at-most t)
-=> T"
+(let ((parachute:*context* nil))
+  (handler-case (assert-db -50 -60 :at-most t)
+    (measurement-error (c) (measurement-error-message c))))
+=> \"assert-db failed: -50 dB, expected at most -60 dB.\""
   (when (and at-most at-least)
     (measurement-error "assert-db: give at most one of :at-most and :at-least."))
   (let* ((ok (and (realp actual)
