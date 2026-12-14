@@ -314,7 +314,7 @@ Synthdefs are C-ABI shared libraries that never allocate; the engine owns every 
 **Synthdef ABI**
 
 ```odin
-SYNTH_ABI_VERSION :: 2
+SYNTH_ABI_VERSION :: 3
 
 Synth_Desc :: struct {
     struct_size:   u32,                 // size_of(Synth_Desc) when built; fields are only ever appended
@@ -324,7 +324,7 @@ Synth_Desc :: struct {
     cpu_features:  u64,                 // CPU features the code needs (AVX2, NEON...); checked before loading
     state_size:    proc "c" (sample_rate: f64) -> int,  // bytes per instance at this rate
     state_align: int,  // fixed at build time (power of two, e.g. 64); independent of rate
-    num_params:    int, params: [^]Param_Desc,   // typed, with metadata
+    num_params:    int, params: [^]Param_Desc,   // typed: kind, range and default (see Param_Desc)
     num_in, num_out: int,                        // number of audio input/output channels (each channel its own buffer)
     num_in_ports, num_out_ports: int,
     in_ports, out_ports: [^]Port_Desc,           // how those channels map onto buses
@@ -342,6 +342,20 @@ Port_Desc :: struct {     // a run of consecutive channels read from or written 
     bus_param: int,         // index of the bus parameter that picks the bus, or -1 for a fixed bus
     bus:       int,         // the fixed bus (or the parameter's default)
     mode:      u8,          // outputs: 0 = sum (out), 1 = replace (replace-out); inputs: 0 = normal, 1 = in-feedback
+}
+
+PARAM_F64 :: 0; PARAM_INT :: 1; PARAM_BOOL :: 2; PARAM_ENUM :: 3; PARAM_ARRAY :: 4   // Param_Desc.kind
+
+Param_Desc :: struct {    // one per parameter, in index order. No struct_size: the array's stride
+                          // is fixed by SYNTH_ABI_VERSION, so changing it bumps the version, and a
+                          // library built for another version is refused (and rebuilt by hash)
+    name:          cstring,
+    default_value: f64,
+    min, max:      f64,   // the range; -inf and +inf for a parameter without one
+    kind:          u32,   // PARAM_*. Every value travels as f64: an INT or ENUM parameter becomes an
+                          // i64 inside the synth by the float-to-integer conversion (see Numeric
+                          // types), an ENUM value is its member's index, a BOOL is 1 or 0
+    max_length:    int,   // PARAM_ARRAY: the most elements it holds; 0 for the other kinds
 }
 
 Process_Ctx :: struct {
@@ -753,6 +767,26 @@ Grid boundaries are found by comparing integer subdivision indices, so floating-
 ```
 
 Built-in types: freq, db, amp, pan, midinote, ms, seconds, beats, bool, plus enums. Metadata drives GUIs, MIDI mapping, OSC and plugin parameters.
+
+A parameter is `(name default)`, an f64 without a range, or `(name &key type default range curve units description)`, where `type` is a type defined with `defparam-type` or a base (`:f64`, `:int`, `:bool` or `(:enum key ...)`), and the other keys override the type's. A parameter with a range but no type is an f64 with that range. `(defparam-type name &key base range curve units default description convert)`: `base` is `:f64` (the default), `:int`, `:bool` or `(:enum key ...)`; `curve` is `:lin`, `:exp` or `:db`. `:convert` names a ugen of one input (`#'db->amp` names the ugen `db->amp`), inlined at the parameter's input, so the conversion runs only when the parameter changes. Inside the synth an `:int` or `:enum` parameter is an i64 (an enum value is its member's index, and a bool is 1 or 0). `play` and `set-param` check values by kind before sending anything and signal `param-type-error` for a non-integer to an `:int`, a non-member to an `:enum` (the message lists the members), or anything but T or NIL to a `:bool`; an f64 value outside its range is sent unchanged. The built-in types are:
+
+| Type | Base | Range | Curve | Units | Default |
+|---|---|---|---|---|---|
+| freq | f64 | 20 to 20000 | exp | Hz | 440 |
+| db | f64 | −90 to 12 | db | dB | 0, converted by `db->amp` |
+| amp | f64 | 0 to 1 | lin | | 1 |
+| pan | f64 | −1 to 1 | lin | | 0 |
+| midinote | int | 0 to 127 | | | 60 |
+| ms | f64 | 0 to 10000 | | ms | 10 |
+| seconds | f64 | 0 to 3600 | | s | 1 |
+| beats | f64 | 0 to 1024 | | beats | 1 |
+| bool | bool | | | | nil |
+
+`(db->amp x)` is 10^(x/20), and exactly 0 at −90 dB and below. `(amp->db a)` is 20 log10(a), and −90 for an amplitude at or below 10^(−90/20) (0 and negative amplitudes included).
+
+**Spec note:** `buffer` and `bus` parameter types wait for plan 3c, which creates buffers and buses; until then using one is a compile error naming plan 3c.
+
+**Spec note:** the engine receives each parameter's kind, range, default and maximum length (its `Param_Desc`). Curve, units and description stay in Lisp (`synthdef-param-info`) until plan 9a's schema-generated bindings and OSC need them.
 
 **Parameter ownership.** A parameter is fed from exactly one source at a time. Inside a synth, parameters are read-only inputs (modulating one is just arithmetic on it), so this concerns only the outside sources: a set value (the default), a mapping to a bus (like SuperCollider's n\_map), a MIDI CC mapping, a link group or an OSC address. If a parameter is mapped, an external `set` is a clear error naming the mapping (unmap it first, or use :mod). `:mod` gives the shared case: the outside world (`set`, MIDI, GUI) sets a base value and the mapping is added on top, e.g. (map node :cutoff :bus lfo-bus :mode :mod) lets you keep turning a cutoff knob while an LFO bus wobbles it. The same rule applies to plugin parameters (see Plugin hosting).
 

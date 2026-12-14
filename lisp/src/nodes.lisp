@@ -15,6 +15,9 @@
 ;;;;
 ;;;; Parameter values are converted to double-float like DEFSYNTH literals:
 ;;;; single floats through their printed form, so 0.707 is sent as 0.707d0.
+;;;; Typed parameters (params.lisp) are checked by kind first: an :int takes
+;;;; an integer, a :bool T or NIL (sent as 1 or 0), an :enum a member (sent as
+;;;; its index); see PARAM-VALUE.
 
 (define-condition unknown-param (error)
   ((synthdef :initarg :synthdef :reader unknown-param-synthdef)
@@ -113,6 +116,80 @@ Examples (engine):
 (handler-case (play 'doc-tone :args '(:pitch 1))
   (unknown-param (c) (unknown-param-known c)))
 => (FREQ AMP)
+(quit)")
+
+;;; Typed parameter values
+
+(define-condition param-type-error (error)
+  ((param :initarg :param :reader param-type-error-param)
+   (synthdef :initarg :synthdef :reader param-type-error-synthdef)
+   (value :initarg :value :reader param-type-error-value)
+   (expected :initarg :expected :reader param-type-error-expected))
+  (:documentation "Signalled by PLAY and SET-PARAM, before anything is sent,
+for a value its parameter's kind does not take (see SYNTHDEF-PARAM-INFO):
+anything but an integer for an :int, anything but a member keyword for an
+:enum, anything but T or NIL for a :bool, and anything but a real for an
+f64. An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
+the parameter name given, -SYNTHDEF the synthdef's name, -VALUE the value
+and -EXPECTED the kind: :f64, :int, :bool or (:enum key ...).
+
+Examples (engine):
+(defsynth doc-voice ((note :type midinote) (wave :type (:enum :sine :saw)) (gate :type bool))
+  (out 0 (* gate (if (= wave 0) (sin-osc note) (saw note)))))
+(boot :driver :null)
+(handler-case (play 'doc-voice :args '(:wave :tri))
+  (param-type-error (c) (princ-to-string c)))
+=> \"Parameter :WAVE of synthdef DOC-VOICE takes one of :SINE, :SAW, not :TRI.\"
+(handler-case (play 'doc-voice :args '(:note 60.5))
+  (param-type-error (c) (princ-to-string c)))
+=> \"Parameter :NOTE of synthdef DOC-VOICE takes an integer, not 60.5.\"
+(typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
+=> T
+(quit)")
+  (:report (lambda (c s)
+             (let ((expected (param-type-error-expected c)))
+               (format s "Parameter ~S of synthdef ~S takes ~?, not ~S."
+                       (param-type-error-param c) (param-type-error-synthdef c)
+                       (cond ((consp expected) "one of ~{~S~^, ~}")
+                             ((eq expected :int) "an integer")
+                             ((eq expected :bool) "T or NIL")
+                             (t "a real number"))
+                       (and (consp expected) (list (rest expected)))
+                       (param-type-error-value c))))))
+
+(setf (documentation 'param-type-error-param 'function)
+      "Returns the parameter name given (a keyword, as passed to PLAY or
+SET-PARAM), from the PARAM-TYPE-ERROR condition C.
+
+Examples:
+(param-type-error-param (make-condition 'param-type-error :param :gate :synthdef 'voice
+                                                          :value 1 :expected :bool))
+=> :GATE"
+      (documentation 'param-type-error-synthdef 'function)
+      "Returns the name of the synthdef, a symbol, from the PARAM-TYPE-ERROR
+condition C.
+
+Examples:
+(param-type-error-synthdef (make-condition 'param-type-error :param :gate :synthdef 'voice
+                                                             :value 1 :expected :bool))
+=> VOICE"
+      (documentation 'param-type-error-value 'function)
+      "Returns the value that was refused, from the PARAM-TYPE-ERROR condition C.
+
+Examples:
+(param-type-error-value (make-condition 'param-type-error :param :gate :synthdef 'voice
+                                                          :value 1 :expected :bool))
+=> 1"
+      (documentation 'param-type-error-expected 'function)
+      "Returns what the parameter takes, from the PARAM-TYPE-ERROR condition C:
+its kind, :f64, :int or :bool, or (:enum key ...) listing its members.
+
+Examples (engine):
+(defsynth doc-osc ((wave :type (:enum :sine :saw))) (out 0 wave))
+(boot :driver :null)
+(handler-case (play 'doc-osc :args '(:wave :tri))
+  (param-type-error (c) (param-type-error-expected c)))
+=> (:ENUM :SINE :SAW)
 (quit)")
 
 ;;; Times
@@ -284,21 +361,38 @@ UNKNOWN-PARAM."
         (error 'unknown-param :synthdef (%synthdef-name synthdef) :param param
                               :known (mapcar #'first params)))))
 
-(defun param-value (param value)
-  (unless (realp value)
-    (error "The value of parameter ~S must be a real number, not ~S." param value))
-  (handler-case (real-to-double value)
-    (arithmetic-error ()
-      (error "The value ~S of parameter ~S does not fit in a double-float." value param))))
+(defun param-value (synthdef index param value)
+  "VALUE for parameter INDEX of SYNTHDEF (given as PARAM) as the double sent:
+a real for an f64 (outside its range too), an integer for an :int, T or NIL
+for a :bool (1 or 0), a member for an :enum (its index). Signals
+PARAM-TYPE-ERROR otherwise."
+  (let* ((info (third (nth index (%synthdef-params synthdef))))
+         (kind (getf info :kind :f64))
+         (members (getf info :members)))
+    (flet ((refuse ()
+             (error 'param-type-error :param param :synthdef (%synthdef-name synthdef) :value value
+                                      :expected (if (eq kind :enum) (cons :enum members) kind))))
+      (ecase kind
+        (:f64 (unless (realp value) (refuse)))
+        (:int (unless (integerp value) (refuse)))
+        (:bool (unless (member value '(t nil)) (refuse)))
+        (:enum (unless (and value (member value members)) (refuse))))
+      (case kind
+        (:bool (if value 1d0 0d0))
+        (:enum (coerce (position value members) 'double-float))
+        (t (handler-case (real-to-double value)
+             (arithmetic-error ()
+               (error "The value ~S of parameter ~S does not fit in a double-float." value param))))))))
 
 (defun encode-args (synthdef args)
-  "ARGS (a plist of parameter names and numbers) as the flat (index value ...)
-list of NEW_NODE."
+  "ARGS (a plist of parameter names and values) as the flat (index value ...)
+list of NEW_NODE (see PARAM-VALUE)."
   (unless (and (listp args) (evenp (length args)))
     (error "ARGS must be a plist of parameter names and values, not ~S." args))
   (loop for (param value) on args by #'cddr
-        collect (param-index synthdef param)
-        collect (param-value param value)))
+        for index = (param-index synthdef param)
+        collect index
+        collect (param-value synthdef index param value)))
 
 ;;; Synthdef libraries
 
@@ -658,7 +752,10 @@ loaded on SERVER, and the build environment has not been read differently
 since) does no file-system, hashing or ASDF work: its hash is remembered
 per synthdef version and block size (see REFRESH-BUILD-ENVIRONMENT for when
 a change to the environment takes effect). Signals UNKNOWN-PARAM, before
-anything is sent, for a name the synthdef does not have. If the LOAD fails,
+anything is sent, for a name the synthdef does not have, and
+PARAM-TYPE-ERROR for a value its parameter's kind does not take: an :int
+takes an integer, a :bool T or NIL (sent as 1 or 0), an :enum one of its
+members (sent as its index) and an f64 any real, in its range or not. If the LOAD fails,
 no node is started and nothing more is sent: it signals
 SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
 (FUTURE-TIMEOUT) or connection error (ENGINE-GONE, ...). Either way no
@@ -709,7 +806,8 @@ Examples (engine):
   "Sets parameter PARAM (a keyword, matched by name) of NODE to VALUE at time
 AT (as for PLAY; NIL is the client's current time). Returns the command's
 future. Signals UNKNOWN-PARAM, before anything is sent, for a name NODE's
-synthdef does not have. Signals UNKNOWN-NODE, before anything is sent, if
+synthdef does not have, and PARAM-TYPE-ERROR for a value of the wrong kind
+(see PLAY). Signals UNKNOWN-NODE, before anything is sent, if
 PLAY never started NODE on SERVER, if AT is at or after NODE's free time
 (the time its earliest FREE is scheduled for), or if that free time has
 passed, however AT is scheduled. Drops the nodes past their free time first.
@@ -737,8 +835,8 @@ Examples (engine):
                                 synthdef)))))
         (unless synthdef
           (error 'unknown-node :node node :server server))
-        (let ((index (param-index synthdef param))
-              (value (param-value param value)))
+        (let* ((index (param-index synthdef param))
+               (value (param-value synthdef index param value)))
           (send-command server :set-param node time frac index value))))))
 
 (defun free (node &key at (server *server*))

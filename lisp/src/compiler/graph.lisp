@@ -4,7 +4,10 @@
 ;;;; in topological order (every node's inputs have smaller ids). Ops:
 ;;;;
 ;;;;   (id :param index name default)  parameter INDEX (ids 0..n-1, declaration order)
-;;;;   (id :param index name default min max)  the same, with a range (internal synthdefs)
+;;;;   (id :param index name default min max)  the same, with a range (an internal
+;;;;                                    synthdef's, or a typed parameter's; params.lisp)
+;;;;   (id :param index name default min max kind)  a parameter of KIND :int, :bool or
+;;;;                                    :enum (min and max infinite without a range)
 ;;;;   (id :const value)                a double-float constant
 ;;;;   (id :input k)                    audio input channel K (internal synthdefs: (%input k))
 ;;;;   (id :+ a b)  (id :* a b)         n-ary + and * fold left into binary nodes
@@ -713,28 +716,25 @@ channels from BUS. (out bus (list a b ...)) of width-1 values writes a, b,
       (add-node graph :out (list* bus values) :intern nil)
       (reduce #'+ values :key (lambda (v) (graph-width graph v))))))
 
+(declaim (ftype function parse-param param-node-operands param-value-node)) ; params.lisp
+
 (defun parse-params (params)
-  "PARAMS as a list of (symbol default-double), checked."
+  "PARAMS as a list of (symbol default-double info), checked (see
+PARSE-PARAM, params.lisp)."
   (unless (proper-list-p params)
-    (compile-error params "The parameter list must be a list of (name default)."))
+    (compile-error params "The parameter list must be a list of (name default) or (name &key ...)."))
   (let ((seen '()))
     (loop for p in params
-          collect (progn
-                    (unless (and (consp p) (proper-list-p p) (= (length p) 2)
-                                 (symbolp (first p)) (first p)
-                                 (not (eq (first p) t)) (not (keywordp (first p))))
-                      (compile-error p "A parameter must be (name default), not ~S." p))
-                    (unless (realp (second p))
-                      (compile-error p "The default of parameter ~S must be a number, not ~S."
-                                     (first p) (second p)))
-                    (when (member (symbol-name (first p)) seen :test #'string=)
-                      (compile-error p "Parameter ~S is declared twice." (first p)))
-                    (push (symbol-name (first p)) seen)
-                    (list (first p) (literal-double (second p) p))))))
+          collect (let ((parsed (parse-param p)))
+                    (when (member (symbol-name (first parsed)) seen :test #'string=)
+                      (compile-error p "Parameter ~S is declared twice." (first parsed)))
+                    (push (symbol-name (first parsed)) seen)
+                    parsed))))
 
 (defun build-graph (name params body &key param-ranges internal)
   "Compiles a defsynth's PARAMS and BODY forms. Returns (values ir params
-num-outputs ugens), where PARAMS is ((symbol default) ...), NUM-OUTPUTS counts
+num-outputs ugens), where PARAMS is ((symbol default info) ...) (see
+PARSE-PARAM), NUM-OUTPUTS counts
 the channels of the OUT values and UGENS names (strings, sorted) the ugens
 inlined, directly or through other ugens. Signals
 SYNTH-COMPILE-ERROR, and one SINGLE-FLOAT-LITERAL style warning if the
@@ -749,15 +749,22 @@ parameters a range, and INTERNAL allows the internal op (%INPUT k)."
         (*statement* nil)
         (*inlining* '())
         (*ugens-used* '()))
-    (let* ((params (parse-params params))
+    (let* ((params-forms params)
+           (params (parse-params params))
            (graph (make-graph))
            (num-outputs 0))
-      (loop for (symbol default) in params
+      ;; The :param nodes are ids 0 to n-1; then each name's value (a
+      ;; conversion, for some typed parameters).
+      (loop for (symbol default info) in params
             for index from 0
-            for range = (rest (assoc symbol param-ranges))
-            do (add-node graph :param (list* index (string-downcase (symbol-name symbol)) default
-                                             (mapcar (lambda (x) (coerce x 'double-float)) range)))
-               (push (cons symbol index) (graph-params graph)))
+            for range = (mapcar (lambda (x) (coerce x 'double-float))
+                                (rest (assoc symbol param-ranges)))
+            do (add-node graph :param (param-node-operands index (string-downcase (symbol-name symbol))
+                                                           default info range)))
+      (loop for (symbol nil info) in params
+            for p in params-forms
+            for id from 0
+            do (push (cons symbol (param-value-node graph id info p)) (graph-params graph)))
       (unless (and (proper-list-p body) body)
         (compile-error body "The body needs at least one (OUT bus signal) form."))
       (dolist (form body)

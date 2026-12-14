@@ -1045,7 +1045,11 @@ Examples:
 `(instance)`
 
 Returns the parameters of the SYNTHDEF-INFO INFO, a list of (name
-default min max) with NAME a string and the others double-floats.
+default min max kind max-length), from the library's Param_Desc entries:
+NAME a string, DEFAULT, MIN and MAX double-floats (MIN and MAX infinite for
+a parameter without a range), KIND :f64, :int, :bool, :enum or :array (an
+integer for a kind this harness does not know) and MAX-LENGTH an integer, 0
+but for an array.
 
 Examples:
 
@@ -1471,8 +1475,9 @@ Examples:
 
 One synthdef of a harness library, an element of LIBRARY-DEFS. NAME is the
 descriptor name (for compiler-built libraries the hex content hash); PARAMS
-is a list of (name default min max), name a string; NUM-IN and NUM-OUT are
-its audio input and output channels and LATENCY its latency in samples. Read
+is a list of (name default min max kind max-length) (see
+SYNTHDEF-INFO-PARAMS); NUM-IN and NUM-OUT are its audio input and output
+channels and LATENCY its latency in samples. Read
 them with SYNTHDEF-INFO-NAME, -PARAMS, -NUM-IN, -NUM-OUT and -LATENCY.
 
 Examples:

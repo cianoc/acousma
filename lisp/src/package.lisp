@@ -56,6 +56,9 @@
    #:*vectorize-across-time*
    #:*simd*
    #:synthdef-params
+   #:synthdef-param-info
+   #:defparam-type
+   #:find-param-type
    #:synthdef-num-outputs
    #:synthdef-hash
    #:build-synthdef
@@ -121,6 +124,11 @@
    #:unknown-param-synthdef
    #:unknown-param-param
    #:unknown-param-known
+   #:param-type-error
+   #:param-type-error-param
+   #:param-type-error-synthdef
+   #:param-type-error-value
+   #:param-type-error-expected
    #:unknown-node
    #:unknown-node-node
    #:unknown-node-server))

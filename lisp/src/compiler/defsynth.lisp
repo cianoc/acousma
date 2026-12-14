@@ -66,8 +66,21 @@ Examples:
   (copy-list (%synthdef-ugens (find-synthdef name))))
 
 (defmacro defsynth (name (&rest params) &body body)
-  "Defines synthdef NAME. PARAMS is a list of (parameter default); parameters
-are double-floats, numbered from 0 in the order written. The BODY forms are
+  "Defines synthdef NAME. PARAMS lists its parameters, numbered from 0 in the
+order written: (name default), a double-float without a range, or (name
+&key type default range curve units description), typed. TYPE is a
+parameter type (DEFPARAM-TYPE; built in: freq, db, amp, pan, midinote, ms,
+seconds, beats and bool) or a base: :f64, :int, :bool or (:enum key ...);
+the other keys override the type's (see DEFPARAM-TYPE for their values; a
+parameter with no type is an f64). In the body an :int or :enum parameter
+is an i64, converted from the f64 sent (truncated toward zero, saturated,
+NaN 0; an enum value is its member's index), a :bool is 1 or 0, and a type's
+:convert ugen is applied to the value at the parameter, so the conversion
+runs when the parameter changes, not every sample. The engine gets each
+parameter's kind, range and default; the rest is kept in Lisp
+(SYNTHDEF-PARAM-INFO). PLAY and SET-PARAM check values by kind
+(PARAM-TYPE-ERROR). A buffer or bus type is a compile error until plan 3c.
+The BODY forms are
 (OUT bus signal), BUS a literal integer: the signal's channels go to
 consecutive channels from BUS. Signals are numbers, parameter names,
 ugen calls such as (SAW freq), (SIN-OSC freq), (PULSE freq width), (LPF in
@@ -143,7 +156,14 @@ Examples:
 => \"+ combines i32 and u8: two integer types combine only through an explicit conversion, as in (i32 x).\"
 (handler-case (defsynth doc-let-literal ((x 1)) (out 0 (let ((k 300)) (+ (u8 x) k))))
   (synth-compile-error (c) (synth-compile-error-message c)))
-=> \"The literal 300 does not fit in u8 (0 to 255).\""
+=> \"The literal 300 does not fit in u8 (0 to 255).\"
+(defsynth doc-pad ((freq :type freq) (level :type db :default -12) (pan :type pan))
+  (out 0 (* level (sin-osc freq) (list (- 1 pan) (+ 1 pan)))))
+(synthdef-params 'doc-pad)
+=> ((\"freq\" 440.0d0) (\"level\" -12.0d0) (\"pan\" 0.0d0))
+(handler-case (defsynth doc-sampler ((buf :type buffer)) (out 0 buf))
+  (synth-compile-error (c) (synth-compile-error-message c)))
+=> \"Parameter BUF: buffer parameters arrive with plan 3c (buffers and buses are created there).\""
   `(define-synthdef ',name ',params ',body))
 
 (defun synthdef-ir (name)
@@ -168,6 +188,36 @@ Examples:
 => ((\"freq\" 440.0d0) (\"amp\" 0.25d0))"
   (mapcar (lambda (p) (list (string-downcase (symbol-name (first p))) (second p)))
           (%synthdef-params (find-synthdef name))))
+
+(defun synthdef-param-info (name)
+  "Returns synthdef NAME's parameters in index order, each a plist (:name
+:index :kind :type :default :range :curve :units :description), with
+:members too for an :enum. NAME is the library's parameter name (a lowercase
+string); KIND is :f64, :int, :bool or :enum; TYPE is the parameter type's
+symbol (see DEFPARAM-TYPE), or NIL; DEFAULT is a double-float for :f64, an
+integer for :int, T or NIL for :bool and the member for :enum; RANGE is (lo
+hi) in double-floats or NIL ((0 1) for :bool, (0 n-1) for an :enum of n
+members, which are sent as their indices). CURVE, UNITS and DESCRIPTION are
+the metadata that stays in Lisp.
+
+Examples:
+(defsynth doc-pad ((freq :type freq) (level :type db :default -12) (wave :type (:enum :sine :saw)))
+  (out 0 (* level (if (= wave 0) (sin-osc freq) (saw freq)))))
+(mapcar (lambda (p) (getf p :kind)) (synthdef-param-info 'doc-pad))
+=> (:F64 :F64 :ENUM)
+(first (synthdef-param-info 'doc-pad))
+=> (:NAME \"freq\" :INDEX 0 :KIND :F64 :TYPE NAMI::FREQ :DEFAULT 440.0d0 :RANGE (20.0d0 20000.0d0) :CURVE :EXP :UNITS \"Hz\" :DESCRIPTION NIL)
+(getf (third (synthdef-param-info 'doc-pad)) :members)
+=> (:SINE :SAW)"
+  (loop for (symbol nil info) in (%synthdef-params (find-synthdef name))
+        for index from 0
+        collect (append (list :name (string-downcase (symbol-name symbol)) :index index
+                              :kind (getf info :kind) :type (getf info :type)
+                              :default (getf info :default) :range (getf info :range)
+                              :curve (getf info :curve) :units (getf info :units)
+                              :description (getf info :description))
+                        (and (eq (getf info :kind) :enum)
+                             (list :members (getf info :members))))))
 
 (defun synthdef-num-outputs (name)
   "Returns the number of output channels of synthdef NAME: the widths of its

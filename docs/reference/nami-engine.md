@@ -264,6 +264,28 @@ Examples:
 => "refused"
 ```
 
+### find-param-type
+
+`(name)`
+
+Returns the parameter type named NAME (a symbol, matched by name) as a
+plist (:name :base :range :curve :units :default :description :convert),
+or NIL when there is none (see DEFPARAM-TYPE). The range is in
+double-floats; :convert is the symbol naming the conversion ugen.
+
+Examples:
+
+```lisp
+(getf (find-param-type 'freq) :range)
+=> (20.0d0 20000.0d0)
+(getf (find-param-type 'midinote) :base)
+=> :INT
+(getf (find-param-type 'db) :convert)
+=> NAMI::DB->AMP
+(find-param-type 'no-such-type)
+=> NIL
+```
+
 ### free
 
 `(node &key at (server *server*))`
@@ -441,7 +463,10 @@ loaded on SERVER, and the build environment has not been read differently
 since) does no file-system, hashing or ASDF work: its hash is remembered
 per synthdef version and block size (see REFRESH-BUILD-ENVIRONMENT for when
 a change to the environment takes effect). Signals UNKNOWN-PARAM, before
-anything is sent, for a name the synthdef does not have. If the LOAD fails,
+anything is sent, for a name the synthdef does not have, and
+PARAM-TYPE-ERROR for a value its parameter's kind does not take: an :int
+takes an integer, a :bool T or NIL (sent as 1 or 0), an :enum one of its
+members (sent as its index) and an f64 any real, in its range or not. If the LOAD fails,
 no node is started and nothing more is sent: it signals
 SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
 (FUTURE-TIMEOUT) or connection error (ENGINE-GONE, ...). Either way no
@@ -902,7 +927,8 @@ Examples (engine):
 Sets parameter PARAM (a keyword, matched by name) of NODE to VALUE at time
 AT (as for PLAY; NIL is the client's current time). Returns the command's
 future. Signals UNKNOWN-PARAM, before anything is sent, for a name NODE's
-synthdef does not have. Signals UNKNOWN-NODE, before anything is sent, if
+synthdef does not have, and PARAM-TYPE-ERROR for a value of the wrong kind
+(see PLAY). Signals UNKNOWN-NODE, before anything is sent, if
 PLAY never started NODE on SERVER, if AT is at or after NODE's free time
 (the time its earliest FREE is scheduled for), or if that free time has
 passed, however AT is scheduled. Drops the nodes past their free time first.
@@ -1047,6 +1073,33 @@ Examples:
 => 1
 ```
 
+### synthdef-param-info
+
+`(name)`
+
+Returns synthdef NAME's parameters in index order, each a plist (:name
+:index :kind :type :default :range :curve :units :description), with
+:members too for an :enum. NAME is the library's parameter name (a lowercase
+string); KIND is :f64, :int, :bool or :enum; TYPE is the parameter type's
+symbol (see DEFPARAM-TYPE), or NIL; DEFAULT is a double-float for :f64, an
+integer for :int, T or NIL for :bool and the member for :enum; RANGE is (lo
+hi) in double-floats or NIL ((0 1) for :bool, (0 n-1) for an :enum of n
+members, which are sent as their indices). CURVE, UNITS and DESCRIPTION are
+the metadata that stays in Lisp.
+
+Examples:
+
+```lisp
+(defsynth doc-pad ((freq :type freq) (level :type db :default -12) (wave :type (:enum :sine :saw)))
+  (out 0 (* level (if (= wave 0) (sin-osc freq) (saw freq)))))
+(mapcar (lambda (p) (getf p :kind)) (synthdef-param-info 'doc-pad))
+=> (:F64 :F64 :ENUM)
+(first (synthdef-param-info 'doc-pad))
+=> (:NAME "freq" :INDEX 0 :KIND :F64 :TYPE NAMI::FREQ :DEFAULT 440.0d0 :RANGE (20.0d0 20000.0d0) :CURVE :EXP :UNITS "Hz" :DESCRIPTION NIL)
+(getf (third (synthdef-param-info 'doc-pad)) :members)
+=> (:SINE :SAW)
+```
+
 ### synthdef-params
 
 `(name)`
@@ -1133,12 +1186,63 @@ Examples:
 
 ## Macros
 
+### defparam-type
+
+`(name &key (base :f64) range curve units (default nil) description convert)`
+
+Defines the parameter type NAME, for defsynth parameters written (param
+:type NAME ...). Its arguments are not evaluated. BASE is :f64 (the
+default), :int, :bool or (:enum key ...), keywords; RANGE is (lo hi), lo <=
+hi (integers for :int; none for :bool and :enum); CURVE is :lin, :exp or
+:db; UNITS and DESCRIPTION are strings; DEFAULT is a number for :f64, an
+integer for :int, T or NIL for :bool, a member for :enum (without one: 0, or
+the nearest end of RANGE when 0 is outside it; NIL; the first member).
+CONVERT designates a ugen of one input, as 'db->amp or #'db->amp: a
+parameter of this type is that ugen applied to the value sent, inlined at
+the parameter, so it runs when the parameter changes rather than every
+sample. Types are matched by name, from any package; a new definition
+replaces the old one for synthdefs defined after it. The names buffer and
+bus are reserved for plan 3c. Signals an error for an invalid argument.
+Returns NAME.
+
+The built-in types: freq (20 to 20000, :exp, "Hz", default 440), db (-90
+to 12, :db, "dB", default 0, converted by db->amp to an amplitude), amp (0
+to 1, :lin, default 1), pan (-1 to 1, :lin, default 0), midinote (:int, 0
+to 127, default 60), ms (0 to 10000, "ms", default 10), seconds (0 to 3600,
+"s", default 1), beats (0 to 1024, "beats", default 1) and bool (:bool,
+default NIL).
+
+Examples:
+
+```lisp
+(defparam-type doc-cutoff :range (20 20000) :curve :exp :units "Hz" :default 1000)
+=> DOC-CUTOFF
+(defsynth doc-filter ((cutoff :type doc-cutoff)) (out 0 (lpf (saw 110) cutoff)))
+(synthdef-params 'doc-filter)
+=> (("cutoff" 1000.0d0))
+(defparam-type doc-shape :base (:enum :sine :saw :square) :default :saw)
+=> DOC-SHAPE
+```
+
 ### defsynth
 
 `(name (&rest params) &body body)`
 
-Defines synthdef NAME. PARAMS is a list of (parameter default); parameters
-are double-floats, numbered from 0 in the order written. The BODY forms are
+Defines synthdef NAME. PARAMS lists its parameters, numbered from 0 in the
+order written: (name default), a double-float without a range, or (name
+&key type default range curve units description), typed. TYPE is a
+parameter type (DEFPARAM-TYPE; built in: freq, db, amp, pan, midinote, ms,
+seconds, beats and bool) or a base: :f64, :int, :bool or (:enum key ...);
+the other keys override the type's (see DEFPARAM-TYPE for their values; a
+parameter with no type is an f64). In the body an :int or :enum parameter
+is an i64, converted from the f64 sent (truncated toward zero, saturated,
+NaN 0; an enum value is its member's index), a :bool is 1 or 0, and a type's
+:convert ugen is applied to the value at the parameter, so the conversion
+runs when the parameter changes, not every sample. The engine gets each
+parameter's kind, range and default; the rest is kept in Lisp
+(SYNTHDEF-PARAM-INFO). PLAY and SET-PARAM check values by kind
+(PARAM-TYPE-ERROR). A buffer or bus type is a compile error until plan 3c.
+The BODY forms are
 (OUT bus signal), BUS a literal integer: the signal's channels go to
 consecutive channels from BUS. Signals are numbers, parameter names,
 ugen calls such as (SAW freq), (SIN-OSC freq), (PULSE freq width), (LPF in
@@ -1217,6 +1321,13 @@ Examples:
 (handler-case (defsynth doc-let-literal ((x 1)) (out 0 (let ((k 300)) (+ (u8 x) k))))
   (synth-compile-error (c) (synth-compile-error-message c)))
 => "The literal 300 does not fit in u8 (0 to 255)."
+(defsynth doc-pad ((freq :type freq) (level :type db :default -12) (pan :type pan))
+  (out 0 (* level (sin-osc freq) (list (- 1 pan) (+ 1 pan)))))
+(synthdef-params 'doc-pad)
+=> (("freq" 440.0d0) ("level" -12.0d0) ("pan" 0.0d0))
+(handler-case (defsynth doc-sampler ((buf :type buffer)) (out 0 buf))
+  (synth-compile-error (c) (synth-compile-error-message c)))
+=> "Parameter BUF: buffer parameters arrive with plan 3c (buffers and buses are created there)."
 ```
 
 ### defugen
@@ -1427,6 +1538,68 @@ Examples (engine):
 (handler-case (boot :driver :null :block-size 0)
   (engine-start-failed (c) (engine-start-failed-stderr c)))
 => "nami-engine: bad --block-size \"0\": must be a power of two from 1 to 65536"
+```
+
+### param-type-error-expected
+
+`(condition)`
+
+Returns what the parameter takes, from the PARAM-TYPE-ERROR condition C:
+its kind, :f64, :int or :bool, or (:enum key ...) listing its members.
+
+Examples (engine):
+
+```lisp
+(defsynth doc-osc ((wave :type (:enum :sine :saw))) (out 0 wave))
+(boot :driver :null)
+(handler-case (play 'doc-osc :args '(:wave :tri))
+  (param-type-error (c) (param-type-error-expected c)))
+=> (:ENUM :SINE :SAW)
+(quit)
+```
+
+### param-type-error-param
+
+`(condition)`
+
+Returns the parameter name given (a keyword, as passed to PLAY or
+SET-PARAM), from the PARAM-TYPE-ERROR condition C.
+
+Examples:
+
+```lisp
+(param-type-error-param (make-condition 'param-type-error :param :gate :synthdef 'voice
+                                                          :value 1 :expected :bool))
+=> :GATE
+```
+
+### param-type-error-synthdef
+
+`(condition)`
+
+Returns the name of the synthdef, a symbol, from the PARAM-TYPE-ERROR
+condition C.
+
+Examples:
+
+```lisp
+(param-type-error-synthdef (make-condition 'param-type-error :param :gate :synthdef 'voice
+                                                             :value 1 :expected :bool))
+=> VOICE
+```
+
+### param-type-error-value
+
+`(condition)`
+
+Returns the value that was refused, from the PARAM-TYPE-ERROR condition C.
+
+Examples:
+
+```lisp
+(param-type-error-value (make-condition 'param-type-error :param :gate :synthdef 'voice
+                                                          :value 1 :expected :bool))
+=> 1
 ```
 
 ### propagation-load-failed-failures
@@ -2072,6 +2245,33 @@ Examples:
 (handler-case (decode-reply (make-array 3 :element-type '(unsigned-byte 8)))
   (malformed-message (c) (princ-to-string c)))
 => "Malformed Nami message: 3 bytes is shorter than the 16-byte header"
+```
+
+### param-type-error
+
+Signalled by PLAY and SET-PARAM, before anything is sent,
+for a value its parameter's kind does not take (see SYNTHDEF-PARAM-INFO):
+anything but an integer for an :int, anything but a member keyword for an
+:enum, anything but T or NIL for a :bool, and anything but a real for an
+f64. An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
+the parameter name given, -SYNTHDEF the synthdef's name, -VALUE the value
+and -EXPECTED the kind: :f64, :int, :bool or (:enum key ...).
+
+Examples (engine):
+
+```lisp
+(defsynth doc-voice ((note :type midinote) (wave :type (:enum :sine :saw)) (gate :type bool))
+  (out 0 (* gate (if (= wave 0) (sin-osc note) (saw note)))))
+(boot :driver :null)
+(handler-case (play 'doc-voice :args '(:wave :tri))
+  (param-type-error (c) (princ-to-string c)))
+=> "Parameter :WAVE of synthdef DOC-VOICE takes one of :SINE, :SAW, not :TRI."
+(handler-case (play 'doc-voice :args '(:note 60.5))
+  (param-type-error (c) (princ-to-string c)))
+=> "Parameter :NOTE of synthdef DOC-VOICE takes an integer, not 60.5."
+(typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
+=> T
+(quit)
 ```
 
 ### propagation-load-failed

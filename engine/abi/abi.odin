@@ -1,9 +1,9 @@
-// Synthdef ABI v2, shared by the engine and every synthdef library.
+// Synthdef ABI v3, shared by the engine and every synthdef library.
 // Natural alignment, no #packed. Every struct that crosses the boundary starts
 // with its size and is only ever appended to.
 package abi
 
-SYNTH_ABI_VERSION :: 2 // 2: reset takes shared
+SYNTH_ABI_VERSION :: 3 // 2: reset takes shared; 3: Param_Desc gains kind and max_length
 
 // CPU feature bits for Synth_Desc.cpu_features.
 CPU_NEON  :: u64(1) << 0
@@ -21,11 +21,25 @@ EVENT_PARAM :: 1 // payload: value f64 right after the header; header.port = par
 // Opaque placeholder; completed in a later plan.
 Buffer_Table :: struct {}
 
+// Parameter kinds, Param_Desc.kind. Every value travels as f64: an INT or
+// ENUM parameter is converted to an integer inside the synth (truncated
+// toward zero, saturated, NaN 0), an ENUM value is its member's index, and a
+// BOOL is 1 or 0.
+PARAM_F64   :: 0
+PARAM_INT   :: 1
+PARAM_BOOL  :: 2
+PARAM_ENUM  :: 3
+PARAM_ARRAY :: 4
+
+// One per parameter, in index order; an array of them has no struct_size,
+// so its stride is part of the ABI version. Curve, units and description
+// stay in Lisp.
 Param_Desc :: struct {
 	name:          cstring,
 	default_value: f64,
-	min, max:      f64,
-	// more metadata in later plans; append only
+	min, max:      f64, // the range; -inf and +inf when the parameter has none
+	kind:          u32, // PARAM_*
+	max_length:    int, // PARAM_ARRAY: the most elements it holds; 0 for the other kinds
 }
 
 Load_Env :: struct {

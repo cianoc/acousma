@@ -197,3 +197,39 @@ of in, k, v1 and v2) and whose reference's output is REFERENCE-OUTPUT, a
          (y (+ (* (- 1d0 b) in) (* b z))))
     (setf z y)
     y))
+
+;;; Decibels and amplitude. With c = log(10) / 20 (computed in LOAD):
+;;; db->amp is 0 when db <= -90, else exp(db * c); amp->db is -90 when amp
+;;; <= exp(-90 * c), the amplitude of -90 dB, else (20 / log(10)) * log(amp).
+;;; Both branches of an IF are computed (the unused one may be -inf or NaN);
+;;; the references compute only the one chosen. Stateless: on a parameter
+;;; (the db type's :convert) they run in UPDATE, when the parameter changes.
+
+(defugen db->amp ((db :range (-120d0 24d0) :default 0d0 :units "dB"))
+  :reference (lambda (sr)
+               (declare (ignore sr))
+               (lambda (inputs)
+                 (let ((db (coerce (first inputs) 'double-float)))
+                   (declare (type double-float db))
+                   (if (<= db -90d0)
+                       0d0
+                       (exp (* db (/ (log 10d0) 20d0)))))))
+  :description "Decibels to amplitude, 10^(db/20); exactly 0 at -90 dB and below."
+  (if (<= db -90d0)
+      0d0
+      (exp (* db (/ (log 10d0) 20d0)))))
+
+(defugen amp->db ((amp :range (0d0 16d0) :default 1d0))
+  :reference (lambda (sr)
+               (declare (ignore sr))
+               (lambda (inputs)
+                 (let ((amp (coerce (first inputs) 'double-float)))
+                   (declare (type double-float amp))
+                   (if (<= amp (exp (* -90d0 (/ (log 10d0) 20d0))))
+                       -90d0
+                       (* (/ 20d0 (log 10d0)) (log amp))))))
+  :description "Amplitude to decibels, 20 log10(amp); -90 at 10^(-90/20) and below (0 and
+negative amplitudes included)."
+  (if (<= amp (exp (* -90d0 (/ (log 10d0) 20d0))))
+      -90d0
+      (* (/ 20d0 (log 10d0)) (log amp))))

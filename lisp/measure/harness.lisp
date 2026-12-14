@@ -130,11 +130,16 @@ Examples:
 
 ;;; Foreign layouts (harness.odin Def_Info, engine/abi Param_Desc).
 
-(cffi:defcstruct param-desc
+(cffi:defcstruct param-desc            ; synth ABI v3: 48 bytes
   (name :pointer)
   (default-value :double)
   (min :double)
-  (max :double))
+  (max :double)
+  (kind :uint32)
+  (max-length :int64))
+
+(defparameter *param-kinds* #(:f64 :int :bool :enum :array)
+  "Param_Desc.kind (abi.PARAM_*) as keywords, by value.")
 
 (cffi:defcstruct def-info
   (name :pointer)
@@ -149,8 +154,9 @@ Examples:
 (defstruct (synthdef-info (:constructor make-synthdef-info (name params num-in num-out latency)))
   "One synthdef of a harness library, an element of LIBRARY-DEFS. NAME is the
 descriptor name (for compiler-built libraries the hex content hash); PARAMS
-is a list of (name default min max), name a string; NUM-IN and NUM-OUT are
-its audio input and output channels and LATENCY its latency in samples. Read
+is a list of (name default min max kind max-length) (see
+SYNTHDEF-INFO-PARAMS); NUM-IN and NUM-OUT are its audio input and output
+channels and LATENCY its latency in samples. Read
 them with SYNTHDEF-INFO-NAME, -PARAMS, -NUM-IN, -NUM-OUT and -LATENCY.
 
 Examples:
@@ -180,7 +186,11 @@ Examples:
 => T"
       (documentation 'synthdef-info-params 'function)
       "Returns the parameters of the SYNTHDEF-INFO INFO, a list of (name
-default min max) with NAME a string and the others double-floats.
+default min max kind max-length), from the library's Param_Desc entries:
+NAME a string, DEFAULT, MIN and MAX double-floats (MIN and MAX infinite for
+a parameter without a range), KIND :f64, :int, :bool, :enum or :array (an
+integer for a kind this harness does not know) and MAX-LENGTH an integer, 0
+but for an array.
 
 Examples:
 (nami:defsynth doc-tone ((freq 440) (amp 1/4)) (out 0 (* amp (sin-osc freq))))
@@ -289,8 +299,11 @@ Examples:
        (cffi:foreign-string-to-lisp name)
        (loop for k below num-params
              collect (let ((p (cffi:mem-aptr params '(:struct param-desc) k)))
-                       (cffi:with-foreign-slots ((name default-value min max) p (:struct param-desc))
-                         (list (cffi:foreign-string-to-lisp name) default-value min max))))
+                       (cffi:with-foreign-slots ((name default-value min max kind max-length)
+                                                 p (:struct param-desc))
+                         (list (cffi:foreign-string-to-lisp name) default-value min max
+                               (if (< kind (length *param-kinds*)) (aref *param-kinds* kind) kind)
+                               max-length))))
        num-in num-out latency))))
 
 (defun open-synthdef-library (path &key (sample-rate 48000) block-size)

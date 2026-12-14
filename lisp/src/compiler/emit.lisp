@@ -1,6 +1,6 @@
 (in-package #:nami)
 
-;;;; Loop IR -> Odin source for one synthdef library (synthdef ABI v2, see
+;;;; Loop IR -> Odin source for one synthdef library (synthdef ABI v3, see
 ;;;; engine/abi/abi.odin). Every exported proc is "c" and every helper
 ;;;; "contextless": nothing touches Odin's context or allocates.
 ;;;;
@@ -592,13 +592,18 @@ library."
       ;; Tables
       (out "@(rodata)~%$params := [$NUM_PARAMS]abi.Param_Desc{~%")
       (dolist (p params)
+        ;; Kind and max_length are written only when not 0 (PARAM_F64, no
+        ;; array), so an f64 parameter's entry reads as it did in ABI v2.
         (destructuring-bind (index pname default
                              &optional (min sb-ext:double-float-negative-infinity)
-                               (max sb-ext:double-float-positive-infinity))
+                               (max sb-ext:double-float-positive-infinity)
+                               (kind :f64))
             (cddr p)
           (declare (ignore index))
-          (out "	{name = ~A, default_value = ~A, min = ~A, max = ~A},~%"
-               (odin-string-literal pname) (odin-f64 default) (odin-f64 min) (odin-f64 max))))
+          (out "	{name = ~A, default_value = ~A, min = ~A, max = ~A~@[, kind = abi.~A~]},~%"
+               (odin-string-literal pname) (odin-f64 default) (odin-f64 min) (odin-f64 max)
+               (ecase kind
+                 (:f64 nil) (:int "PARAM_INT") (:bool "PARAM_BOOL") (:enum "PARAM_ENUM")))))
       (out "}~%~%@(rodata)~%$out_ports := [~D]abi.Port_Desc{~%" (length outs))
       (dolist (o outs)
         (out "	{channels = ~D, bus_param = -1, bus = ~D, mode = abi.PORT_SUM},~%"
