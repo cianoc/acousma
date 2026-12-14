@@ -368,8 +368,14 @@ test_late_new_node_reply :: proc(t: ^testing.T) {
 	}
 }
 
+// Backpressure past max_pending lives in the control-side backlog: with 4
+// slots, 4 messages are in flight per block and the rest wait until
+// control_poll reclaims slots. (rt_carry, which this test was named after,
+// now only holds a slot rt_post_slot refuses, a Start with the node list
+// full, which the control side's max_nodes bound prevents; this checks it
+// stays unused.)
 @(test)
-test_to_rt_carry :: proc(t: ^testing.T) {
+test_backlog_beyond_max_pending :: proc(t: ^testing.T) {
 	tr: mem.Tracking_Allocator
 	context.allocator = track_begin(&tr)
 	defer track_end(t, &tr)
@@ -1010,7 +1016,8 @@ test_array_set_reaches_rt :: proc(t: ^testing.T) {
 	for _ in 0 ..< 1000 / BS + 2 {
 		rt_tick(&h.c)
 		control_poll(&h.c)
-	}	testing.expect_value(t, e.free_chunk_count, free_before) // the chunk came back
+	}
+	testing.expect_value(t, e.free_chunk_count, free_before) // the chunk came back
 }
 
 @(test)

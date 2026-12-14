@@ -1063,3 +1063,23 @@ test_array_set_over_limit_ignored :: proc(t: ^testing.T) {
 		testing.expect_value(t, rec.calls[0].events[0].count, 4)
 	}
 }
+
+@(test)
+test_make_node_pretouches_buffers :: proc(t: ^testing.T) {
+	// engine_make_node pre-touches the whole state, scratch and event
+	// buffers on the control thread (the largest: 64 events of 1024 values).
+	def := Loaded_Def{desc = &big_desc, refcount = 1}
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := engine_make_node(&e, &def, 1, nil)
+	defer engine_free_node(n)
+	want := size_of(Big_State) + NODE_EVENT_CAPACITY * param_event_size(abi.MAX_ARRAY_LENGTH)
+	testing.expect_value(t, e.node_bytes_touched, want)
+	def2 := rec_def()
+	before := e.node_bytes_touched
+	m := engine_make_node(&e, &def2, 2, nil)
+	defer engine_free_node(m)
+	testing.expect_value(t, e.node_bytes_touched - before,
+		size_of(Rec_State) + 1 * BS * size_of(f64) + NODE_EVENT_CAPACITY * param_event_size(4))
+}

@@ -241,6 +241,7 @@ Engine :: struct {
 	free_chunk_count: int,
 	returns:        ^Ring, // RT -> control: slot ids (u32) of applied messages; never fills
 	returns_lost:   int, // returns that did not fit (cannot happen); those slots are leaked
+	node_bytes_touched: int, // control side: bytes engine_make_node has pre-touched (state, scratch, events)
 
 	nodes:          []^Node, // processing order, capacity max_nodes
 	num_nodes:      int,
@@ -435,18 +436,29 @@ engine_make_node :: proc(
 	n.status = .Pending
 	n.block_end = bs
 
+	// Large allocations come back as lazily mapped zero pages: touch every
+	// page here, on the control thread, so the RT thread's first writes to
+	// the state, the scratch buffers and the events never page-fault.
 	if size := d.state_size(e.cfg.sample_rate); size > 0 {
 		n.state, _ = mem.alloc(size, max(d.state_align, BUFFER_ALIGN))
+		pre_touch(n.state, size)
+		e.node_bytes_touched += size
 	}
 	num_ch := d.num_in + d.num_out
 	n.channels = make([][^]f64, num_ch)
 	if num_ch > 0 {
-		p, _ := mem.alloc(num_ch * bs * size_of(f64), BUFFER_ALIGN)
+		scratch_bytes := num_ch * bs * size_of(f64)
+		p, _ := mem.alloc(scratch_bytes, BUFFER_ALIGN)
 		n.scratch = ([^]f64)(p)
 		for c in 0 ..< num_ch {n.channels[c] = n.scratch[c * bs:]}
+		pre_touch(p, scratch_bytes)
+		e.node_bytes_touched += scratch_bytes
 	}
-	ev, _ := mem.alloc(NODE_EVENT_CAPACITY * max_event_size(d), BUFFER_ALIGN)
+	event_bytes := NODE_EVENT_CAPACITY * max_event_size(d)
+	ev, _ := mem.alloc(event_bytes, BUFFER_ALIGN)
 	n.events = ([^]u8)(ev)
+	pre_touch(ev, event_bytes)
+	e.node_bytes_touched += event_bytes
 
 	d.prepare(n.state, def.shared)
 	total := 0

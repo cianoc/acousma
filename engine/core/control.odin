@@ -183,7 +183,7 @@ Control_Rt :: struct #align (64) {
 	// audio callback in real-time drivers). nil = no timing record. Set before
 	// any RT thread starts; points into the shared region in the engine executable.
 	timing:               ^Timing,
-	rt_carry:             u32, // a slot
+	rt_carry:             u32, // a slot rt_post_slot refused; defensive: control's max_nodes bound keeps the node list from refusing a Start
 	rt_has_carry:         bool,
 	overflow_head:        ^Node,
 	overflow_tail:        ^Node,
