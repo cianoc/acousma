@@ -465,7 +465,9 @@ per synthdef version and block size (see REFRESH-BUILD-ENVIRONMENT for when
 a change to the environment takes effect). Signals UNKNOWN-PARAM, before
 anything is sent, for a name the synthdef does not have, and
 PARAM-TYPE-ERROR for a value its parameter's kind does not take: an :int
-takes an integer, a :bool T or NIL (sent as 1 or 0), an :enum one of its
+takes an integer or a float with no fractional part that fits in an i64
+(60d0 is sent as 60; one outside the parameter's range is sent unchanged,
+as the same integer is), a :bool T or NIL (sent as 1 or 0), an :enum one of its
 members (sent as its index) and an f64 any real, in its range or not. If the LOAD fails,
 no node is started and nothing more is sent: it signals
 SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
@@ -1196,7 +1198,9 @@ default), :int, :bool or (:enum key ...), keywords; RANGE is (lo hi), lo <=
 hi (integers for :int; none for :bool and :enum); CURVE is :lin, :exp or
 :db; UNITS and DESCRIPTION are strings; DEFAULT is a number for :f64, an
 integer for :int, T or NIL for :bool, a member for :enum (without one: 0, or
-the nearest end of RANGE when 0 is outside it; NIL; the first member).
+the nearer end of RANGE when 0 is outside it, for :f64 and :int; NIL for
+:bool; the first member for :enum). The same rule gives a defsynth parameter
+without a default, and without a type to take one from, its default.
 CONVERT designates a ugen of one input, as 'db->amp or #'db->amp: a
 parameter of this type is that ugen applied to the value sent, inlined at
 the parameter, so it runs when the parameter changes rather than every
@@ -2251,7 +2255,11 @@ Examples:
 
 Signalled by PLAY and SET-PARAM, before anything is sent,
 for a value its parameter's kind does not take (see SYNTHDEF-PARAM-INFO):
-anything but an integer for an :int, anything but a member keyword for an
+anything but an integer for an :int (a float with no fractional part that
+fits in an i64, such as 60d0, counts as one, and is sent exactly; outside
+the parameter's range, 200d0 for a 0 to 127 midinote, it is sent as the
+integer 200 is, unchanged), anything
+but a member keyword for an
 :enum, anything but T or NIL for a :bool, and anything but a real for an
 f64. An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
 the parameter name given, -SYNTHDEF the synthdef's name, -VALUE the value
@@ -2268,7 +2276,7 @@ Examples (engine):
 => "Parameter :WAVE of synthdef DOC-VOICE takes one of :SINE, :SAW, not :TRI."
 (handler-case (play 'doc-voice :args '(:note 60.5))
   (param-type-error (c) (princ-to-string c)))
-=> "Parameter :NOTE of synthdef DOC-VOICE takes an integer, not 60.5."
+=> "Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64), not 60.5."
 (typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
 => T
 (quit)

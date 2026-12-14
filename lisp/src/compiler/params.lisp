@@ -107,7 +107,7 @@ Calls FAIL with a format control and arguments otherwise."
 (defun normalize-param-default (default default-p kind members range fail)
   "DEFAULT checked for KIND: a double for :f64, an integer for :int, T or NIL
 for :bool, a member for :enum. Without one (DEFAULT-P false): 0 for :f64
-and :int (the nearest end of RANGE when 0 is outside it), NIL for :bool,
+and :int (the nearer end of RANGE when 0 is outside it), NIL for :bool,
 the first member for :enum."
   (ecase kind
     (:f64 (cond (default-p
@@ -184,7 +184,9 @@ default), :int, :bool or (:enum key ...), keywords; RANGE is (lo hi), lo <=
 hi (integers for :int; none for :bool and :enum); CURVE is :lin, :exp or
 :db; UNITS and DESCRIPTION are strings; DEFAULT is a number for :f64, an
 integer for :int, T or NIL for :bool, a member for :enum (without one: 0, or
-the nearest end of RANGE when 0 is outside it; NIL; the first member).
+the nearer end of RANGE when 0 is outside it, for :f64 and :int; NIL for
+:bool; the first member for :enum). The same rule gives a defsynth parameter
+without a default, and without a type to take one from, its default.
 CONVERT designates a ugen of one input, as 'db->amp or #'db->amp: a
 parameter of this type is that ugen applied to the value sent, inlined at
 the parameter, so it runs when the parameter changes rather than every

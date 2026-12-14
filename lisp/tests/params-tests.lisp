@@ -195,12 +195,17 @@ or NIL."
 
 (define-test param-db-amp-references
   ;; db->amp: 10^(x/20), and exactly 0 at -90 dB and below; amp->db its
-  ;; inverse, with the matching floor of -90 dB at 10^(-90/20) and below.
+  ;; inverse, -90 at and below db->amp's formula at -90 dB.
   (is = 0d0 (ugen-reference-value 'db->amp -90d0))
   (is = 0d0 (ugen-reference-value 'db->amp -120d0))
   (is = 1d0 (ugen-reference-value 'db->amp 0d0))
   (true (< (abs (- (ugen-reference-value 'db->amp 20d0) 10d0)) 1d-14))
   (is = -90d0 (ugen-reference-value 'amp->db 0d0))
+  ;; The floor is db->amp's formula at -90 dB, before db->amp's floor to 0:
+  ;; amp->db of exactly that value is exactly -90, and so is amp->db of
+  ;; db->amp at -90 (0).
+  (is = -90d0 (ugen-reference-value 'amp->db (exp (* -90d0 (/ (log 10d0) 20d0)))))
+  (is = -90d0 (ugen-reference-value 'amp->db (ugen-reference-value 'db->amp -90d0)))
   (is = -90d0 (ugen-reference-value 'amp->db -1d0))
   (is = -90d0 (ugen-reference-value 'amp->db (* 0.999999d0 (expt 10d0 -4.5d0))))
   (true (> (ugen-reference-value 'amp->db (* 1.000001d0 (expt 10d0 -4.5d0))) -90d0))
@@ -210,7 +215,8 @@ or NIL."
   ;; The synth computes what the references compute.
   (at::with-scratch-synthdef-cache (cache)
     (nami::define-synthdef 'param-db-amp '((x 0d0)) '((out 0 (db->amp x)) (out 1 (amp->db x))))
-    (dolist (x '(-120d0 -90d0 -89.9d0 -6d0 0d0 0.5d0 1d0 6d0 12d0 3.1622776601683795d-5 1d-6))
+    (dolist (x (list -120d0 -90d0 -89.9d0 -6d0 0d0 0.5d0 1d0 6d0 12d0 3.1622776601683795d-5 1d-6
+                     (exp (* -90d0 (/ (log 10d0) 20d0)))))
       (destructuring-bind (to-amp to-db) (am:run-synthdef 'param-db-amp :frames 8 :args (list :x x))
         (true (constant-output-p to-amp (ugen-reference-value 'db->amp x)) "db->amp ~A" x)
         (true (constant-output-p to-db (ugen-reference-value 'amp->db x)) "amp->db ~A" x)))))
@@ -230,6 +236,11 @@ or NIL."
       (is equal '(61d0 1d0 1d0 440d0) (run :n 61 :wave 1 :gate 1))
       (is equal '(60d0 1d0 0d0 440d0) (run :n 60.9d0 :wave 1.7d0))
       (is equal '(-60d0 0d0 0d0 440d0) (run :n -60.9d0))
+      ;; 200 and 200d0, outside midinote's 0 to 127, arrive alike, as 200.
+      (let ((sent-int (second (nami::encode-args (nami::find-synthdef 'param-kinds) '(:n 200))))
+            (sent-float (second (nami::encode-args (nami::find-synthdef 'param-kinds) '(:n 200d0)))))
+        (is equal (run :n sent-int) (run :n sent-float))
+        (is equal '(200d0 0d0 0d0 440d0) (run :n sent-float)))
       (is equal (list (coerce (1- (expt 2 63)) 'double-float) 0d0 0d0 440d0) (run :n 1d300))
       (is equal (list (coerce (- (expt 2 63)) 'double-float) 0d0 0d0 440d0) (run :n -1d300))
       (is equal '(0d0 0d0 0d0 440d0) (run :n (nan))))
@@ -272,7 +283,21 @@ or NIL."
         (is eq 'param-p1 (nami:param-type-error-synthdef c))
         (is = 60.5 (nami:param-type-error-value c))
         (is eq :int (nami:param-type-error-expected c))))
-    (dolist (bad '((:n 60d0) (:n :x) (:wave 1) (:wave :tri) (:gate 1) (:gate 0) (:gate :yes)))
+    ;; An :int takes a whole number: an integer, or a float with no
+    ;; fractional part that fits in an i64, sent exactly.
+    (is equal '(0 60d0) (nami::encode-args kinds '(:n 60d0)))
+    (is equal '(0 -3d0) (nami::encode-args kinds '(:n -3.0)))
+    ;; Outside the declared range (midinote, 0 to 127) a whole float behaves
+    ;; exactly as the same integer: both are sent unchanged.
+    (is equal (nami::encode-args kinds '(:n 200)) (nami::encode-args kinds '(:n 200d0)))
+    (is equal '(0 200d0) (nami::encode-args kinds '(:n 200d0)))
+    (dolist (bad (list 60.5d0 (nan) sb-ext:double-float-positive-infinity 1d300 1/2))
+      (let ((c (param-type-error-of (lambda () (nami::encode-args kinds (list :n bad))))))
+        (true c "~S accepted for :n" bad)
+        (when c
+          (is eq :n (nami:param-type-error-param c))
+          (is eq :int (nami:param-type-error-expected c)))))
+    (dolist (bad '((:n :x) (:wave 1) (:wave :tri) (:gate 1) (:gate 0) (:gate :yes)))
       (true (param-type-error-of (lambda () (nami::encode-args kinds bad))) "~S accepted" bad))
     (let ((c (param-type-error-of (lambda () (nami::encode-args kinds '(:wave :tri))))))
       (is equal '(:enum :sine :saw) (nami:param-type-error-expected c))

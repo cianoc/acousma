@@ -16,7 +16,8 @@
 ;;;; Parameter values are converted to double-float like DEFSYNTH literals:
 ;;;; single floats through their printed form, so 0.707 is sent as 0.707d0.
 ;;;; Typed parameters (params.lisp) are checked by kind first: an :int takes
-;;;; an integer, a :bool T or NIL (sent as 1 or 0), an :enum a member (sent as
+;;;; a whole number (an integer, or a float with no fractional part that
+;;;; fits in an i64), a :bool T or NIL (sent as 1 or 0), an :enum a member (sent as
 ;;;; its index); see PARAM-VALUE.
 
 (define-condition unknown-param (error)
@@ -127,7 +128,11 @@ Examples (engine):
    (expected :initarg :expected :reader param-type-error-expected))
   (:documentation "Signalled by PLAY and SET-PARAM, before anything is sent,
 for a value its parameter's kind does not take (see SYNTHDEF-PARAM-INFO):
-anything but an integer for an :int, anything but a member keyword for an
+anything but an integer for an :int (a float with no fractional part that
+fits in an i64, such as 60d0, counts as one, and is sent exactly; outside
+the parameter's range, 200d0 for a 0 to 127 midinote, it is sent as the
+integer 200 is, unchanged), anything
+but a member keyword for an
 :enum, anything but T or NIL for a :bool, and anything but a real for an
 f64. An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
 the parameter name given, -SYNTHDEF the synthdef's name, -VALUE the value
@@ -142,7 +147,7 @@ Examples (engine):
 => \"Parameter :WAVE of synthdef DOC-VOICE takes one of :SINE, :SAW, not :TRI.\"
 (handler-case (play 'doc-voice :args '(:note 60.5))
   (param-type-error (c) (princ-to-string c)))
-=> \"Parameter :NOTE of synthdef DOC-VOICE takes an integer, not 60.5.\"
+=> \"Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64), not 60.5.\"
 (typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
 => T
 (quit)")
@@ -151,7 +156,7 @@ Examples (engine):
                (format s "Parameter ~S of synthdef ~S takes ~?, not ~S."
                        (param-type-error-param c) (param-type-error-synthdef c)
                        (cond ((consp expected) "one of ~{~S~^, ~}")
-                             ((eq expected :int) "an integer")
+                             ((eq expected :int) "an integer (a whole number that fits in an i64)")
                              ((eq expected :bool) "T or NIL")
                              (t "a real number"))
                        (and (consp expected) (list (rest expected)))
@@ -361,9 +366,21 @@ UNKNOWN-PARAM."
         (error 'unknown-param :synthdef (%synthdef-name synthdef) :param param
                               :known (mapcar #'first params)))))
 
+(defun whole-number-p (value)
+  "True when VALUE is an integer, or a float with no fractional part that
+fits in an i64 (so converting it to the synth's i64 is exact). NaN, the
+infinities and 1d300 are not."
+  (or (integerp value)
+      (and (floatp value)
+           (not (sb-ext:float-infinity-p value))
+           (not (sb-ext:float-nan-p value))
+           (let ((r (rational value)))
+             (and (integerp r) (<= (- (expt 2 63)) r (1- (expt 2 63))))))))
+
 (defun param-value (synthdef index param value)
   "VALUE for parameter INDEX of SYNTHDEF (given as PARAM) as the double sent:
-a real for an f64 (outside its range too), an integer for an :int, T or NIL
+a real for an f64 (outside its range too), a whole number for an :int (an
+integer, or a float with no fractional part that fits in an i64), T or NIL
 for a :bool (1 or 0), a member for an :enum (its index). Signals
 PARAM-TYPE-ERROR otherwise."
   (let* ((info (third (nth index (%synthdef-params synthdef))))
@@ -374,7 +391,7 @@ PARAM-TYPE-ERROR otherwise."
                                       :expected (if (eq kind :enum) (cons :enum members) kind))))
       (ecase kind
         (:f64 (unless (realp value) (refuse)))
-        (:int (unless (integerp value) (refuse)))
+        (:int (unless (whole-number-p value) (refuse)))
         (:bool (unless (member value '(t nil)) (refuse)))
         (:enum (unless (and value (member value members)) (refuse))))
       (case kind
@@ -754,7 +771,9 @@ per synthdef version and block size (see REFRESH-BUILD-ENVIRONMENT for when
 a change to the environment takes effect). Signals UNKNOWN-PARAM, before
 anything is sent, for a name the synthdef does not have, and
 PARAM-TYPE-ERROR for a value its parameter's kind does not take: an :int
-takes an integer, a :bool T or NIL (sent as 1 or 0), an :enum one of its
+takes an integer or a float with no fractional part that fits in an i64
+(60d0 is sent as 60; one outside the parameter's range is sent unchanged,
+as the same integer is), a :bool T or NIL (sent as 1 or 0), an :enum one of its
 members (sent as its index) and an f64 any real, in its range or not. If the LOAD fails,
 no node is started and nothing more is sent: it signals
 SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout

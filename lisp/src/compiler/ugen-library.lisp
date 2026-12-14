@@ -200,7 +200,8 @@ of in, k, v1 and v2) and whose reference's output is REFERENCE-OUTPUT, a
 
 ;;; Decibels and amplitude. With c = log(10) / 20 (computed in LOAD):
 ;;; db->amp is 0 when db <= -90, else exp(db * c); amp->db is -90 when amp
-;;; <= exp(-90 * c), the amplitude of -90 dB, else (20 / log(10)) * log(amp).
+;;; <= exp(-90 * c), the value db->amp's formula gives at -90 dB (before its
+;;; floor to 0), else (20 / log(10)) * log(amp).
 ;;; Both branches of an IF are computed (the unused one may be -inf or NaN);
 ;;; the references compute only the one chosen. Stateless: on a parameter
 ;;; (the db type's :convert) they run in UPDATE, when the parameter changes.
@@ -228,8 +229,9 @@ of in, k, v1 and v2) and whose reference's output is REFERENCE-OUTPUT, a
                    (if (<= amp (exp (* -90d0 (/ (log 10d0) 20d0))))
                        -90d0
                        (* (/ 20d0 (log 10d0)) (log amp))))))
-  :description "Amplitude to decibels, 20 log10(amp); -90 at 10^(-90/20) and below (0 and
-negative amplitudes included)."
+  :description "Amplitude to decibels, 20 log10(amp); -90 at and below exp(-90 log(10)/20), the
+value db->amp's formula gives at -90 dB before its floor to 0 (0 and negative amplitudes
+included)."
   (if (<= amp (exp (* -90d0 (/ (log 10d0) 20d0))))
       -90d0
       (* (/ 20d0 (log 10d0)) (log amp))))
