@@ -372,6 +372,14 @@ Process_Ctx :: struct {
                                                    // (gate changes and parameter changes arrive as events)
 }
 
+Start_Args :: struct {    // the start arguments: count parameters, parameter i being index indices[i] with counts[i] values
+    struct_size: u32,
+    count:       int,
+    indices:     [^]u16,
+    values:      [^]f64,  // back to back: parameter i's values start at the sum of the counts before it
+    counts:      [^]u16,  // appended for array parameters (plan 3b): read only when struct_size covers it, else every count is 1
+}
+
 Event_Header :: struct {          // 24 bytes; a typed payload follows
     size:    u16,   // whole event in bytes, so readers can skip types they don't know
     type:    u16,   // registry: note, param, gate, retrigger, midi (UMP), osc, value, spawn reply...
@@ -385,6 +393,14 @@ Event_Header :: struct {          // 24 bytes; a typed payload follows
     node_id: u64,   // target or source node, 0 if none
 }
 
+EVENT_PARAM :: 1                  // header.port is the parameter index
+Param_Event :: struct {           // 32 bytes, then count f64 values: header.size = 32 + 8 × count
+    using header: Event_Header,
+    count: u32,                   // 1 for a scalar parameter; 0 to max_length for an array, all its elements at once
+    _:     u32,
+}
+MAX_ARRAY_LENGTH :: 64            // the largest max_length
+
 Engine_Services :: struct {
     struct_size:   u32,   // append-only: new functions go at the end, nothing is reordered or removed
     version:       u32,
@@ -397,7 +413,7 @@ Engine_Services :: struct {
 
 - Built with `-default-to-nil-allocator -no-crt -no-thread-local` and linked with -z now. The engine opens libraries with RTLD\_NOW on the control thread, so every symbol is resolved there and the RT thread never enters the dynamic loader or waits on its lock; it then touches every code page, so a new synthdef's first block doesn't page-fault; exported procs are `"c"`/contextless and never touch Odin's `context`.
 
-  **Versioning.** Synth_Desc, Process_Ctx, Load_Env, Start_Args and Engine_Services start with their size and are only appended to. Arrays of Param_Desc and Port_Desc have no size: their layout is fixed by SYNTH_ABI_VERSION, so the loader refuses a library built for any other version, and the client rebuilds it by hash. Newer optional features are found through `get_extension`. The engine refuses a library built for another ABI version or needing CPU features the machine lacks, with an error naming the synthdef, instead of crashing. Events have a fixed header and a type registry, so new event kinds don't change the struct and readers skip types they don't know; the MIDI payload is a MIDI 2.0 UMP packet. The client protocol is versioned the same way: client and engine exchange protocol versions and capability lists when connecting, so older clients keep working.
+  **Versioning.** Synth_Desc, Process_Ctx, Load_Env, Start_Args and Engine_Services start with their size and are only appended to. Arrays of Param_Desc and Port_Desc have no size: their layout is fixed by SYNTH_ABI_VERSION, so the loader refuses a library built for any other version, and the client rebuilds it by hash. Newer optional features are found through `get_extension`. The engine refuses a library built for another ABI version or needing CPU features the machine lacks, with an error naming the synthdef, instead of crashing. Appending `counts` to Start_Args needed no new SYNTH_ABI_VERSION: Start_Args starts with its size, so a synthdef reads `counts` only when `struct_size` covers it and otherwise takes one value per parameter, and the engine always passes the whole struct. The EVENT_PARAM payload's count, which changes the layout of every parameter event, is part of version 3, which had not been released before it. Events have a fixed header and a type registry, so new event kinds don't change the struct and readers skip types they don't know; the MIDI payload is a MIDI 2.0 UMP packet. The client protocol is versioned the same way: client and engine exchange protocol versions and capability lists when connecting, so older clients keep working.
 
   **Spec note:** native ugens and Faust libraries cannot be rebuilt by hash, so whether they load across ABI versions is decided in plan 8b.
 - Synthdefs reach the outside world only through `Engine_Services`, and hold no global state. A synth never addresses buses itself: it reads its inputs and writes its outputs, and the engine copies them from and sums them into buses as its ports declare. This is what lets the engine know the bus graph (for ordering checks and delay compensation). This keeps plugin export possible.
@@ -785,6 +801,17 @@ A parameter is `(name default)`, an f64 without a range, or `(name &key type def
 | bool | bool | | | | nil |
 
 `(db->amp x)` is 10^(x/20), and exactly 0 at −90 dB and below. `(amp->db a)` is 20 log10(a), and exactly −90 for an amplitude at or below exp(−90 · ln 10 / 20), the value `db->amp`'s formula gives at −90 dB before its floor to 0 (0 and negative amplitudes included).
+
+**Array parameters.** `(freqs :type (array :max 16) :default #(400 800 1200))`. An array parameter has a fixed maximum length and a current length: the length of the vector last sent (0 to max). A longer vector is an error naming the parameter and the maximum. The element type is f64, or an integer type with `(array :max 16 :element i32)`. On the wire, one parameter carries a count and that many values, set atomically at one sample offset. `(length freqs)` is the current length.
+
+The maximum is 1 to 64. The default is a vector of at most the maximum (`#()` when none is given); `synthdef-param-info` shows `:kind :array`, `:max` and `:element`, and the `Param_Desc` holds `PARAM_ARRAY`, the maximum as `max_length` and the default's first element (0 when it is empty) as `default_value`, while the whole default is compiled into the synthdef's initial state. Elements at or past the current length read 0. Every value travels as f64; an integer element is converted like an `:int` parameter. `play` and `set-param` signal `param-type-error` naming the parameter, before anything is sent, for a vector given to a parameter that is not an array, for a number or a list given to an array (the message suggests `#(…)`), and for a vector longer than the maximum. The engine refuses a count above the maximum, or a count other than 1 for any other parameter, with a `bad-param` error.
+
+**Arrays.** A vector literal such as `#(400 800 1200)` in a synth body is one constant array, and a list is still a multichannel value. An array never expands: it is one value of up to its maximum elements with a current length, and only these take one: `let` and `let*` bindings, `(aref a i)`, `(length a)`, `(channels a)` and a ugen input declared `:type (array :max n)`. Anywhere else, including a ugen input not declared so, it is a compile error naming the ugen and the input.
+
+- `(aref a i)`: I is an integer literal or an integer value, clamped to \[0, length − 1\]; an empty array gives 0. An f64 index is a compile error. A literal index into a literal array is picked at compile time.
+- `(length a)` is an i64.
+- `(channels a)` is a flat value of the maximum's channels, the elements; those at or past the current length are 0.
+- A ugen input `(xs :type (array :max 8))` receives the array whole: in the body, `xs` is an array of 8 f64 elements and its current length. A call passes an array of at most 8 elements (a longer one is a compile error), padded with zeros.
 
 **Spec note:** `buffer` and `bus` parameter types wait for plan 3c, which creates buffers and buses; until then using one is a compile error naming plan 3c.
 

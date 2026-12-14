@@ -95,7 +95,10 @@ INIT's type; an fb form's variable, without init, is :f64."
   (flet ((of (id) (funcall element-of id)))
     (case op
       (:const (or (second operands) :f64))
-      ((:param :input :sample-rate :arg) :f64)
+      ((:param :param-elt :input :sample-rate) :f64)
+      (:param-len :i64)
+      ;; An array input's length placeholder is (:arg i 1 :i64).
+      (:arg (or (third operands) :f64))
       (:out nil)
       (:convert (first operands))
       ((:< :<= :> :>= := :/= :floor :sqrt :sin :cos :tan :exp :log) :f64)

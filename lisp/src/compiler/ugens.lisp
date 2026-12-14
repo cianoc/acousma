@@ -14,7 +14,7 @@
 ;;;; functions SBCL's TAN, SIN, ... call for a double, so references can match
 ;;;; bit for bit.
 
-(defparameter *compiler-version* "0.19.0"
+(defparameter *compiler-version* "0.20.0"
   "The version of the defsynth compiler, a string; part of every synthdef
 hash, so a new compiler rebuilds every synthdef.
 
@@ -99,7 +99,9 @@ digits becomes _, and a leading digit gets a s_ prefix."
             "CHAN" "MIX" "SPLAY" "PACK" "Z1" "FB" "FB-VAR" "STATE" "SETF" "ARG"
             ;; Numeric types and integer operations (types.lisp).
             "MOD" "REM" "LOGAND" "LOGIOR" "LOGXOR" "LOGNOT" "ASH" "WRAP-BITS" "CONVERT"
-            "F64" "I8" "I16" "I32" "I64" "U8" "U16" "U32" "U64")
+            "F64" "I8" "I16" "I32" "I64" "U8" "U16" "U32" "U64"
+            ;; Arrays (graph.lisp) and their IR ops.
+            "AREF" "LENGTH" "CHANNELS" "PARAM-ELT" "PARAM-LEN")
           (mapcar #'first *expression-operators*))
   "Names a ugen cannot take (see DEFUGEN).")
 
@@ -162,6 +164,10 @@ synthdefs, or it waits for the LOAD it is holding up.")
 (defun input-range (input) (getf (rest input) :range))
 (defun input-default (input) (getf (rest input) :default))
 (defun input-expands-p (input) (getf (rest input) :expand))
+(defun input-array-max (input)
+  "The :max of INPUT when it is declared :type (array :max n), else NIL."
+  (let ((type (getf (rest input) :type)))
+    (and type (getf (rest type) :max))))
 
 (defun ugen-metadata (name)
   "A plist describing ugen NAME (a symbol, matched by name), or NIL: :NAME
@@ -193,10 +199,14 @@ Examples:
 compiler matches operators by name; the package a body was read in does not
 change it), and each uninterned symbol (a macro's gensym) by (:uninterned n),
 n counting them in order of first appearance, so a fingerprint prints the
-same in every session."
+same in every session; and each vector (an array literal) by (:vector
+element ...), so fingerprints compare with EQUAL."
   (let ((uninterned '()))
     (labels ((walk (x)
                (cond ((consp x) (cons (walk (car x)) (walk (cdr x))))
+                     ;; A vector literal (an array) as a list, so fingerprints
+                     ;; compare with EQUAL.
+                     ((and (vectorp x) (not (stringp x))) (list* :vector (map 'list #'walk x)))
                      ((or (null x) (eq x t) (keywordp x) (not (symbolp x))) x)
                      ((symbol-package x) (symbol-name x))
                      (t (list :uninterned

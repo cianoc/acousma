@@ -54,7 +54,12 @@ import "engine:abi"
 //   process is not called, same outcome.
 // - Per-node events: capacity NODE_EVENT_CAPACITY per block (more for a
 //   Pending node, accumulated until it starts); overflow is dropped and counted
-//   in node.events_dropped and e.events_dropped.
+//   in node.events_dropped and e.events_dropped. Events are packed back to
+//   back, each param_event_size(count) bytes; a node's buffer holds
+//   NODE_EVENT_CAPACITY events of its synthdef's largest (max_event_size), so
+//   the count is the only limit. An array parameter's Set carries its values
+//   inline (Rt_Set.values, at most abi.MAX_ARRAY_LENGTH), and its event sets
+//   every element at one offset.
 // - Garbage: Done nodes leave the node list into garbage_out (capacity
 //   max_nodes). rt_tick (control.odin) empties garbage_out after every block
 //   into the RT -> control ring or its intrusive overflow list
@@ -81,8 +86,9 @@ DEFAULT_MAX_NODES :: 1024
 DEFAULT_MAX_PENDING :: 4096
 
 NODE_EVENT_CAPACITY :: 64 // events per node per block
-PARAM_EVENT_SIZE :: size_of(abi.Event_Header) + size_of(f64)
-#assert(PARAM_EVENT_SIZE == 32)
+#assert(size_of(abi.Param_Event) == 32)
+PARAM_EVENT_SIZE :: size_of(abi.Param_Event) + size_of(f64) // a scalar parameter's event
+#assert(PARAM_EVENT_SIZE == 40)
 BUFFER_ALIGN :: 64
 
 // Rt_Msg / Node time meaning "as soon as possible" (see header comment).
@@ -119,8 +125,9 @@ Node :: struct {
 
 	channels:       [][^]f64, // num_in input buffers, then num_out output buffers, block_size each
 	scratch:        [^]f64, // backing memory for channels, 64-aligned
-	events:         [^]u8, // NODE_EVENT_CAPACITY packed EVENT_PARAM events
+	events:         [^]u8, // up to NODE_EVENT_CAPACITY packed EVENT_PARAM events (see max_event_size)
 	num_events:     int,
+	events_used:    int, // bytes of `events` in use
 	events_dropped: int,
 
 	// RT-only, per block
@@ -136,12 +143,15 @@ Node :: struct {
 Rt_Start :: struct {
 	node: ^Node,
 }
+// A parameter set: `count` values (1 for a scalar parameter; 0 to its
+// max_length for an array parameter, all set at once).
 Rt_Set :: struct {
 	node_id: u64,
 	time:    i64,
 	frac:    f64,
 	index:   u16,
-	value:   f64,
+	count:   u16,
+	values:  [abi.MAX_ARRAY_LENGTH]f64,
 }
 Rt_Free :: struct {
 	node_id: u64,
@@ -192,9 +202,10 @@ Engine :: struct {
 	ctx:            abi.Process_Ctx,
 }
 
+// A start argument: one value for a scalar parameter, 0 to max_length for an array.
 Param_Value :: struct {
-	index: u16,
-	value: f64,
+	index:  u16,
+	values: []f64,
 }
 
 @(private = "file")
@@ -206,27 +217,48 @@ default_services :: proc "contextless" () -> abi.Engine_Services {
 	return {struct_size = size_of(abi.Engine_Services), version = 1, get_extension = no_extension}
 }
 
-// Writes one packed EVENT_PARAM event (PARAM_EVENT_SIZE bytes) at `dst`.
-// The one place events are packed: the engine (apply_msg) and the offline
-// harness both use it, so a synthdef sees identical event lists from either.
+// The bytes of an EVENT_PARAM event of `count` values.
+param_event_size :: #force_inline proc "contextless" (count: int) -> int {
+	return size_of(abi.Param_Event) + count * size_of(f64)
+}
+
+// The largest EVENT_PARAM event of synthdef `d`: one of its longest array
+// parameter (at least one value).
+max_event_size :: proc "contextless" (d: ^abi.Synth_Desc) -> int {
+	n := 1
+	for i in 0 ..< d.num_params {
+		if d.params[i].kind == abi.PARAM_ARRAY {n = max(n, d.params[i].max_length)}
+	}
+	return param_event_size(n)
+}
+
+// Writes one packed EVENT_PARAM event of `count` values (param_event_size(count)
+// bytes) at `dst`. The one place events are packed: the engine (apply_msg) and
+// the offline harness both use it, so a synthdef sees identical event lists
+// from either.
 pack_param_event :: #force_inline proc "contextless" (
 	dst: rawptr,
 	index: u16,
-	value: f64,
+	values: [^]f64,
+	count: int,
 	offset: i32,
 	frac: f32,
 	node_id: u64,
 ) {
-	h := (^abi.Event_Header)(dst)
-	h^ = {
-		size    = PARAM_EVENT_SIZE,
-		type    = abi.EVENT_PARAM,
-		port    = index,
-		offset  = offset,
-		frac    = frac,
-		node_id = node_id,
+	e := (^abi.Param_Event)(dst)
+	e^ = {
+		header = {
+			size    = u16(param_event_size(count)),
+			type    = abi.EVENT_PARAM,
+			port    = index,
+			offset  = offset,
+			frac    = frac,
+			node_id = node_id,
+		},
+		count = u32(count),
 	}
-	(^f64)(rawptr(uintptr(dst) + size_of(abi.Event_Header)))^ = value
+	dv := abi.param_event_values(e)
+	for k in 0 ..< count {dv[k] = values[k]}
 }
 
 // Control side. Allocates everything the RT side will ever use.
@@ -273,7 +305,8 @@ engine_destroy :: proc(e: ^Engine) {
 }
 
 // Control side. Allocates the instance state (aligned) and its buffers, then
-// calls prepare and start (out-of-range parameter indices are skipped).
+// calls prepare and start (out-of-range parameter indices are skipped; the
+// caller checks each value count against its parameter).
 // The node is Pending; post Rt_Start{node} to schedule it at `time`.
 engine_make_node :: proc(
 	e: ^Engine,
@@ -303,19 +336,25 @@ engine_make_node :: proc(
 		n.scratch = ([^]f64)(p)
 		for c in 0 ..< num_ch {n.channels[c] = n.scratch[c * bs:]}
 	}
-	ev, _ := mem.alloc(NODE_EVENT_CAPACITY * PARAM_EVENT_SIZE, BUFFER_ALIGN)
+	ev, _ := mem.alloc(NODE_EVENT_CAPACITY * max_event_size(d), BUFFER_ALIGN)
 	n.events = ([^]u8)(ev)
 
 	d.prepare(n.state, def.shared)
+	total := 0
+	for p in params {total += len(p.values)}
 	indices := make([]u16, len(params))
-	values := make([]f64, len(params))
+	counts := make([]u16, len(params))
+	values := make([]f64, total)
 	defer delete(indices)
+	defer delete(counts)
 	defer delete(values)
-	count := 0
+	count, nvalues := 0, 0
 	for p in params {
 		if int(p.index) >= d.num_params {continue}
 		indices[count] = p.index
-		values[count] = p.value
+		counts[count] = u16(len(p.values))
+		copy(values[nvalues:], p.values)
+		nvalues += len(p.values)
 		count += 1
 	}
 	args := abi.Start_Args {
@@ -323,6 +362,7 @@ engine_make_node :: proc(
 		count       = count,
 		indices     = raw_data(indices),
 		values      = raw_data(values),
+		counts      = raw_data(counts),
 	}
 	d.start(n.state, def.shared, &args)
 	def.refcount += 1
@@ -446,8 +486,8 @@ find_live :: proc "contextless" (e: ^Engine, id: u64) -> ^Node {
 }
 
 @(private = "file")
-event_at :: #force_inline proc "contextless" (n: ^Node, i: int) -> ^abi.Event_Header {
-	return (^abi.Event_Header)(&n.events[i * PARAM_EVENT_SIZE])
+event_at_byte :: #force_inline proc "contextless" (n: ^Node, pos: int) -> ^abi.Event_Header {
+	return (^abi.Event_Header)(&n.events[pos])
 }
 
 @(private = "file")
@@ -459,6 +499,7 @@ apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact:
 		if n.free_at_start {
 			n.status = .Done
 			n.num_events = 0
+			n.events_used = 0
 			return
 		}
 		n.status = .Running
@@ -467,10 +508,12 @@ apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact:
 		n.first_block = true
 		n.ctx_start_frac = exact ? n.start_frac : 0
 		// Everything queued before the start applies at the start offset, in order.
-		for i in 0 ..< n.num_events {
-			h := event_at(n, i)
+		pos := 0
+		for _ in 0 ..< n.num_events {
+			h := event_at_byte(n, pos)
 			h.offset = i32(offset)
 			h.frac = 0
+			pos += int(h.size)
 		}
 
 	case Rt_Set:
@@ -484,7 +527,12 @@ apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact:
 		}
 		off := offset
 		if n.status == .Running {off = max(off, n.block_start)}
-		pack_param_event(event_at(n, n.num_events), v.index, v.value, i32(off), exact ? f32(v.frac) : 0, n.id)
+		// The control side checked the count against the parameter; the buffer
+		// holds NODE_EVENT_CAPACITY events of max_event_size, so it fits.
+		count := min(int(v.count), abi.MAX_ARRAY_LENGTH)
+		values := v.values
+		pack_param_event(&n.events[n.events_used], v.index, raw_data(values[:]), count, i32(off), exact ? f32(v.frac) : 0, n.id)
+		n.events_used += param_event_size(count)
 		n.num_events += 1
 
 	case Rt_Free:
@@ -493,6 +541,7 @@ apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact:
 		if n.status == .Pending {
 			n.free_at_start = true
 			n.num_events = 0
+			n.events_used = 0
 			n.end_time = n.start_time
 			return
 		}
@@ -500,8 +549,16 @@ apply_msg :: proc "contextless" (e: ^Engine, q: ^Queued_Msg, offset: int, exact:
 		n.block_end = f
 		n.freeing = true
 		n.end_time = e.sample_time + i64(f)
-		for n.num_events > 0 && int(event_at(n, n.num_events - 1).offset) >= f {
-			n.num_events -= 1
+		// Events are in offset order: keep those before the free offset.
+		pos := 0
+		for i in 0 ..< n.num_events {
+			h := event_at_byte(n, pos)
+			if int(h.offset) >= f {
+				n.num_events = i
+				n.events_used = pos
+				break
+			}
+			pos += int(h.size)
 		}
 	}
 }
@@ -600,6 +657,7 @@ rt_process_block :: proc "contextless" (e: ^Engine) {
 		n.block_end = bs
 		n.first_block = false
 		n.num_events = 0
+		n.events_used = 0
 	}
 
 	// 4. Done nodes to garbage_out; if it is full they stay listed and are retried next block.

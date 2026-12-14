@@ -185,6 +185,9 @@ keyword; FIELDS are, in order:
   8 :status
 
 PARAMS is a flat list of alternating parameter index and value, e.g. (0 220).
+A VALUE (in PARAMS or SET-PARAM) is a real, sent as one value (count 1), or
+a vector of reals, an array parameter's elements, sent as its length (the
+count, at most 65535) and the elements: #(400 800) is count 2, #() count 0.
 TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
 accepts any real and is converted to double-float. Conses only the vector
 returned (and the UTF-8 octets of a string with a non-ASCII character).
@@ -197,7 +200,9 @@ Examples:
 (encode-command :status 5)
 => #(16 0 0 0 8 0 0 0 5 0 0 0 0 0 0 0)
 (length (encode-command :set-param 6 1001 -1 0 0 440))
-=> 50
+=> 52
+(length (encode-command :set-param 6 1001 -1 0 0 #(400 800 1200)))
+=> 68
 ```
 
 ### engine-status
@@ -455,8 +460,9 @@ Examples (engine):
 
 Starts a node of synthdef NAME at time AT (seconds, (SAMPLES n), or NIL
 for as soon as possible) and returns its node id. ARGS is a plist of
-parameter names and numbers, e.g. (:freq 440 :amp 0.1); the others keep
-their defaults. The synthdef is built for the server's block size and
+parameter names and numbers, e.g. (:freq 440 :amp 0.1), or vectors for
+array parameters, e.g. (:freqs #(400 800 1200)); the others keep their
+defaults. The synthdef is built for the server's block size and
 loaded first if needed (awaiting the load), after reading the build
 environment. A play that needs neither (this version of the synthdef is
 loaded on SERVER, and the build environment has not been read differently
@@ -468,7 +474,8 @@ PARAM-TYPE-ERROR for a value its parameter's kind does not take: an :int
 takes an integer or a float with no fractional part that fits in an i64
 (60d0 is sent as 60; one outside the parameter's range is sent unchanged,
 as the same integer is), a :bool T or NIL (sent as 1 or 0), an :enum one of its
-members (sent as its index) and an f64 any real, in its range or not. If the LOAD fails,
+members (sent as its index), an array a vector of at most its :max reals
+(its current length becomes the vector's) and an f64 any real, in its range or not. If the LOAD fails,
 no node is started and nothing more is sent: it signals
 SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
 (FUTURE-TIMEOUT) or connection error (ENGINE-GONE, ...). Either way no
@@ -1081,13 +1088,16 @@ Examples:
 
 Returns synthdef NAME's parameters in index order, each a plist (:name
 :index :kind :type :default :range :curve :units :description), with
-:members too for an :enum. NAME is the library's parameter name (a lowercase
-string); KIND is :f64, :int, :bool or :enum; TYPE is the parameter type's
-symbol (see DEFPARAM-TYPE), or NIL; DEFAULT is a double-float for :f64, an
-integer for :int, T or NIL for :bool and the member for :enum; RANGE is (lo
-hi) in double-floats or NIL ((0 1) for :bool, (0 n-1) for an :enum of n
-members, which are sent as their indices). CURVE, UNITS and DESCRIPTION are
-the metadata that stays in Lisp.
+:members too for an :enum, and :max and :element for an :array. NAME is the
+library's parameter name (a lowercase string); KIND is :f64, :int, :bool,
+:enum or :array; TYPE is the parameter type's symbol (see DEFPARAM-TYPE), or
+NIL; DEFAULT is a double-float for :f64, an integer for :int, T or NIL for
+:bool, the member for :enum and a vector for :array (doubles, or integers
+for an integer element type); RANGE is (lo hi) in double-floats or NIL ((0
+1) for :bool, (0 n-1) for an :enum of n members, which are sent as their
+indices; NIL for :array). MAX is an array's most elements and ELEMENT its
+element type (:f64, or an integer type such as :i32). CURVE, UNITS and
+DESCRIPTION are the metadata that stays in Lisp.
 
 Examples:
 
@@ -1100,6 +1110,10 @@ Examples:
 => (:NAME "freq" :INDEX 0 :KIND :F64 :TYPE NAMI::FREQ :DEFAULT 440.0d0 :RANGE (20.0d0 20000.0d0) :CURVE :EXP :UNITS "Hz" :DESCRIPTION NIL)
 (getf (third (synthdef-param-info 'doc-pad)) :members)
 => (:SINE :SAW)
+(defsynth doc-chord ((freqs :type (array :max 16) :default #(400 800 1200)))
+  (out 0 (* 1/4 (mix (sin-osc (channels freqs))))))
+(first (synthdef-param-info 'doc-chord))
+=> (:NAME "freqs" :INDEX 0 :KIND :ARRAY :TYPE NIL :DEFAULT #(400.0d0 800.0d0 1200.0d0) :RANGE NIL :CURVE NIL :UNITS NIL :DESCRIPTION NIL :MAX 16 :ELEMENT :F64)
 ```
 
 ### synthdef-params
@@ -1246,6 +1260,9 @@ runs when the parameter changes, not every sample. The engine gets each
 parameter's kind, range and default; the rest is kept in Lisp
 (SYNTHDEF-PARAM-INFO). PLAY and SET-PARAM check values by kind
 (PARAM-TYPE-ERROR). A buffer or bus type is a compile error until plan 3c.
+An array parameter, (name :type (array :max n [:element type]) :default
+#(...)), holds up to N (1 to 64) values, f64 or of an integer type; its
+current length is the length of the vector last sent.
 The BODY forms are
 (OUT bus signal), BUS a literal integer: the signal's channels go to
 consecutive channels from BUS. Signals are numbers, parameter names,
@@ -1299,6 +1316,14 @@ or channel I of a flat one; (mix signal) sums the channels left to right;
 the channels across two, as SuperCollider's Splay.ar. OUT takes a flat
 signal only.
 
+Arrays: a vector literal #(400 800 1200) is one constant array and never
+expands; so is an array parameter's name. An array is taken only by LET
+and LET* bindings, (aref a i) (I an integer literal or integer value,
+clamped to [0, length - 1]; 0 for an empty array), (length a) (an i64),
+(channels a) (a flat signal of its maximum's channels, 0 past the current
+length) and ugen inputs declared :type (array :max n); anywhere else it
+is a compile error.
+
 The definition is compiled to the graph IR when the DEFSYNTH form is
 evaluated (anything else in the body is a SYNTH-COMPILE-ERROR then);
 BUILD-SYNTHDEF turns it into a library. Single-float literals are converted
@@ -1332,6 +1357,10 @@ Examples:
 (handler-case (defsynth doc-sampler ((buf :type buffer)) (out 0 buf))
   (synth-compile-error (c) (synth-compile-error-message c)))
 => "Parameter BUF: buffer parameters arrive with plan 3c (buffers and buses are created there)."
+(defsynth doc-chord ((freqs :type (array :max 4) :default #(220 330)))
+  (out 0 (list (aref freqs 1) (length freqs))))
+(synthdef-num-outputs 'doc-chord)
+=> 2
 ```
 
 ### defugen
@@ -1348,11 +1377,16 @@ required. Returns NAME.
     [:max-output x] [:min-block-size n] [:reference fn]
     form ...)
 
-An INPUT-SPEC is NAME or (NAME &key range default units (expand t)): RANGE
-is (lo hi), DEFAULT a number. An input declared :EXPAND NIL takes no part
-in multichannel expansion: the body gets its whole value, and is compiled
-for its width at each call (a body that needs it wider than one channel is
-checked there, not at definition).
+An INPUT-SPEC is NAME or (NAME &key range default units (expand t) type):
+RANGE is (lo hi), DEFAULT a number. An input declared :EXPAND NIL takes no
+part in multichannel expansion: the body gets its whole value, and is
+compiled for its width at each call (a body that needs it wider than one
+channel is checked there, not at definition). An input declared :TYPE
+(array :max n) takes an array whole (see DEFSYNTH, Arrays): in the body it
+is an array of N f64 elements and its current length, padded with zeros
+past the array given; it has no range, default or expansion, and any
+other value there is a compile error, as is an array given to an input
+not declared so.
 
 The body is the language of DEFSYNTH bodies (without OUT), plus (state
 (var init) ...) as its first form, per-instance and per-channel variables
@@ -1416,6 +1450,8 @@ Examples:
     (setf s (wrap-bits (logior (ash s 1) (logand (logxor (ash s -16) (ash s -13)) 1)) 17))
     y))
 => DOC-LFSR
+(defugen doc-sum ((xs :type (array :max 8))) (mix (channels xs)))
+=> DOC-SUM
 ```
 
 ## Generic functions
@@ -2126,13 +2162,16 @@ Examples:
 ### +protocol-version+
 
 The version of the wire protocol this client speaks. BOOT sends it in
-HELLO, and the engine refuses a client whose version differs from its own.
+HELLO, and the engine refuses a client whose version differs from its own
+(an ENGINE-ERROR of kind :PROTOCOL-VERSION naming both). Version 6 (array
+parameters) gave each parameter of NEW_NODE and SET_PARAM a count of
+values.
 
 Examples:
 
 ```lisp
 +protocol-version+
-=> 5
+=> 6
 ```
 
 ## Conditions
@@ -2261,9 +2300,13 @@ the parameter's range, 200d0 for a 0 to 127 midinote, it is sent as the
 integer 200 is, unchanged), anything
 but a member keyword for an
 :enum, anything but T or NIL for a :bool, and anything but a real for an
-f64. An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
+f64. An array parameter takes a vector of at most its :max reals (#(400
+800), whole numbers for an integer element type); a number, a list or a
+longer vector is refused, as is a vector given to any other parameter.
+An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
 the parameter name given, -SYNTHDEF the synthdef's name, -VALUE the value
-and -EXPECTED the kind: :f64, :int, :bool or (:enum key ...).
+and -EXPECTED the kind: :f64, :int, :bool, (:enum key ...), or for an array
+(:array :max n), with :element e after it for an integer element type E.
 
 Examples (engine):
 
@@ -2279,6 +2322,10 @@ Examples (engine):
 => "Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64), not 60.5."
 (typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
 => T
+(defsynth doc-chord ((freqs :type (array :max 4) :default #(220 330))) (out 0 (mix (channels freqs))))
+(handler-case (play 'doc-chord :args '(:freqs (220 330 440)))
+  (param-type-error (c) (princ-to-string c)))
+=> "Parameter :FREQS of synthdef DOC-CHORD takes a vector of at most 4 reals, written #(...) as in #(220 330), not (220 330 440)."
 (quit)
 ```
 

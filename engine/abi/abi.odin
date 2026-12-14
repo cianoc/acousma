@@ -6,7 +6,7 @@
 // either struct bumps the version, and the loader refuses any other version.
 package abi
 
-SYNTH_ABI_VERSION :: 3 // 2: reset takes shared; 3: Param_Desc gains kind and max_length
+SYNTH_ABI_VERSION :: 3 // 2: reset takes shared; 3: Param_Desc gains kind and max_length, EVENT_PARAM a count
 
 // CPU feature bits for Synth_Desc.cpu_features.
 CPU_NEON  :: u64(1) << 0
@@ -19,7 +19,26 @@ PORT_SUM     :: 0
 PORT_REPLACE :: 1
 
 // Event types. Types >= 0x8000 are for extensions and user-defined ugens.
-EVENT_PARAM :: 1 // payload: value f64 right after the header; header.port = parameter index; header.size = 32
+// EVENT_PARAM: header.port is the parameter index; the payload is a
+// Param_Event's count and padding, then `count` f64 values back to back, so
+// header.size = 32 + 8 * count. A scalar parameter's event has count 1; an
+// array parameter's sets every element at once (0 to its max_length).
+EVENT_PARAM :: 1
+
+// The fixed part of an EVENT_PARAM event; its values follow it.
+Param_Event :: struct {
+	using header: Event_Header,
+	count:        u32,
+	_:            u32,
+}
+
+// The values of the EVENT_PARAM event `e` (count of them).
+param_event_values :: #force_inline proc "contextless" (e: ^Param_Event) -> [^]f64 {
+	return ([^]f64)(rawptr(uintptr(e) + size_of(Param_Event)))
+}
+
+// The most elements an array parameter can hold (Param_Desc.max_length).
+MAX_ARRAY_LENGTH :: 64
 
 // Opaque placeholder; completed in a later plan.
 Buffer_Table :: struct {}
@@ -51,11 +70,18 @@ Load_Env :: struct {
 	block_size:  int,
 }
 
+// The start arguments: `count` parameters, parameter i being index
+// indices[i] with counts[i] values. The values are back to back in `values`
+// (an array parameter's elements, a scalar's one value), so parameter i's
+// start at the sum of the counts before it. `counts` was appended in plan 3b
+// (array parameters): a synthdef reads it only when struct_size covers it,
+// and otherwise takes every count as 1.
 Start_Args :: struct {
 	struct_size: u32,
 	count:       int,
 	indices:     [^]u16,
 	values:      [^]f64,
+	counts:      [^]u16,
 }
 
 Synth_Desc :: struct {

@@ -808,7 +808,9 @@ refused (HARNESS-ERROR), as they were chosen when it was built and opened.
 INPUTS is a list of vectors, one per input channel, at least FRAMES long
 (NIL: silence). ARGS is a plist of parameter names (keywords) and values,
 passed to `start` (a single float as the double of its decimal, as PLAY
-converts it: :q 0.707 gives 0.707d0). EVENTS is a list of (position param value [frac]), position
+converts it: :q 0.707 gives 0.707d0; a vector for an array parameter, its
+elements). EVENTS is a list of (position param value [frac]), VALUE as in
+ARGS, position
 in samples from the start of the run, below FRAMES (an event at or after
 FRAMES signals HARNESS-ERROR), param a keyword, frac a real in [0, 1) (one that
 rounds up to 1.0 as a single float is taken as the largest single below 1). START-OFFSET (a real;

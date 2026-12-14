@@ -8,8 +8,8 @@
 ;;;; ugens), or a base: :f64, :int, :bool or (:enum key ...). The keys
 ;;;; override the type's.
 ;;;;
-;;;; A parameter has a kind, its base: :f64, :int, :bool or :enum (:array
-;;;; comes with array parameters). Every value travels as an f64. In the
+;;;; A parameter has a kind, its base: :f64, :int, :bool or :enum, or :array
+;;;; for an array parameter (below). Every value travels as an f64. In the
 ;;;; synth an :int or :enum parameter is an i64, converted from the f64 by
 ;;;; the D2 conversion of types.lisp (truncated toward zero, saturated, NaN
 ;;;; 0): a :convert node, block rate like the parameter. A :bool is the f64
@@ -25,6 +25,18 @@
 ;;;; and (id :param index name default min max kind) for the other kinds
 ;;;; (min and max -inf and +inf without a range), so an untyped parameter's
 ;;;; node is what it was.
+;;;;
+;;;; An array parameter, (name :type (array :max n [:element e]) [:default
+;;;; #(...)]), holds up to N values (1 to MAX-ARRAY-LENGTH), f64 or of the
+;;;; integer type E; its current length is the length of the vector last
+;;;; sent (#() without a default). Its :param node is (id :param index name
+;;;; e0 -inf +inf :array n e defaults), E0 the default's first element (0
+;;;; when it is empty: Param_Desc.default_value) and DEFAULTS its elements
+;;;; as doubles, which LOAD writes into the initial state image. Its name
+;;;; stands for an ARRAY-VALUE (graph.lisp) of (:param-elt index k) nodes,
+;;;; converted to E when E is an integer type, and a (:param-len index)
+;;;; node, the current length (i64); the synth keeps the elements at or past
+;;;; it at 0.
 ;;;;
 ;;;; The parameter types buffer and bus wait for plan 3c, which creates
 ;;;; buffers and buses: using them is a compile error naming that plan.
@@ -68,6 +80,74 @@ strings); calls FAIL with a format control and arguments otherwise."
 anything else), for the SINGLE-FLOAT-LITERAL warning."
   (remove-if-not (lambda (x) (typep x 'single-float))
                  (cons default (and (proper-list-p range) range))))
+
+(defconstant +max-array-length+ 64
+  "The largest :max of an array parameter or array ugen input (abi.MAX_ARRAY_LENGTH).")
+
+(defun array-type-spec-p (type)
+  "True when the parameter :type TYPE is an array type, (array ...): a list
+whose first element is a symbol named ARRAY."
+  (and (consp type) (symbolp (first type)) (string= (symbol-name (first type)) "ARRAY")))
+
+(defun parse-array-type (type fail &key (elements t))
+  "The array type TYPE, (array :max n [:element e]), checked: (values n e),
+N from 1 to +MAX-ARRAY-LENGTH+, E :f64 (the default) or an integer element
+type. ELEMENTS NIL refuses :element (a ugen input's elements are f64). FAIL
+signals the error."
+  (unless (and (proper-list-p type) (evenp (length (rest type)))
+               (loop for (k) on (rest type) by #'cddr
+                     always (member k (if elements '(:max :element) '(:max)))))
+    (funcall fail "An array type is (array :max n~:[~; [:element type]~]), not ~S." elements type))
+  (destructuring-bind (&key (max nil max-p) (element :f64)) (rest type)
+    (unless max-p
+      (funcall fail "An array type needs :MAX, its most elements, as in (array :max 16), not ~S." type))
+    (unless (typep max `(integer 1 ,+max-array-length+))
+      (funcall fail "The :MAX of an array must be an integer from 1 to ~D, not ~S."
+               +max-array-length+ max))
+    (let ((e (element-named element)))
+      (unless e
+        (funcall fail "The :ELEMENT of an array must be f64 or an integer type (i8, i16, i32, ~
+                       i64, u8, u16, u32, u64), not ~S." element))
+      (values max e))))
+
+(defun normalize-array-default (default default-p max element fail)
+  "An array parameter's DEFAULT checked: a vector of at most MAX reals (#()
+without one), doubles for ELEMENT :f64, integers that fit ELEMENT otherwise."
+  (cond ((not default-p) (vector))
+        ((not (and (vectorp default) (not (stringp default))))
+         (funcall fail "The default of an array must be a vector, as in #(400 800), not ~S." default))
+        ((> (length default) max)
+         (funcall fail "The default ~S has ~D elements; the array holds at most ~D (:max)."
+                  default (length default) max))
+        ((eq element :f64)
+         (map 'vector (lambda (x)
+                        (unless (realp x)
+                          (funcall fail "The elements of an array's default must be numbers, not ~S." x))
+                        (handler-case (real-to-double x)
+                          (arithmetic-error ()
+                            (funcall fail "The default element ~S does not fit in a double-float." x))))
+              default))
+        (t
+         (map 'vector (lambda (x)
+                        (unless (and (integerp x) (<= (element-min element) x (element-max element)))
+                          (funcall fail "The elements of an array of ~(~A~) must be integers from ~D ~
+                                         to ~D, not ~S."
+                                   element (element-min element) (element-max element) x))
+                        x)
+              default))))
+
+(defun parse-array-param (name type default default-p range-p curve units description fail)
+  "The parsed array parameter NAME (see PARSE-PARAM and the file comment)."
+  (when range-p
+    (funcall fail "an array takes no :RANGE."))
+  (multiple-value-bind (max element) (parse-array-type type fail)
+    (let ((default (normalize-array-default default default-p max element fail)))
+      (check-param-metadata curve units description fail)
+      (list name
+            (if (plusp (length default)) (coerce (aref default 0) 'double-float) 0d0)
+            (list :kind :array :type nil :default default :range nil :curve curve :units units
+                  :description description :members nil :convert nil
+                  :max max :element element)))))
 
 (defun base-kind (base)
   "The kind of the base BASE (:f64, :int, :bool or :enum), or NIL if BASE is
@@ -285,7 +365,9 @@ the other kinds), the range in doubles, :convert a ugen's symbol or NIL."
         ;; (name default): an f64 without a range.
         ((and (= (length p) 2) (not (keywordp (second p))))
          (unless (realp (second p))
-           (compile-error p "The default of parameter ~S must be a number, not ~S." name (second p)))
+           (compile-error p "The default of parameter ~S must be a number, not ~S.~:[~; An array ~
+                             parameter is written (~(~A~) :type (array :max n) :default #(...)).~]"
+                          name (second p) (vectorp (second p)) name))
          (let ((default (literal-double (second p) p)))
            (list name default (list :kind :f64 :type nil :default default :range nil :curve nil
                                     :units nil :description nil :members nil :convert nil))))
@@ -308,6 +390,17 @@ the other kinds), the range in doubles, :convert a ugen's symbol or NIL."
              ;; Single floats warn as DEFSYNTH literals do (BUILD-GRAPH).
              (dolist (x (single-float-values (and default-p default) (and range-p range)))
                (push x *single-floats*))
+             (when (and type-p (array-type-spec-p type))
+               (when (vectorp default)
+                 (loop for x across default
+                       when (typep x 'single-float) do (push x *single-floats*)))
+               (return-from parse-param
+                 (parse-array-param name type default default-p range-p curve units description
+                                    #'fail)))
+             (when (and default-p (vectorp default) (not (stringp default)))
+               (fail "the default ~S is a vector, but the parameter is not an array; an array ~
+                      parameter is written (~(~A~) :type (array :max n) :default #(...))."
+                     default name))
              (multiple-value-bind (ptype kind members)
                  (if type-p (param-spec-type type #'fail) (values nil :f64 nil))
                (let* ((range (if range-p
@@ -347,7 +440,11 @@ or the parameter's), then the kind when it is not :f64."
   (let ((kind (getf info :kind))
         (range (or range (getf info :range))))
     (append (list index name default)
-            (cond ((not (eq kind :f64))
+            (cond ((eq kind :array)
+                   (list sb-ext:double-float-negative-infinity sb-ext:double-float-positive-infinity
+                         :array (getf info :max) (getf info :element)
+                         (map 'list (lambda (x) (coerce x 'double-float)) (getf info :default))))
+                  ((not (eq kind :f64))
                    (append (or range (list sb-ext:double-float-negative-infinity
                                            sb-ext:double-float-positive-infinity))
                            (list kind)))
@@ -356,7 +453,17 @@ or the parameter's), then the kind when it is not :f64."
 (defun param-value-node (graph id info form)
   "The value a parameter's name stands for in the body, its :param node
 being ID: an i64 for :int and :enum (the D2 conversion), then the type's
-:convert ugen applied to it, if any."
+:convert ugen applied to it, if any; for an :array an ARRAY-VALUE (see the
+file comment)."
+  (when (eq (getf info :kind) :array)
+    (let ((index (third (graph-node graph id)))
+          (element (getf info :element)))
+      (return-from param-value-node
+        (make-array-value
+         (loop for k below (getf info :max)
+               collect (convert-node graph (add-node graph :param-elt (list index k)) element))
+         (add-node graph :param-len (list index))
+         (getf info :max) element nil))))
   (let* ((kind (getf info :kind))
          (value (if (member kind '(:int :enum)) (convert-node graph id :i64) id))
          (convert (getf info :convert)))

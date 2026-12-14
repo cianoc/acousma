@@ -80,6 +80,9 @@ runs when the parameter changes, not every sample. The engine gets each
 parameter's kind, range and default; the rest is kept in Lisp
 (SYNTHDEF-PARAM-INFO). PLAY and SET-PARAM check values by kind
 (PARAM-TYPE-ERROR). A buffer or bus type is a compile error until plan 3c.
+An array parameter, (name :type (array :max n [:element type]) :default
+#(...)), holds up to N (1 to 64) values, f64 or of an integer type; its
+current length is the length of the vector last sent.
 The BODY forms are
 (OUT bus signal), BUS a literal integer: the signal's channels go to
 consecutive channels from BUS. Signals are numbers, parameter names,
@@ -133,6 +136,14 @@ or channel I of a flat one; (mix signal) sums the channels left to right;
 the channels across two, as SuperCollider's Splay.ar. OUT takes a flat
 signal only.
 
+Arrays: a vector literal #(400 800 1200) is one constant array and never
+expands; so is an array parameter's name. An array is taken only by LET
+and LET* bindings, (aref a i) (I an integer literal or integer value,
+clamped to [0, length - 1]; 0 for an empty array), (length a) (an i64),
+(channels a) (a flat signal of its maximum's channels, 0 past the current
+length) and ugen inputs declared :type (array :max n); anywhere else it
+is a compile error.
+
 The definition is compiled to the graph IR when the DEFSYNTH form is
 evaluated (anything else in the body is a SYNTH-COMPILE-ERROR then);
 BUILD-SYNTHDEF turns it into a library. Single-float literals are converted
@@ -163,7 +174,11 @@ Examples:
 => ((\"freq\" 440.0d0) (\"level\" -12.0d0) (\"pan\" 0.0d0))
 (handler-case (defsynth doc-sampler ((buf :type buffer)) (out 0 buf))
   (synth-compile-error (c) (synth-compile-error-message c)))
-=> \"Parameter BUF: buffer parameters arrive with plan 3c (buffers and buses are created there).\""
+=> \"Parameter BUF: buffer parameters arrive with plan 3c (buffers and buses are created there).\"
+(defsynth doc-chord ((freqs :type (array :max 4) :default #(220 330)))
+  (out 0 (list (aref freqs 1) (length freqs))))
+(synthdef-num-outputs 'doc-chord)
+=> 2"
   `(define-synthdef ',name ',params ',body))
 
 (defun synthdef-ir (name)
@@ -192,13 +207,16 @@ Examples:
 (defun synthdef-param-info (name)
   "Returns synthdef NAME's parameters in index order, each a plist (:name
 :index :kind :type :default :range :curve :units :description), with
-:members too for an :enum. NAME is the library's parameter name (a lowercase
-string); KIND is :f64, :int, :bool or :enum; TYPE is the parameter type's
-symbol (see DEFPARAM-TYPE), or NIL; DEFAULT is a double-float for :f64, an
-integer for :int, T or NIL for :bool and the member for :enum; RANGE is (lo
-hi) in double-floats or NIL ((0 1) for :bool, (0 n-1) for an :enum of n
-members, which are sent as their indices). CURVE, UNITS and DESCRIPTION are
-the metadata that stays in Lisp.
+:members too for an :enum, and :max and :element for an :array. NAME is the
+library's parameter name (a lowercase string); KIND is :f64, :int, :bool,
+:enum or :array; TYPE is the parameter type's symbol (see DEFPARAM-TYPE), or
+NIL; DEFAULT is a double-float for :f64, an integer for :int, T or NIL for
+:bool, the member for :enum and a vector for :array (doubles, or integers
+for an integer element type); RANGE is (lo hi) in double-floats or NIL ((0
+1) for :bool, (0 n-1) for an :enum of n members, which are sent as their
+indices; NIL for :array). MAX is an array's most elements and ELEMENT its
+element type (:f64, or an integer type such as :i32). CURVE, UNITS and
+DESCRIPTION are the metadata that stays in Lisp.
 
 Examples:
 (defsynth doc-pad ((freq :type freq) (level :type db :default -12) (wave :type (:enum :sine :saw)))
@@ -208,16 +226,22 @@ Examples:
 (first (synthdef-param-info 'doc-pad))
 => (:NAME \"freq\" :INDEX 0 :KIND :F64 :TYPE NAMI::FREQ :DEFAULT 440.0d0 :RANGE (20.0d0 20000.0d0) :CURVE :EXP :UNITS \"Hz\" :DESCRIPTION NIL)
 (getf (third (synthdef-param-info 'doc-pad)) :members)
-=> (:SINE :SAW)"
+=> (:SINE :SAW)
+(defsynth doc-chord ((freqs :type (array :max 16) :default #(400 800 1200)))
+  (out 0 (* 1/4 (mix (sin-osc (channels freqs))))))
+(first (synthdef-param-info 'doc-chord))
+=> (:NAME \"freqs\" :INDEX 0 :KIND :ARRAY :TYPE NIL :DEFAULT #(400.0d0 800.0d0 1200.0d0) :RANGE NIL :CURVE NIL :UNITS NIL :DESCRIPTION NIL :MAX 16 :ELEMENT :F64)"
   (loop for (symbol nil info) in (%synthdef-params (find-synthdef name))
         for index from 0
         collect (append (list :name (string-downcase (symbol-name symbol)) :index index
                               :kind (getf info :kind) :type (getf info :type)
-                              :default (getf info :default) :range (getf info :range)
+                              :default (let ((d (getf info :default))) (if (vectorp d) (copy-seq d) d))
+                              :range (getf info :range)
                               :curve (getf info :curve) :units (getf info :units)
                               :description (getf info :description))
-                        (and (eq (getf info :kind) :enum)
-                             (list :members (getf info :members))))))
+                        (case (getf info :kind)
+                          (:enum (list :members (getf info :members)))
+                          (:array (list :max (getf info :max) :element (getf info :element)))))))
 
 (defun synthdef-num-outputs (name)
   "Returns the number of output channels of synthdef NAME: the widths of its

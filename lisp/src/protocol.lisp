@@ -1,6 +1,6 @@
 (in-package #:nami)
 
-;;;; Wire protocol v5, the Lisp side of engine/core/protocol.odin, which it
+;;;; Wire protocol v6, the Lisp side of engine/core/protocol.odin, which it
 ;;;; must match byte for byte.
 ;;;;
 ;;;; Little-endian, packed (no alignment). Header, 16 bytes: size u32 (whole
@@ -10,13 +10,16 @@
 ;;;; equal the length, every field must fit and the payload must be consumed
 ;;;; exactly; anything else signals MALFORMED-MESSAGE.
 
-(defconstant +protocol-version+ 5
+(defconstant +protocol-version+ 6
   "The version of the wire protocol this client speaks. BOOT sends it in
-HELLO, and the engine refuses a client whose version differs from its own.
+HELLO, and the engine refuses a client whose version differs from its own
+(an ENGINE-ERROR of kind :PROTOCOL-VERSION naming both). Version 6 (array
+parameters) gave each parameter of NEW_NODE and SET_PARAM a count of
+values.
 
 Examples:
 +protocol-version+
-=> 5")
+=> 6")
 (defconstant +header-size+ 16)
 
 (defparameter *command-types*
@@ -120,6 +123,25 @@ else its UTF-8 octets. Signals an error if that is over 65535 bytes."
       (octets (replace out w :start1 pos)))
     (+ pos n)))
 
+(defun param-value-count (value)
+  "The count of values VALUE (a real, or a vector of reals) is on the wire."
+  (if (realp value) 1 (length value)))
+
+(defun check-param-value (value)
+  "Signals an error unless VALUE is a real or a vector of at most 65535 reals."
+  (unless (or (realp value)
+              (and (vectorp value) (not (stringp value)) (<= (length value) #xffff)
+                   (every #'realp value)))
+    (error "A parameter value must be a real or a vector of at most 65535 reals, not ~S." value)))
+
+(defun put-param-values (out pos value)
+  "Writes VALUE's count (u16) and its values (f64 each): a real is count 1."
+  (if (realp value)
+      (put-f64 out (put-u16 out pos 1) value)
+      (let ((pos (put-u16 out pos (length value))))
+        (loop for x across value do (setf pos (put-f64 out pos x)))
+        pos)))
+
 (defun render-format-code (format)
   (case format
     ((0 :f32) 0)
@@ -141,6 +163,9 @@ keyword; FIELDS are, in order:
   8 :status
 
 PARAMS is a flat list of alternating parameter index and value, e.g. (0 220).
+A VALUE (in PARAMS or SET-PARAM) is a real, sent as one value (count 1), or
+a vector of reals, an array parameter's elements, sent as its length (the
+count, at most 65535) and the elements: #(400 800) is count 2, #() count 0.
 TIME is in samples (-1 = as soon as possible). Every f64 field (frac, value)
 accepts any real and is converted to double-float. Conses only the vector
 returned (and the UTF-8 octets of a string with a non-ASCII character).
@@ -151,7 +176,9 @@ Examples:
 (encode-command :status 5)
 => #(16 0 0 0 8 0 0 0 5 0 0 0 0 0 0 0)
 (length (encode-command :set-param 6 1001 -1 0 0 440))
-=> 50"
+=> 52
+(length (encode-command :set-param 6 1001 -1 0 0 #(400 800 1200)))
+=> 68"
   (declare (dynamic-extent fields))
   (let* ((code (command-type-code type))
          (arity (ecase code (1 1) (2 1) (3 5) (4 5) (5 3) (6 3) (7 0) (8 0))))
@@ -170,15 +197,19 @@ Examples:
         (3 (check-type e list)
          (unless (evenp (length e))
            (error "NEW_NODE parameters must alternate index and value: ~S." e))
+         (loop for (nil value) on e by #'cddr do (check-param-value value))
          (setf b (wire-string b)))
+        (4 (check-param-value e))
         (6 (setf b (wire-string b))))
       (let* ((size (+ +header-size+
                       (ecase code
                         (1 4)
                         (2 (+ 2 (loop for entry in a
                                       sum (loop for w in entry sum (wire-string-size w)))))
-                        (3 (+ 8 (wire-string-size b) 8 8 2 (* 10 (floor (length e) 2))))
-                        (4 34)
+                        (3 (+ 8 (wire-string-size b) 8 8 2
+                              (loop for (nil value) on e by #'cddr
+                                    sum (+ 4 (* 8 (param-value-count value))))))
+                        (4 (+ 28 (* 8 (param-value-count e))))
                         (5 24)
                         (6 (+ 8 (wire-string-size b) 1))
                         ((7 8) 0))))
@@ -201,12 +232,12 @@ Examples:
            (setf pos (put-u16 out pos (floor (length e) 2)))
            (loop for (index value) on e by #'cddr
                  do (setf pos (put-u16 out pos index))
-                    (setf pos (put-f64 out pos value))))
+                    (setf pos (put-param-values out pos value))))
           (4 (setf pos (put-u64 out pos a))
            (setf pos (put-i64 out pos b))
            (setf pos (put-f64 out pos c))
            (setf pos (put-u16 out pos d))
-           (setf pos (put-f64 out pos e)))
+           (setf pos (put-param-values out pos e)))
           (5 (setf pos (put-u64 out pos a))
            (setf pos (put-i64 out pos b))
            (setf pos (put-f64 out pos c)))

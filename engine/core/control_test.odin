@@ -118,6 +118,32 @@ load_entries_fail :: proc(t: ^testing.T, h: ^Harness, rid: u64, entries: []Load_
 	return expect_error(t, h, rid, .invalid_argument, 0, loc)
 }
 
+// A SET_PARAM of the one value of a scalar parameter (its bytes in the temp allocator).
+set_cmd :: proc(node_id: u64, index: u16, value: f64, time: i64 = -1) -> Cmd_Set_Param {
+	vs := [1]f64{value}
+	return set_cmd_values(node_id, index, vs[:], time)
+}
+
+// A SET_PARAM of len(values) values (its bytes in the temp allocator).
+set_cmd_values :: proc(node_id: u64, index: u16, values: []f64, time: i64 = -1) -> Cmd_Set_Param {
+	raw := make([]u8, 8 * len(values), context.temp_allocator)
+	put_param_values(raw, values)
+	return {node_id = node_id, time = time, index = index, count = u16(len(values)), values_raw = raw}
+}
+
+// One NEW_NODE parameter entry of a scalar parameter (in the temp allocator).
+scalar_entry :: proc(index: u16, value: f64) -> []u8 {
+	vs := [1]f64{value}
+	return array_entry(index, vs[:])
+}
+
+// One NEW_NODE parameter entry of len(values) values (in the temp allocator).
+array_entry :: proc(index: u16, values: []f64) -> []u8 {
+	raw := make([]u8, param_entry_size(len(values)), context.temp_allocator)
+	put_param_entry(raw, 0, index, values)
+	return raw
+}
+
 new_node :: proc(h: ^Harness, rid: u64, id: u64, def: string, time: i64 = -1) {
 	control_handle_command(&h.c, rid, Cmd_New_Node{node_id = id, def_name = def, time = time})
 }
@@ -149,7 +175,7 @@ test_set_unknown_node :: proc(t: ^testing.T) {
 	harness_init(&h)
 	defer harness_destroy(&h)
 
-	control_handle_command(&h.c, 3, Cmd_Set_Param{node_id = 99, time = -1, index = 0, value = 1})
+	control_handle_command(&h.c, 3, set_cmd(99, 0, 1))
 	expect_error(t, &h, 3, .unknown_node, 99)
 	control_handle_command(&h.c, 4, Cmd_Free_Node{node_id = 99, time = -1})
 	expect_error(t, &h, 4, .unknown_node, 99)
@@ -167,13 +193,11 @@ test_bad_param_index :: proc(t: ^testing.T) {
 
 	new_node(&h, 2, 1, "fixture_level")
 	expect_ok(t, &h, 2)
-	control_handle_command(&h.c, 3, Cmd_Set_Param{node_id = 1, time = -1, index = 7, value = 1})
+	control_handle_command(&h.c, 3, set_cmd(1, 7, 1))
 	expect_error(t, &h, 3, .bad_param, 1)
 
 	// NEW_NODE with an out-of-range parameter index is refused before anything is allocated.
-	raw: [NEW_NODE_PARAM_SIZE]u8
-	put_new_node_param(raw[:], 0, 7, 0.1)
-	control_handle_command(&h.c, 4, Cmd_New_Node{node_id = 2, def_name = "fixture_level", time = -1, count = 1, params_raw = raw[:]})
+	control_handle_command(&h.c, 4, Cmd_New_Node{node_id = 2, def_name = "fixture_level", time = -1, count = 1, params_raw = scalar_entry(7, 0.1)})
 	expect_error(t, &h, 4, .bad_param, 2)
 	testing.expect_value(t, len(h.c.nodes), 1)
 }
@@ -280,7 +304,7 @@ test_new_node_roundtrip :: proc(t: ^testing.T) {
 		if !testing.expectf(t, v == 0.5, "sample %d: got %v, want 0.5", i, v) {break}
 	}
 
-	control_handle_command(&h.c, 3, Cmd_Set_Param{node_id = 1, time = -1, index = 0, value = 0.25})
+	control_handle_command(&h.c, 3, set_cmd(1, 0, 0.25))
 	expect_ok(t, &h, 3)
 	rt_tick(&h.c)
 	testing.expect_value(t, h.c.engine.outputs[0][0], 0.25)
@@ -316,7 +340,7 @@ test_free_node_reclaims :: proc(t: ^testing.T) {
 	cycle(t, &h, 2)
 	testing.expect_value(t, len(tr.allocation_map), live) // the node's memory was freed by control_poll
 	testing.expect_value(t, h.c.nodes_reclaimed, 2)
-	control_handle_command(&h.c, 30, Cmd_Set_Param{node_id = 2, time = -1, index = 0, value = 1})
+	control_handle_command(&h.c, 30, set_cmd(2, 0, 1))
 	expect_error(t, &h, 30, .unknown_node, 2)
 }
 
@@ -357,7 +381,7 @@ test_to_rt_carry :: proc(t: ^testing.T) {
 	// Start + 10 sets; the pending heap holds 4 per block, the rest wait in the ring and the carry.
 	new_node(&h, 2, 1, "fixture_level")
 	for i in 1 ..= 10 {
-		control_handle_command(&h.c, u64(10 + i), Cmd_Set_Param{node_id = 1, time = -1, index = 0, value = f64(i) / 10})
+		control_handle_command(&h.c, u64(10 + i), set_cmd(1, 0, f64(i) / 10))
 		expect_ok(t, &h, u64(10 + i))
 	}
 	want := [3]f64{0.3, 0.7, 1.0} // last value applied in each block
@@ -487,19 +511,17 @@ test_errors_carry_node_name :: proc(t: ^testing.T) {
 	new_node(&h, 4, 2, "b")
 	expect_ok(t, &h, 4)
 
-	control_handle_command(&h.c, 5, Cmd_Set_Param{node_id = 1, time = -1, index = 1, value = 1})
+	control_handle_command(&h.c, 5, set_cmd(1, 1, 1))
 	if msg, ok := expect_error(t, &h, 5, .bad_param, 1); ok {
 		testing.expectf(t, strings.contains(msg, "a@0b41c2"), "message %q does not name a@0b41c2", msg)
 	}
-	control_handle_command(&h.c, 6, Cmd_Set_Param{node_id = 2, time = -1, index = 1, value = 1})
+	control_handle_command(&h.c, 6, set_cmd(2, 1, 1))
 	if msg, ok := expect_error(t, &h, 6, .bad_param, 2); ok {
 		testing.expectf(t, strings.contains(msg, "b@0b41c2"), "message %q does not name b@0b41c2", msg)
 	}
 
 	// NEW_NODE with an out-of-range index names the synthdef the same way.
-	params: [NEW_NODE_PARAM_SIZE]u8
-	put_new_node_param(params[:], 0, 1, 0.5)
-	control_handle_command(&h.c, 7, Cmd_New_Node{node_id = 3, def_name = "b", time = -1, count = 1, params_raw = params[:]})
+	control_handle_command(&h.c, 7, Cmd_New_Node{node_id = 3, def_name = "b", time = -1, count = 1, params_raw = scalar_entry(1, 0.5)})
 	if msg, ok := expect_error(t, &h, 7, .bad_param, 3); ok {
 		testing.expectf(t, strings.contains(msg, "b@0b41c2"), "message %q does not name b@0b41c2", msg)
 	}
@@ -527,7 +549,7 @@ test_rebind_keeps_old_version_for_its_nodes :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.c.engine.outputs[0][0], 0.75)
 
 	// Node 1's errors still name the version it started with.
-	control_handle_command(&h.c, 5, Cmd_Set_Param{node_id = 1, time = -1, index = 1, value = 1})
+	control_handle_command(&h.c, 5, set_cmd(1, 1, 1))
 	if msg, ok := expect_error(t, &h, 5, .bad_param, 1); ok {
 		testing.expectf(t, strings.contains(msg, "a@0b41c2"), "message %q does not name a@0b41c2", msg)
 	}
@@ -732,7 +754,7 @@ test_hello :: proc(t: ^testing.T) {
 
 	control_handle_command(&h.c, 8, Cmd_Hello{protocol_version = 99})
 	if msg, eok := expect_error(t, &h, 8, .protocol_version, 0); eok {
-		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "5"), "message %q does not name both versions", msg)
+		testing.expectf(t, strings.contains(msg, "99") && strings.contains(msg, "engine speaks 6"), "message %q does not name both versions", msg)
 	}
 }
 
@@ -887,4 +909,97 @@ test_render_abort :: proc(t: ^testing.T) {
 test_control_rt_fields_on_own_cache_line :: proc(t: ^testing.T) {
 	testing.expect_value(t, offset_of(Control, rt) % 64, 0)
 	testing.expect_value(t, size_of(Control_Rt) % 64, 0)
+}
+
+// LOADs the typed_params fixture (its fifth parameter, freqs, is an array of
+// up to 16) as "tp" and starts node 1 of it.
+@(private = "file")
+start_typed_params :: proc(t: ^testing.T, h: ^Harness) -> bool {
+	if !load_entries(t, h, 1, {{fixture_path("typed_params"), "typed_params", "tp"}}) {return false}
+	new_node(h, 2, 1, "tp")
+	return expect_ok(t, h, 2)
+}
+
+@(test)
+test_array_param_counts :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !start_typed_params(t, &h) {return}
+
+	sixteen: [16]f64
+	seventeen: [17]f64
+	// An array takes 0 to max_length values.
+	control_handle_command(&h.c, 3, set_cmd_values(1, 4, {}))
+	expect_ok(t, &h, 3)
+	control_handle_command(&h.c, 4, set_cmd_values(1, 4, sixteen[:]))
+	expect_ok(t, &h, 4)
+	control_handle_command(&h.c, 5, set_cmd_values(1, 4, seventeen[:]))
+	if msg, ok := expect_error(t, &h, 5, .bad_param, 1); ok {
+		testing.expectf(t, strings.contains(msg, "freqs") && strings.contains(msg, "16"), "message %q", msg)
+	}
+	// A scalar takes exactly one.
+	control_handle_command(&h.c, 6, set_cmd_values(1, 0, {1, 2}))
+	if msg, ok := expect_error(t, &h, 6, .bad_param, 1); ok {
+		testing.expectf(t, strings.contains(msg, "freq") && strings.contains(msg, "not an array"), "message %q", msg)
+	}
+	control_handle_command(&h.c, 7, set_cmd_values(1, 1, {}))
+	expect_error(t, &h, 7, .bad_param, 1)
+
+	// NEW_NODE: the same checks, before anything is allocated.
+	control_handle_command(&h.c, 8, Cmd_New_Node{node_id = 2, def_name = "tp", time = -1, count = 1, params_raw = array_entry(4, seventeen[:])})
+	expect_error(t, &h, 8, .bad_param, 2)
+	control_handle_command(&h.c, 9, Cmd_New_Node{node_id = 3, def_name = "tp", time = -1, count = 1, params_raw = array_entry(2, {0, 1})})
+	expect_error(t, &h, 9, .bad_param, 3)
+	testing.expect_value(t, len(h.c.nodes), 1)
+	raw := make([]u8, param_entry_size(16) + param_entry_size(1), context.temp_allocator)
+	put_param_entry(raw, put_param_entry(raw, 0, 4, sixteen[:]), 1, {64})
+	control_handle_command(&h.c, 10, Cmd_New_Node{node_id = 4, def_name = "tp", time = -1, count = 2, params_raw = raw})
+	expect_ok(t, &h, 10)
+	testing.expect_value(t, len(h.c.nodes), 2)
+	for _ in 0 ..< 3 {
+		rt_tick(&h.c)
+		control_poll(&h.c)
+	}
+}
+
+@(test)
+test_array_set_reaches_rt :: proc(t: ^testing.T) {
+	// A SET_PARAM of an array becomes one Rt_Set carrying every value.
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h)
+	defer harness_destroy(&h)
+	if !start_typed_params(t, &h) {return}
+	control_handle_command(&h.c, 3, set_cmd_values(1, 4, {1, 2, 3}, time = 1000))
+	expect_ok(t, &h, 3)
+	m: Rt_Msg
+	got := 0
+	for {
+		n, ok := ring_read(h.c.to_rt, mem.ptr_to_bytes(&m))
+		if !ok {break}
+		testing.expect_value(t, n, size_of(Rt_Msg))
+		if s, is_set := m.(Rt_Set); is_set {
+			got += 1
+			testing.expect_value(t, s.index, 4)
+			testing.expect_value(t, s.count, 3)
+			testing.expect_value(t, s.values[0], 1.0)
+			testing.expect_value(t, s.values[1], 2.0)
+			testing.expect_value(t, s.values[2], 3.0)
+			testing.expect_value(t, s.time, 1000 - h.c.engine.cfg.output_latency)
+		} else if st, is_start := m.(Rt_Start); is_start {
+			// Put the node back into the engine's hands, as rt_tick would.
+			rt_post(&h.c.engine, st)
+		}
+	}
+	testing.expect_value(t, got, 1)
+	for _ in 0 ..< 3 {
+		rt_tick(&h.c)
+		control_poll(&h.c)
+	}
 }

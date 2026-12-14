@@ -30,6 +30,25 @@ test_event_header_layout :: proc(t: ^testing.T) {
 	testing.expect_value(t, offset_of(abi.Event_Header, node_id), 16)
 }
 
+// EVENT_PARAM's payload (plan 3b, array parameters): count u32 and padding
+// after the header, then count f64 values; header.size = 32 + 8 * count.
+// Start_Args gained counts, appended after values.
+@(test)
+test_param_event_and_start_args_layout :: proc(t: ^testing.T) {
+	testing.expect_value(t, size_of(abi.Param_Event), 32)
+	testing.expect_value(t, offset_of(abi.Param_Event, count), 24)
+	testing.expect_value(t, core.param_event_size(0), 32)
+	testing.expect_value(t, core.param_event_size(1), 40)
+	testing.expect_value(t, core.param_event_size(16), 160)
+	testing.expect_value(t, offset_of(abi.Start_Args, struct_size), 0)
+	testing.expect_value(t, offset_of(abi.Start_Args, count), 8)
+	testing.expect_value(t, offset_of(abi.Start_Args, indices), 16)
+	testing.expect_value(t, offset_of(abi.Start_Args, values), 24)
+	testing.expect_value(t, offset_of(abi.Start_Args, counts), 32)
+	testing.expect_value(t, size_of(abi.Start_Args), 40)
+	testing.expect_value(t, abi.MAX_ARRAY_LENGTH, 64)
+}
+
 // Synth ABI v3: Param_Desc gained kind and max_length (48 bytes, natural alignment).
 @(test)
 test_param_desc_layout :: proc(t: ^testing.T) {

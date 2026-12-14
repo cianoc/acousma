@@ -164,6 +164,7 @@ Examples:
 (defvar *narrow-args* '())              ; ids of the :arg nodes of :expand nil inputs (defugen.lisp)
 (defvar *width-check* nil)              ; a cons whose car is set on a width error, while checking
 (defvar *let-literals* '())             ; (binding . integer): GRAPH-PARAMS entries of LET-bound integer literals
+(defvar *array-allowed* nil)            ; true while compiling a form whose value may be an array (COMPILE-VALUE)
 
 (declaim (ftype function node-element node-operand-ids typed-flat-call unify-operands
                 convert-node value-to-f64 literal-integer literal-integers integer-operator-p
@@ -183,7 +184,7 @@ change with that input's."
                                 (destructuring-bind (op &rest operands) (rest (graph-node graph id))
                                   (case op
                                     (:arg (member id *narrow-args*))
-                                    ((:const :sample-rate :param :input :fb-var) nil)
+                                    ((:const :sample-rate :param :param-elt :param-len :input :fb-var) nil)
                                     (:chan (walk (first operands)))
                                     (t (some #'walk (node-operand-ids op operands)))))))))
                   (value (v) (if (consp v) (some #'value v) (walk v))))
@@ -245,7 +246,7 @@ recorded for the style warning."
   "The width of the node (id OP . OPERANDS), WIDTH-OF giving the width of an
 operand id; NIL for :out."
   (case op
-    ((:const :param :input :sample-rate :chan) 1)
+    ((:const :param :param-elt :param-len :input :sample-rate :chan) 1)
     (:pack (length operands))
     (:fb-var (first operands))
     (:arg (second operands))
@@ -413,19 +414,127 @@ elements of a nested value summed left to right, expanding."
 (defun proper-list-p (x)
   (handler-case (list-length x) (error () nil)))
 
+;;; Arrays (spec, "Arrays"). An array is one value of up to MAX elements
+;;; and a current length: a vector literal #(400 800 1200) (MAX its length,
+;;; every element a constant), an array parameter (params.lisp), or a ugen
+;;; input declared :type (array :max n) (defugen.lisp). It is not a signal:
+;;; it never expands, and only LET (and LET*) bindings, AREF, LENGTH,
+;;; CHANNELS and array ugen inputs take one; anywhere else it is a compile
+;;; error. Its elements at or past the current length are 0.
+;;;
+;;;   (aref a i)    element I, I an integer literal or an integer value,
+;;;                 clamped to [0, length - 1]; 0 when A is empty. A literal
+;;;                 index into a literal array is picked at compile time;
+;;;                 otherwise the index (as i64) is clamped and selects with
+;;;                 a chain of (if (= k j) ...), so nothing is read out of
+;;;                 bounds.
+;;;   (length a)    the current length, an i64
+;;;   (channels a)  a flat value of MAX channels, the elements
+
+(defstruct (array-value (:constructor make-array-value (elements length max element literal-length)))
+  (elements '() :read-only t)           ; MAX width-1 node ids, of type ELEMENT
+  (length nil :read-only t)             ; the node of the current length, i64
+  (max 0 :read-only t)                  ; the most elements
+  (element :f64 :read-only t)           ; :f64 or an integer type
+  (literal-length nil :read-only t))    ; the length when known at compile time (a literal)
+
+(defun literal-array (graph form)
+  "The ARRAY-VALUE of the vector literal FORM: its elements as constants
+(f64, an integer element taking the type of the integer it meets like any
+literal: here f64), its length a constant i64."
+  (let ((elements (loop for x across form
+                        collect (if (realp x)
+                                    (add-node graph :const (list (literal-double x form)))
+                                    (compile-error form "The elements of an array literal must be ~
+                                                         numbers, not ~S." x)))))
+    (make-array-value elements (add-node graph :const (list (length form) :i64))
+                      (length form) :f64 (length form))))
+
+(defun array-error (form)
+  (compile-error form "~S is an array, which is not a signal: take an element with (AREF a i), ~
+                       its length with (LENGTH a) or its elements as channels with (CHANNELS a), ~
+                       or pass it to a ugen input declared :type (array :max n)." form))
+
+(defun compile-value (graph form)
+  "As COMPILE-EXPRESSION, but FORM's value may be an ARRAY-VALUE."
+  (let ((*array-allowed* t))
+    (compile-expression graph form)))
+
+(defun compile-array (graph form operator)
+  "The ARRAY-VALUE of FORM, the array argument of OPERATOR (a string)."
+  (let ((v (compile-value graph form)))
+    (unless (array-value-p v)
+      (compile-error form "~A takes an array (a vector literal such as #(1 2 3), an array ~
+                           parameter or an array input), not ~S." operator form))
+    v))
+
+(defun compile-aref (graph form)
+  "(aref a i): see the comment above."
+  (unless (and (proper-list-p form) (= (length form) 3))
+    (compile-error form "AREF takes 2 arguments (an array and an index), got ~D." (1- (length form))))
+  (let* ((array (compile-array graph (second form) "AREF"))
+         (elements (array-value-elements array))
+         (literal (literal-integer graph (third form))))
+    (cond
+      ((null elements)
+       ;; An empty literal: 0. (Its index is still checked.)
+       (unless literal (compile-aref-index graph form))
+       (const-node graph 0d0))
+      ((and literal (array-value-literal-length array))
+       (nth (max 0 (min literal (1- (array-value-literal-length array)))) elements))
+      ((null (rest elements)) (unless literal (compile-aref-index graph form)) (first elements))
+      (t
+       (let* ((index (if literal
+                         (integer-literal-node graph form
+                                               (max (element-min :i64) (min literal (element-max :i64)))
+                                               :i64)
+                         (compile-aref-index graph form)))
+              (zero (add-node graph :const (list 0 :i64)))
+              (one (add-node graph :const (list 1 :i64)))
+              (hi (add-node graph :- (list (array-value-length array) one)))
+              (k (add-node graph :max (list zero (add-node graph :min (list index hi))))))
+         (let ((value (car (last elements))))
+           (loop for j from (- (length elements) 2) downto 0
+                 for e = (nth j elements)
+                 do (setf value (typed-flat-call graph form :if
+                                                 (list (add-node graph := (list k (add-node graph :const (list j :i64))))
+                                                       e value)
+                                                 '(nil nil nil))))
+           value))))))
+
+(defun compile-aref-index (graph form)
+  "The index of (aref a i), not a literal: one channel of an integer type,
+as an i64."
+  (let ((index (compile-expression graph (third form))))
+    (unless (flat-width-1-p graph index)
+      (compile-error form "The index of AREF must be one channel, not ~S." (third form)))
+    (unless (integer-element-p (graph-element graph index))
+      (compile-error form "The index of AREF must be an integer (a literal, or a value such as ~
+                           (i32 x)), not the f64 ~S." (third form)))
+    (convert-node graph index :i64)))
+
 (defun compile-expression (graph form)
   "Adds FORM's nodes to GRAPH; returns its value: a node id, or a nested
-value (a list of values; see the file comment). SETF is allowed in FORM
-itself only when *STATEMENT* is true (and then in the body of a LET there),
-never in its arguments."
+value (a list of values; see the file comment), or an ARRAY-VALUE when
+*ARRAY-ALLOWED* is true (COMPILE-VALUE). SETF is allowed in FORM itself
+only when *STATEMENT* is true (and then in the body of a LET there), never
+in its arguments; an array likewise only in FORM itself (and the last form
+of a LET body there)."
   (let ((statement *statement*)
-        (*statement* nil))
-    (compile-form graph form statement)))
+        (allowed *array-allowed*)
+        (*statement* nil)
+        (*array-allowed* nil))
+    (let ((value (compile-form graph form statement allowed)))
+      (when (and (array-value-p value) (not allowed))
+        (array-error form))
+      value)))
 
-(defun compile-form (graph form statement)
+(defun compile-form (graph form statement &optional array-allowed)
   (cond
     ((realp form)
      (add-node graph :const (list (literal-double form form))))
+    ((and (vectorp form) (not (stringp form)))
+     (literal-array graph form))
     ((and (symbolp form) form (not (eq form t)) (not (keywordp form)))
      (let ((p (assoc form (graph-params graph))))
        (cond (p (binding-value (cdr p)))
@@ -468,7 +577,20 @@ never in its arguments."
                     literals (list 1 (first literals))))
             (apply-op graph :/ values :form form :literals literals)))
          ((or (string= name "LET") (string= name "LET*"))
-          (compile-let graph form (string= name "LET*") statement))
+          (compile-let graph form (string= name "LET*") statement array-allowed))
+         ((string= name "AREF")
+          (compile-aref graph form))
+         ((string= name "LENGTH")
+          (unless (= (length args) 1)
+            (compile-error form "LENGTH takes 1 argument, got ~D." (length args)))
+          (array-value-length (compile-array graph (first args) "LENGTH")))
+         ((string= name "CHANNELS")
+          (unless (= (length args) 1)
+            (compile-error form "CHANNELS takes 1 argument, got ~D." (length args)))
+          (let ((array (compile-array graph (first args) "CHANNELS")))
+            (unless (array-value-elements array)
+              (compile-error form "CHANNELS of an empty array has no channels."))
+            (list-value graph (array-value-elements array) :form form)))
          ((string= name "SETF")
           (compile-setf graph form statement))
          ((string= name "STATE")
@@ -644,12 +766,13 @@ with Y as wide as that gives (see below)."
             (compile-error form "The width of FB's value depends on the width of its variable."))
           (add-node graph :fb (list var value)))))))
 
-(defun compile-let (graph form sequential &optional statement)
+(defun compile-let (graph form sequential &optional statement array-allowed)
   "Compiles (let ((name value) ...) body...), or let* when SEQUENTIAL; returns
 the id of the last body form. A variable names the node of its value, so
 no node is created for the binding itself. let values see the names bound
 outside; let* values see the earlier bindings too. The body forms are
-statements (SETF is allowed in them) when STATEMENT is true."
+statements (SETF is allowed in them) when STATEMENT is true. A value may
+be an array; the last body form's may be one when ARRAY-ALLOWED."
   (let ((operator (symbol-name (car form))))
     (unless (and (cdr form) (proper-list-p (second form)))
       (compile-error form "~A needs a list of (name value) bindings." operator))
@@ -668,7 +791,7 @@ statements (SETF is allowed in them) when STATEMENT is true."
       (let ((new '())
             (*let-literals* *let-literals*))
         (dolist (binding (second form))
-          (let* ((id (compile-expression graph (second binding)))
+          (let* ((id (compile-value graph (second binding)))
                  (entry (cons (first binding) id))
                  ;; A variable bound to an integer literal counts as that
                  ;; literal (LITERAL-INTEGER).
@@ -681,7 +804,9 @@ statements (SETF is allowed in them) when STATEMENT is true."
         (dolist (b (reverse new)) (push b (graph-params graph)))
         (let ((last nil))
           (let ((*statement* statement))
-            (dolist (f (cddr form)) (setf last (compile-expression graph f))))
+            (loop for (f . more) on (cddr form)
+                  do (setf last (let ((*array-allowed* (and array-allowed (null more))))
+                                  (compile-expression graph f)))))
           (setf (graph-params graph) outer)
           last)))))
 

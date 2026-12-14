@@ -519,6 +519,14 @@ content hash."
                                                :hash hash :block-size block-size)))
     (emit-descriptor-table stream (list descriptor))))
 
+(defun param-state-ref (node)
+  "Where the :param, :param-elt or :param-len NODE reads its value in the
+state s: s.p[i], or array parameter i's s.a<i>[k] and s.a<i>_len."
+  (ecase (second node)
+    (:param (format nil "s.p[~D]" (third node)))
+    (:param-elt (format nil "s.a~D[~D]" (third node) (fourth node)))
+    (:param-len (format nil "s.a~D_len" (third node)))))
+
 (defun emit-synthdef-body (stream &key name loop-ir num-outputs hash block-size (prefix ""))
   "Writes synthdef NAME's code from its LOOP-IR, package-level names
 starting with PREFIX (a valid Odin identifier start, \"\" for a library of
@@ -533,6 +541,10 @@ library."
          (outs (remove :out ir :key #'second :test-not #'eq))
          (inputs (remove :input ir :key #'second :test-not #'eq))
          (num-params (length params))
+         ;; The array parameters, as (index max): their elements and length
+         ;; are state fields a<index> and a<index>_len.
+         (arrays (loop for p in params
+                       when (eq (nth 7 p) :array) collect (list (third p) (nth 8 p))))
          (num-inputs (if inputs (1+ (reduce #'max inputs :key #'third)) 0))
          (ident (odin-identifier name))
          (update-steps (loop-ir-update-steps lir))
@@ -544,7 +556,7 @@ library."
          (update-ref (lambda (id k)
                        (multiple-value-bind (id k) (resolve-channel lir id k)
                          (let ((node (loop-ir-node lir id)))
-                           (cond ((eq (second node) :param) (format nil "s.p[~D]" (third node)))
+                           (cond ((param-op-p (second node)) (param-state-ref node))
                                  ((eq (aref rates id) :block) (format nil "s.~A" (channel-base lir id k)))
                                  (t (channel-base lir id k)))))))
          (initial-values (loop-ir-state-initial-values lir))
@@ -597,13 +609,15 @@ library."
         (destructuring-bind (index pname default
                              &optional (min sb-ext:double-float-negative-infinity)
                                (max sb-ext:double-float-positive-infinity)
-                               (kind :f64))
+                               (kind :f64) max-length element defaults)
             (cddr p)
-          (declare (ignore index))
-          (out "	{name = ~A, default_value = ~A, min = ~A, max = ~A~@[, kind = abi.~A~]},~%"
+          (declare (ignore index element defaults))
+          (out "	{name = ~A, default_value = ~A, min = ~A, max = ~A~@[, kind = abi.~A~]~@[, max_length = ~D~]},~%"
                (odin-string-literal pname) (odin-f64 default) (odin-f64 min) (odin-f64 max)
                (ecase kind
-                 (:f64 nil) (:int "PARAM_INT") (:bool "PARAM_BOOL") (:enum "PARAM_ENUM")))))
+                 (:f64 nil) (:int "PARAM_INT") (:bool "PARAM_BOOL") (:enum "PARAM_ENUM")
+                 (:array "PARAM_ARRAY"))
+               max-length)))
       (out "}~%~%@(rodata)~%$out_ports := [~D]abi.Port_Desc{~%" (length outs))
       (dolist (o outs)
         (out "	{channels = ~D, bus_param = -1, bus = ~D, mode = abi.PORT_SUM},~%"
@@ -612,6 +626,9 @@ library."
 
       ;; State and shared data
       (out "$State :: struct #align(64) {~%	p: [$NUM_PARAMS]f64,~%")
+      (loop for (index max) in arrays
+            do (out "	a~D: [~D]f64, // array parameter ~D: its elements (0 past its length)~%	a~D_len: i64,~%"
+                    index max index index))
       (dolist (f state-fields) (out "	~A: ~A,~%" f (element-odin-type (loop-ir-field-element lir f))))
       ;; Layout rule: the image is Shared's first field, at offset 0, so the
       ;; harness (ah_state_equals_image) finds it at the start of shared.
@@ -660,6 +677,15 @@ library."
       (dolist (f shared-fields) (out "	sh.~A = ~A~%" f f))
       (when params
         (out "	for i in 0 ..< $NUM_PARAMS {sh.image.p[i] = opaque($params[i].default_value)}~%"))
+      ;; An array parameter's default: its elements and length.
+      (loop for p in params
+            when (eq (nth 7 p) :array)
+              do (let ((index (third p))
+                       (defaults (nth 10 p)))
+                   (loop for x in defaults
+                         for k from 0
+                         do (out "	sh.image.a~D[~D] = opaque(~A)~%" index k (odin-f64 x)))
+                   (out "	sh.image.a~D_len = ~D~%" index (length defaults))))
       (loop for (f id k) in initial-values
             do (out "	sh.image.~A = ~A~%" f (channel-base lir id k)))
       (out "	$update(&sh.image, sh, -1)~%")
@@ -669,17 +695,56 @@ library."
       (out "$reset :: proc \"c\" (state: rawptr, shared: rawptr) {~%	(^$State)(state)^ = (^$Shared)(shared).image~%}~%~%")
       ;; START: the state is the image (PREPARE or RESET ran first).
       (out "$start :: proc \"c\" (state: rawptr, shared: rawptr, args: ^abi.Start_Args) {~%")
-      (when params
-        (out "	s := (^$State)(state)~%")
-        (out "	if args != nil {~%")
-        (out "		for i in 0 ..< args.count {~%")
-        (out "			if idx := int(args.indices[i]); idx < $NUM_PARAMS {s.p[idx] = args.values[i]}~%")
-        (out "		}~%")
-        (out "		for i in 0 ..< $NUM_PARAMS {~%")
-        (out "			if transmute(u64)s.p[i] != transmute(u64)$params[i].default_value {$update(s, (^$Shared)(shared), i)}~%")
-        (out "		}~%")
-        (out "	}~%"))
+      (cond
+        ((and params (null arrays))
+         ;; Every parameter is a scalar: one value each (a count other than
+         ;; 1 is refused by the engine), at index i of values.
+         (out "	s := (^$State)(state)~%")
+         (out "	if args != nil {~%")
+         (out "		for i in 0 ..< args.count {~%")
+         (out "			if idx := int(args.indices[i]); idx < $NUM_PARAMS {s.p[idx] = args.values[i]}~%")
+         (out "		}~%")
+         (out "		for i in 0 ..< $NUM_PARAMS {~%")
+         (out "			if transmute(u64)s.p[i] != transmute(u64)$params[i].default_value {$update(s, (^$Shared)(shared), i)}~%")
+         (out "		}~%")
+         (out "	}~%"))
+        (params
+         ;; Parameter i has counts[i] values, back to back in values; a
+         ;; host whose Start_Args has no counts (struct_size) sends one each.
+         (out "	s := (^$State)(state)~%")
+         (out "	sh := (^$Shared)(shared)~%")
+         (out "	if args != nil {~%")
+         (out "		counts: [^]u16 = nil~%")
+         (out "		if int(args.struct_size) >= int(offset_of(abi.Start_Args, counts)) + size_of(rawptr) {counts = args.counts}~%")
+         (out "		at := 0~%")
+         (out "		for i in 0 ..< args.count {~%")
+         (out "			n := int(counts[i]) if counts != nil else 1~%")
+         (out "			$set_param(s, int(args.indices[i]), args.values[at:], n)~%")
+         (out "			at += n~%")
+         (out "		}~%")
+         (out "		for i in 0 ..< $NUM_PARAMS {~%")
+         (out "			if transmute(u64)s.p[i] != transmute(u64)$params[i].default_value {$update(s, sh, i)}~%")
+         (out "		}~%")
+         (loop for (index max) in arrays
+               do (out "		if s.a~D_len != sh.image.a~D_len || transmute([~D]u64)s.a~D != transmute([~D]u64)sh.image.a~D {$update(s, sh, ~D)}~%"
+                       index index max index max index index))
+         (out "	}~%")))
       (out "}~%~%")
+      (when arrays
+        ;; Sets parameter idx from n values: an array takes up to its max,
+        ;; the rest of its elements 0; a scalar takes exactly one.
+        (out "$set_param :: #force_inline proc \"contextless\" (s: ^$State, idx: int, v: [^]f64, n: int) {~%")
+        (out "	switch idx {~%")
+        (loop for (index max) in arrays
+              do (out "	case ~D:~%" index)
+                 (out "		m := min(n, ~D)~%" max)
+                 (out "		for k in 0 ..< m {s.a~D[k] = v[k]}~%" index)
+                 (out "		for k in m ..< ~D {s.a~D[k] = 0}~%" max index)
+                 (out "		s.a~D_len = i64(m)~%" index))
+        (out "	case:~%")
+        (out "		if idx < $NUM_PARAMS && n == 1 {s.p[idx] = v[0]}~%")
+        (out "	}~%")
+        (out "}~%~%"))
 
       ;; UPDATE: block values, held in the state.
       (out "// Recomputes what depends on parameter `changed` (-1: everything).~%")
@@ -709,8 +774,8 @@ library."
           (ecase (aref rates i)
             (:constant (out "	n~D := $c~D~%" i i))
             (:init (dolist (f (node-channel-bases lir i)) (out "	~A := sh.~A~%" f f)))
-            (:block (if (eq (second node) :param)
-                        (out "	n~D := s.p[~D]~%" i (third node))
+            (:block (if (param-op-p (second node))
+                        (out "	n~D := ~A~%" i (param-state-ref node))
                         (dolist (f (node-channel-bases lir i)) (out "	~A := s.~A~%" f f))))
             (:sample))))
       (let* ((regions (loop-ir-regions lir))
@@ -795,11 +860,17 @@ library."
         (out "	ev := ctx.events~%")
         (out "	for _ in 0 ..< ctx.num_events {~%")
         (out "		h := (^abi.Event_Header)(ev)~%")
-        (out "		if h.type == abi.EVENT_PARAM && int(h.port) < $NUM_PARAMS {~%")
+        ;; An EVENT_PARAM's values follow its Param_Event (count of them).
+        (out "		pe := (^abi.Param_Event)(ev)~%")
+        (if arrays
+            (out "		if h.type == abi.EVENT_PARAM && int(h.port) < $NUM_PARAMS {~%")
+            (out "		if h.type == abi.EVENT_PARAM && int(h.port) < $NUM_PARAMS && pe.count == 1 {~%"))
         (out "			off := clamp(int(h.offset), pos, end)~%")
         (out "			$segment(s, sh, ctx, pos, off)~%")
         (out "			pos = off~%")
-        (out "			s.p[h.port] = (^f64)(rawptr(uintptr(ev) + size_of(abi.Event_Header)))^~%")
+        (if arrays
+            (out "			$set_param(s, int(h.port), abi.param_event_values(pe), int(pe.count))~%")
+            (out "			s.p[h.port] = abi.param_event_values(pe)[0]~%"))
         (out "			$update(s, sh, int(h.port))~%")
         (out "		}~%")
         (out "		ev = ev[h.size:]~%")

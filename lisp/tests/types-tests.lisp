@@ -738,64 +738,69 @@ without SIMD."
 
 (defparameter *f64-pins*
   '(("TEST-TONE" "973186a8a1e7c2cf00af0197b8e9da09a67260e16b4b0ef006de749e3073b260"
-     "5007e18124f5963c1384b18422b895c83c2ee9d8e05d56a8b7d3c4cfe2bd6263"
-     "5007e18124f5963c1384b18422b895c83c2ee9d8e05d56a8b7d3c4cfe2bd6263")
+     "dc80aa0519d1091fe860a58e49ec153b9c382485c23b60d9a1d4513b5d38c580"
+     "dc80aa0519d1091fe860a58e49ec153b9c382485c23b60d9a1d4513b5d38c580")
     ("PIN-FB-STEREO" "dde25adad787b903d8b43dad6d8856b013957f6201cbccb4c0b2b63a5e42c6e2"
      "f7450c10f861962d5425a564032a8a0a1f5c8c531270cd28ff70500c0ed8faf1"
      "158f687b4ca52d64f94cca5fbad2b6a3380eee22a50cccf0b6a32c7e35be374a")
     ("PIN-SPLAY" "1856409ce664d8d933974a0d2069c970e3d02147476783f308965a47f45edd18"
-     "aa5175997ddf75067c633aded39dd6f1c6f4d5e50747f3a38f65e6040c3edbc8"
-     "cfa7d6fdce0cf5ee73ce7caacaf206334c64acaa52efe85b993f34f2d7ca15c2")
+     "40eb2be66f2803ec0a4e2b8e02b714bc6c0f2246a5c1fa9152815c08b1c2c77e"
+     "8fe38fe0e4b592ad99e0c137c86b257b73d911baa59da1b831dc25f9d983aaa5")
     ("PIN-VECTOR" "248949557624113beba8c52a45c6685326e91e88db8449ad70d19c78c0450e9d"
-     "b0fc91b80467bb75ff05dd119406a3e67aaf1ce8ae96b6b6141ceb8586b2212e"
-     "10f3d653cc41b9192a9dd9648f569c84d69ad71d7290973e61acbb59dba6a2f1")
+     "f99f20d497ef2f6e2c5da147ddd47eb354e943fa4fd74eb938a6e33b28bd39a7"
+     "9a9d7717fc115f95bac88145c86ff823d868f8b0fe42072e3a5eef15e12aae7b")
     ("PIN-WIDE" "3b10ece9c9a7bd2912469fea1aea3fba0e659c5b0ad037d3ccaf50d9ad32cd40"
-     "093601875fcbb195537fb2ed3fe0cb23c80a8a34f2d47668ece7353d1379c944"
-     "a5a5d0b6a7aef143c491954a18b9deb08443722d831b885da8f34602051468f2")
+     "dc83eb884f40b1717282d1ee5fa55c0cb9effee4f0ba556c0ca14e60aaa7a17a"
+     "828d7ff131e14998bd374c7f82d2971e6382feb4aeef842526461d7a34d84484")
     ("UGEN-TEST/SAW" "b89d9912893f3f19e9c47e831453553e143dd00527d809a71e8b80f4bfd882c9"
-     "af33bdd52db14031c1fd98dcfd173f40e7014789f10fc4909a84a400d9e7fe3b"
-     "af33bdd52db14031c1fd98dcfd173f40e7014789f10fc4909a84a400d9e7fe3b")
+     "6befd5c2660eda5826d4f6e0a4361c9dfd6ac219ddda5f2f7e9bc053037d1966"
+     "6befd5c2660eda5826d4f6e0a4361c9dfd6ac219ddda5f2f7e9bc053037d1966")
     ("UGEN-TEST/SAW/3" "000b2eb272c8a59b9e7c96515271d1bbc56dc8b618788b6d14ee2708ed55562b"
-     "c3d5213eb9b9b89f7db9a3760c4a9a56838810f8a8b8d049f85bda24ecbff77f"
-     "01802b21889c477d4f2154f80c1327e75b8bd76cb2870ea3690effb80a20f62e")
+     "854c89563ed1bb054178e1788901553a702700576dc55e42d07f074cf95cde8e"
+     "9a0e6cb2cf0c565a66d9d24f7ab0450d32112f435fb275f534475a1e54114d7f")
     ("UGEN-TEST/SIN-OSC" "cf8b4be9ed9f7a33ee4918dfa5c87536ef71b29c638d5a990d1a45f30e267c0d"
-     "ba7539a7c8b09d669be93937a0f4ccb67da7d4e4d826fe291814aee540ffaacb"
-     "ba7539a7c8b09d669be93937a0f4ccb67da7d4e4d826fe291814aee540ffaacb")
+     "9fe66cd20eede1a2490373d4ccb25740bccb6e43b6df2b6c436521d2496ade33"
+     "9fe66cd20eede1a2490373d4ccb25740bccb6e43b6df2b6c436521d2496ade33")
     ("UGEN-TEST/SIN-OSC/3" "63ebdbde073dbc5fb6e6a04ad3ee2a61b58c1106c2b3ca2c42fba27e32ffdca7"
-     "5c2a62e785cdab8e9df26fd99bc49f0149390ecac8347887ad16ed5dfaf9d223"
-     "d91713311c391eb8b75704303baaadc64b8ff3455d4ecbb9dc276a0c9d1cf8bb")
+     "229470bf5ab350bb2c207e46420e5a1a6b8f2d1c60501801adbb37186ed012c7"
+     "0f04b1941ba45498903581287ab1405e8baa569af0ebb9a236e00f8e8111bb45")
     ("UGEN-TEST/PULSE" "9082d1b8aef4459330d2805da0544e94469f65a123243ae1be1e4c54330eadbe"
-     "9453ab1d73841746bcafbd58fbd98215b09fa4c81294f00726d35fd6cc2a2e02"
-     "9453ab1d73841746bcafbd58fbd98215b09fa4c81294f00726d35fd6cc2a2e02")
+     "6653f2ded35c0fe9de8c1e09e778ded036599ba71b080de8f69267412d0047de"
+     "6653f2ded35c0fe9de8c1e09e778ded036599ba71b080de8f69267412d0047de")
     ("UGEN-TEST/PULSE/3" "3099aaed244a0d84fc909f9d0dffdc73588a86dae5afdde4b1e704b7c8e7c8ee"
-     "0c5e7b0b63238117c1b15cc3f1395b0822164b825c4038aabf287a7325edaa7b"
-     "f1396a7a93f8dfceebd0d4a72ca0947226f4b47ee4d4520a75b565151a94d166")
+     "808149a21d6d6162b6abed3cc8597f02f2ff5277bbf72fc15b6b3175b9e6bd70"
+     "8e23d9572eb3862f1f127e7324652a6e3deffcf3c54151f3700f8e7c488ef40e")
     ("UGEN-TEST/LPF" "6496a33bbdd9cde202ead568beb20f239d00ed00918f674f406b7798f9e4d7f1"
-     "c871a72ec818469e126862d53e57899f2ad83cf8bf47b13127af558ea61824fe"
-     "c871a72ec818469e126862d53e57899f2ad83cf8bf47b13127af558ea61824fe")
+     "4962ce3bbd0d5c9579234862ac349ca71a14367079b556f15db0b45a6bf21428"
+     "4962ce3bbd0d5c9579234862ac349ca71a14367079b556f15db0b45a6bf21428")
     ("UGEN-TEST/LPF/3" "356736a8140351821e824dc48625f56c8e754d312bdab140ae88bf8fc905d274"
-     "aea10e9fd71b4ea2fd2259c06da09cb081565e799aadcaec330ff7f48c8e4262"
-     "53005fffa10078c355f1c0f32134cdba18552b558cd8fc8751f0d8d42a1aefff")
+     "8d7f19fb06f18e0919f6c7e9c2f8b4c71779da907ea569db1654189ea8e972a1"
+     "648c6a4cfdda7f02c86743d7b9e9b1cbbb3470d2d4408fa2ef66cab175df7a6d")
     ("UGEN-TEST/HPF" "48273c4a76fb4e3ad94dc4106c6313cc63cacbde5e12d82b7e6b9d69538be8df"
-     "095db6ded87314b8b0ee355ac3ebc64e568bb2bb6c209f91319459bdb3eaef89"
-     "095db6ded87314b8b0ee355ac3ebc64e568bb2bb6c209f91319459bdb3eaef89")
+     "e5617db5852c911415dcaf063795904361f6d45b69e90c0f178b684f6ef16f27"
+     "e5617db5852c911415dcaf063795904361f6d45b69e90c0f178b684f6ef16f27")
     ("UGEN-TEST/HPF/3" "a7d8ad1b1e1a044a097095b944077534f6bb1ffc9a014ac1bda1ee8229a80c92"
-     "58767b973ffd73036291a9c0927ada542a00a99d419b10d94bfeb298f798ab2f"
-     "fbb72f28f5908291d53683bda1c7a32a1c01d01b9339e07e5b85807da611fd29")
+     "7e68c835602573dd21a725e6ccb8dd0dc355b86a90a70b9b418b87773e9fc175"
+     "673ceae4e52dda4e386021ae6aa06c72650825076ec9246bc881836ceed95d80")
     ("UGEN-TEST/BPF" "e1d0f49f16daf20e6fd8960ff91206ec23d4dce575ef350238708ddb88cee4ef"
-     "fd9aea1b050d395cdc8776ab39299615a9b3d728639b68352acf843e2ef2e27c"
-     "fd9aea1b050d395cdc8776ab39299615a9b3d728639b68352acf843e2ef2e27c")
+     "0684fae464540dd27169e64721dabe1cfdf7c752acaa91cbe3d0a388fcd23e90"
+     "0684fae464540dd27169e64721dabe1cfdf7c752acaa91cbe3d0a388fcd23e90")
     ("UGEN-TEST/BPF/3" "7e79ed07f81066d9ab9ed4fe0d1e36d806765f41dee63e3f2c79ff22fb9920c1"
-     "98d3f4877bb83b6f33a3096a8c335164742d662ade7e794bad42dbe83896a944"
-     "4d21c50aa3e6e5aeb657b5ddd796167a6c14ac94df17b79649097746e3907dc2")
+     "e9728dfd72a10c9cd28ca7e3de8d26978d1d8b2d437d93abe0dc69632a874e5f"
+     "dc2b3acdbf88d09f295c887a3471c4ccd2996b64c4e3b9e0f91dfc212c62d85b")
     ("UGEN-TEST/ONEPOLE" "15addc8fc009a0f6520f51364ab3d6fb26c53cbd1eb4d9e5d103d31ba6cd4225"
-     "b88d20675d5d041ff3f666dd5da12fa5f8677ace8a935f7232d795d67faa8feb"
-     "b88d20675d5d041ff3f666dd5da12fa5f8677ace8a935f7232d795d67faa8feb")
+     "7ab3f6f9dbbbea0c44a99362384bc79f41e4cfa52074ad6b14b8ca40d59094e6"
+     "7ab3f6f9dbbbea0c44a99362384bc79f41e4cfa52074ad6b14b8ca40d59094e6")
     ("UGEN-TEST/ONEPOLE/3" "422e13bb0f91618b0a0996451d6d3c49cad143a7eedefa548a0fd13f7664e6e3"
-     "8de8dff8a26646ce8c1a9bef48fc7857cb30c252311d6c744dc2b48ccd6744d4"
-     "58fc0a5d8b43cc8c2619487de8d4de1ac71240e29f457bd5797374cbc7bcfcf4"))
+     "789b6735b947a21b1d5920266e02ae080980bed1c4f890e1ffef4e84c3677049"
+     "72a670eed936bcc3a56cdb374c2f9d250fca378adb79d44d447b5f27b348af7c"))
   "F64-PIN of each synthdef of DEFINE-F64-PIN-SYNTHDEFS, recorded with
-compiler 0.17.0 (before numeric types).")
+compiler 0.17.0 (before numeric types). The source digests were recorded
+again for protocol v6 (plan 3b, Task 5), whose EVENT_PARAM payload moved a
+parameter event's value after a count: only PROCESS's reading of a
+parameter event changed (checked by mapping those lines back to the old
+ones, which gave the old digests); the IR digests are the ones recorded
+first.")
 
 (define-test f64-unchanged
   (at::with-scratch-synthdef-cache (cache)
@@ -805,3 +810,102 @@ compiler 0.17.0 (before numeric types).")
       (loop for name in names
             for want in *f64-pins*
             do (is equal want (f64-pin name) "~A changed" (symbol-name name))))))
+
+;;; Arrays (docs/spec.md, "Arrays"; plan 3b D3): a vector literal is one
+;;; constant array and never expands; AREF clamps its index; LENGTH is i64;
+;;; CHANNELS is a flat value of the maximum's channels. A ugen input not
+;;; declared :type (array ...) refuses an array; one declared so takes it whole.
+
+(define-test array-literal-no-expand
+  (at::with-scratch-synthdef-cache (cache)
+    (flet ((run (body &optional (frames 2))
+             (nami::define-synthdef 'arr '() body :internal t)
+             (loop for simd in '(t nil)
+                   collect (mapcar (lambda (v) (aref v 0))
+                                   (am:run-synthdef 'arr :frames frames :simd simd)))))
+      ;; A literal index is clamped to [0, length - 1].
+      (is equal '((3d0) (3d0)) (run '((out 0 (aref #(1 2 3) 5)))))
+      (is equal '((1d0) (1d0)) (run '((out 0 (aref #(1 2 3) -1)))))
+      (is equal '((2d0) (2d0)) (run '((out 0 (aref #(1 2 3) 1)))))
+      ;; An empty array gives 0.
+      (is equal '((0d0) (0d0)) (run '((out 0 (aref #() 2)))))
+      ;; LENGTH is an i64 (shown here as f64 at OUT); CHANNELS a flat value.
+      (is equal '((3d0) (3d0)) (run '((out 0 (length #(4 5 6))))))
+      (is equal '((4d0 5d0 6d0) (4d0 5d0 6d0)) (run '((out 0 (channels #(4 5 6))))))
+      ;; Bound by LET, an array is still one value; a list still expands.
+      (is equal '((6d0 3d0) (6d0 3d0))
+          (run '((out 0 (let ((a #(4 5 6))) (list (aref a 9) (length a)))))))
+      (is equal '((4d0 8d0) (4d0 8d0)) (run '((out 0 (* (list 1 2) (aref #(4 5 6) 0))))))
+      ;; An integer index computed at run time (an i64 counter) is clamped too.
+      (unwind-protect
+           (progn
+             (nami::register-ugen 'arr-counter '()
+                                  '((state (n -1 :type i64))
+                                    (let ((y n)) (setf n (+ n 1)) y)))
+             (is equal '((10d0 10d0 20d0 30d0 30d0) (10d0 10d0 20d0 30d0 30d0))
+                 (loop for simd in '(t nil)
+                       collect (progn
+                                 (nami::define-synthdef 'arr '()
+                                   '((out 0 (list (aref #(10 20 30) (arr-counter)))))
+                                   :internal t)
+                                 (coerce (first (am:run-synthdef 'arr :frames 5 :simd simd)) 'list)))))
+        (remhash "ARR-COUNTER" nami::*ugens*)))
+    ;; An array is never expanded over a ugen input: an error naming the
+    ;; ugen and the input.
+    (flet ((message-has (body &rest parts)
+             (let ((m (compile-message '() body)))
+               (true m "no error for ~S" body)
+               (dolist (p parts)
+                 (true (and m (search p m)) "~S: ~S does not mention ~S" body m p)))))
+      (message-has '((out 0 (sin-osc #(1 2)))) "SIN-OSC" "FREQ" "array")
+      (message-has '((out 0 (+ 1 #(1 2)))) "array")
+      (message-has '((out 0 #(1 2))) "array")
+      (message-has '((out 0 (aref #(1 2) 0.5))) "AREF" "integer")
+      (message-has '((out 0 (aref 3 0))) "AREF" "array")
+      (message-has '((out 0 (length 3))) "LENGTH" "array")
+      (message-has '((out 0 (aref #(1 :x) 0))) "array")
+      (message-has '((out 0 (channels (list 1 2)))) "CHANNELS" "array"))))
+
+(define-test array-ugen-input
+  (at::with-scratch-synthdef-cache (cache)
+    (unwind-protect
+         (progn
+           ;; An input declared :type (array :max 8) receives the array whole.
+           (eval '(nami:defugen arr-sum ((xs :type (array :max 8)))
+                   (+ (mix (channels xs)) (* 100 (length xs)))))
+           (eval '(nami:defugen arr-pick ((xs :type (array :max 4)) (i))
+                   (aref xs (i64 i))))
+           (flet ((run (body)
+                    (nami::define-synthdef 'arr-in '((n :type :int :default 1)) body :internal t)
+                    (loop for simd in '(t nil)
+                          collect (mapcar (lambda (v) (aref v 0))
+                                          (am:run-synthdef 'arr-in :frames 2 :simd simd)))))
+             (is equal '((306d0) (306d0)) (run '((out 0 (arr-sum #(1 2 3))))))
+             (is equal '((0d0) (0d0)) (run '((out 0 (arr-sum #())))))
+             (is equal '((5d0) (5d0)) (run '((out 0 (arr-pick #(4 5 6) n)))))
+             ;; The other input still expands.
+             (is equal '((4d0 6d0) (4d0 6d0)) (run '((out 0 (arr-pick #(4 5 6) (list 0 2)))))))
+           ;; An array parameter passes through too.
+           (nami::define-synthdef 'arr-param '((fs :type (array :max 3) :default #(1 2))) '((out 0 (arr-sum fs))))
+           (is equal '(203d0) (mapcar (lambda (v) (aref v 0)) (am:run-synthdef 'arr-param :frames 1)))
+           (is equal '(160d0) (mapcar (lambda (v) (aref v 0))
+                                      (am:run-synthdef 'arr-param :frames 1 :args '(:fs #(60)))))
+           ;; Errors: a non-array to an array input; an array longer than the maximum.
+           (flet ((message-has (body &rest parts)
+                    (let ((m (compile-message '() body)))
+                      (true m "no error for ~S" body)
+                      (dolist (p parts)
+                        (true (and m (search p m)) "~S: ~S does not mention ~S" body m p)))))
+             (message-has '((out 0 (arr-sum 3))) "ARR-SUM" "XS" "#(")
+             (message-has '((out 0 (arr-sum (list 1 2)))) "ARR-SUM" "XS")
+             (message-has '((out 0 (arr-sum #(1 2 3 4 5 6 7 8 9)))) "ARR-SUM" "XS" "8"))
+           ;; A ugen whose body has an array literal keeps its fingerprint when
+           ;; defined again with the same body (a vector compares by identity
+           ;; under EQUAL; the fingerprint holds its elements).
+           (eval '(nami:defugen arr-lit ((x)) (* x (aref #(1 2) 1))))
+           (let ((before (nami::ugen-fingerprint (nami::find-ugen 'arr-lit))))
+             (eval '(nami:defugen arr-lit ((x)) (* x (aref #(1 2) 1))))
+             (is equal before (nami::ugen-fingerprint (nami::find-ugen 'arr-lit)))))
+      (remhash "ARR-LIT" nami::*ugens*)
+      (remhash "ARR-SUM" nami::*ugens*)
+      (remhash "ARR-PICK" nami::*ugens*))))

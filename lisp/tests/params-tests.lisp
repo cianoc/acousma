@@ -346,3 +346,158 @@ or NIL."
     (is equal '(0.75f0 0.5f0)
         (warned-values (lambda () (nami::register-param-type 'param-single-type
                                                              :range '(0.5f0 2) :default 0.75f0))))))
+
+;;; Array parameters (docs/spec.md, Parameters, "Array parameters"; plan 3b
+;;; D3): a fixed maximum length and a current length, the vector last sent;
+;;; elements at or past it read 0.
+
+(defun define-param-array ()
+  (nami::define-synthdef 'ap '((freqs :type (array :max 4) :default #(1 2 3)))
+    '((out 0 (channels freqs)))))
+
+(defun define-param-array-ops ()
+  (nami::define-synthdef 'ap-ops
+    '((freqs :type (array :max 4) :default #(1 2 3)) (i :type :int :default 1)
+      (notes :type (array :max 3 :element i32) :default #(60 62)))
+    '((out 0 (length freqs)) (out 1 (aref freqs i)) (out 2 (aref freqs 2))
+      (out 3 (aref notes i)) (out 4 (length notes)) (out 5 (aref freqs 7)))))
+
+(defun first-samples (outs)
+  (mapcar (lambda (v) (aref v 0)) outs))
+
+(define-test array-param-syntax
+  (define-param-array)
+  (define-param-array-ops)
+  (is equalp '((:name "freqs" :index 0 :kind :array :type nil :default #(1d0 2d0 3d0) :range nil
+                :curve nil :units nil :description nil :max 4 :element :f64))
+      (nami:synthdef-param-info 'ap))
+  (is equalp '(:name "notes" :index 2 :kind :array :type nil :default #(60 62) :range nil
+               :curve nil :units nil :description nil :max 3 :element :i32)
+      (third (nami:synthdef-param-info 'ap-ops)))
+  ;; SYNTHDEF-PARAMS gives element 0 of the default (0 for an empty one), as
+  ;; Param_Desc.default_value does.
+  (is equal '(("freqs" 1d0)) (nami:synthdef-params 'ap))
+  (nami::define-synthdef 'ap-empty '((xs :type (array :max 2))) '((out 0 (length xs))))
+  (is equal '(("xs" 0d0)) (nami:synthdef-params 'ap-empty))
+  ;; Compile errors name the parameter.
+  (flet ((message-has (params &rest parts)
+           (let ((m (param-compile-message params '((out 0 0)))))
+             (true m "no error for ~S" params)
+             (dolist (p parts)
+               (true (and m (search p m)) "~S: ~S does not mention ~S" params m p)))))
+    (message-has '((xs :type (array :max 2) :default #(1 2 3))) "XS" "2")
+    (message-has '((xs :type (array :max 2) :default 1)) "XS" "#(")
+    (message-has '((xs :type (array :max 2) :default (1 2))) "XS" "#(")
+    (message-has '((xs :type (array :max 0))) "XS" ":MAX")
+    (message-has '((xs :type (array :max 65))) "XS" "64")
+    (message-has '((xs :type (array))) "XS" ":MAX")
+    (message-has '((xs :type (array :max 2 :element f32))) "XS" "F32")
+    (message-has '((xs :type (array :max 2 :element i32) :default #(1.5))) "XS" "integer")
+    (message-has '((xs :type (array :max 2) :range (0 1))) "XS" ":RANGE")
+    (message-has '((x :default #(1 2))) "X" "array")))
+
+(define-test array-param-roundtrip
+  (at::with-scratch-synthdef-cache (cache)
+    (define-param-array)
+    (flet ((run (&rest keys)
+             (apply #'am:run-synthdef 'ap keys)))
+      ;; The default, then a shorter vector: elements past it read 0.
+      (is equal '(1d0 2d0 3d0 0d0) (first-samples (run :frames 4)))
+      (is equal '(10d0 20d0 0d0 0d0) (first-samples (run :frames 4 :args '(:freqs #(10 20)))))
+      (is equal '(0d0 0d0 0d0 0d0) (first-samples (run :frames 4 :args '(:freqs #()))))
+      (is equal '(5d0 6d0 7d0 8d0) (first-samples (run :frames 4 :args '(:freqs #(5 6 7 8)))))
+      ;; An event sets all four at exactly sample 100.
+      (let ((outs (run :frames 200 :args '(:freqs #(10 20)) :events '((100 :freqs #(5 6 7 8))))))
+        (loop for ch in outs
+              for before in '(10d0 20d0 0d0 0d0)
+              for after in '(5d0 6d0 7d0 8d0)
+              for j from 0
+              do (is = before (aref ch 99) "channel ~D at 99" j)
+                 (is = after (aref ch 100) "channel ~D at 100" j)
+                 (is = after (aref ch 199) "channel ~D at 199" j)))
+      ;; An empty vector later clears them all at once.
+      (let ((outs (run :frames 200 :events '((70 :freqs #())))))
+        (is equal '(1d0 2d0 3d0 0d0) (mapcar (lambda (v) (aref v 69)) outs))
+        (is equal '(0d0 0d0 0d0 0d0) (mapcar (lambda (v) (aref v 70)) outs))))
+    ;; LENGTH, AREF with an :int index and a literal one (both clamped to the
+    ;; current length), integer elements.
+    (define-param-array-ops)
+    (flet ((run (&rest args)
+             (first-samples (am:run-synthdef 'ap-ops :frames 4 :args args))))
+      (is equal '(3d0 2d0 3d0 62d0 2d0 3d0) (run))
+      (is equal '(2d0 10d0 20d0 60d0 2d0 20d0) (run :freqs #(10 20) :i 0))
+      ;; The index is clamped to [0, length - 1]; an empty array gives 0.
+      (is equal '(2d0 20d0 20d0 62d0 2d0 20d0) (run :freqs #(10 20) :i 9))
+      (is equal '(2d0 10d0 20d0 60d0 2d0 20d0) (run :freqs #(10 20) :i -4))
+      (is equal '(0d0 0d0 0d0 0d0 0d0 0d0) (run :freqs #() :notes #()))
+      (is equal '(1d0 7d0 7d0 61d0 1d0 7d0) (run :freqs #(7) :notes #(61))))
+    ;; The harness reads the kind and maximum back; an array has no range
+    ;; (min -inf, max +inf), and its default_value is the default's element 0.
+    (let ((lib (am:open-synthdef-library (nami:build-synthdef 'ap :block-size 64)
+                                         :block-size 64)))
+      (unwind-protect
+           (is equal (list (list "freqs" 1d0 sb-ext:double-float-negative-infinity
+                                 sb-ext:double-float-positive-infinity :array 4))
+               (am:synthdef-info-params (aref (am:library-defs lib) 0)))
+        (am:close-synthdef-library lib)))))
+
+(define-test array-param-engine
+  ;; Through the engine: PLAY with a vector, SET-PARAM of four values at
+  ;; sample 100, all four change at exactly that sample.
+  (let ((wav (at::scratch-wav "array-param")))
+    (at::with-scratch-synthdef-cache (cache)
+      (define-param-array)
+      (let ((s (nami:boot :driver :null :outputs 4)))
+        (unwind-protect
+             (let ((node (nami:play 'ap :args '(:freqs #(10 20)) :at (nami:samples 0) :server s)))
+               (nami:await (nami:set-param node :freqs #(5 6 7 8) :at (nami:samples 100) :server s)
+                           :timeout 10)
+               (is eq t (nami:await (nami:send-command s :render 256 (uiop:native-namestring wav) :f64)
+                                    :timeout 10))
+               (let ((samples (at::read-wav-f64 wav)))
+                 (flet ((frame (n) (loop for c below 4 collect (aref samples (+ (* 4 n) c)))))
+                   (is equal '(10d0 20d0 0d0 0d0) (frame 99))
+                   (is equal '(5d0 6d0 7d0 8d0) (frame 100))
+                   (is equal '(5d0 6d0 7d0 8d0) (frame 255)))))
+          (nami:quit s)
+          (uiop:delete-file-if-exists wav))))))
+
+(define-test array-rule-client
+  (define-param-array)
+  (define-param-p1)
+  (let ((ap (nami::find-synthdef 'ap))
+        (p1 (nami::find-synthdef 'param-p1)))
+    ;; What is sent: the vector's elements as doubles.
+    (is equalp '(0 #(10d0 20d0)) (nami::encode-args ap '(:freqs #(10 20))))
+    (is equalp '(0 #()) (nami::encode-args ap '(:freqs #())))
+    (flet ((check (def args expected &rest parts)
+             (let ((c (param-type-error-of (lambda () (nami::encode-args def args)))))
+               (true c "~S accepted" args)
+               (when c
+                 (is eq (first args) (nami:param-type-error-param c))
+                 (is equal expected (nami:param-type-error-expected c))
+                 (let ((m (princ-to-string c)))
+                   (dolist (p parts)
+                     (true (search p m) "~S: ~A does not mention ~S" args m p)))))))
+      ;; A vector to a non-array parameter.
+      (check p1 '(:freq #(1 2)) :f64 "FREQ" "array")
+      ;; A number or a list to an array parameter: the message suggests #(...).
+      (check ap '(:freqs 3) '(:array :max 4) "FREQS" "#(")
+      (check ap '(:freqs (1 2)) '(:array :max 4) "FREQS" "#(")
+      ;; Longer than :max: the message names the maximum.
+      (check ap '(:freqs #(1 2 3 4 5)) '(:array :max 4) "FREQS" "4")
+      ;; An element that is not a real number.
+      (check ap '(:freqs #(1 :x)) '(:array :max 4) "FREQS")))
+  ;; PLAY and SET-PARAM signal it before anything is sent.
+  (at::with-scratch-synthdef-cache (cache)
+    (at::with-null-server (s)
+      (true (param-type-error-of (lambda () (nami:play 'ap :args '(:freqs 3)))))
+      (true (param-type-error-of (lambda () (nami:play 'ap :args '(:freqs #(1 2 3 4 5))))))
+      (let ((node (nami:play 'ap :args '(:freqs #(1)))))
+        (true (typep (nami:set-param node :freqs #(1 2 3 4)) 'nami:future))
+        (true (param-type-error-of (lambda () (nami:set-param node :freqs '(1 2)))))
+        (true (param-type-error-of (lambda () (nami:set-param node :freqs #(1 2 3 4 5)))))
+        (nami:free node))
+      (let ((node (nami:play 'param-p1)))
+        (true (param-type-error-of (lambda () (nami:set-param node :freq #(1 2)))))
+        (nami:free node)))))

@@ -114,9 +114,9 @@ test_set_param_offset :: proc(t: ^testing.T) {
 	test_engine(&e)
 	defer engine_destroy(&e)
 
-	n := engine_make_node(&e, f.level, 1, {{index = 0, value = 0.5}}, time = 0)
+	n := engine_make_node(&e, f.level, 1, {{index = 0, values = {0.5}}}, time = 0)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = 1000, index = 0, value = 0.25})
+	rt_post(&e, Rt_Set{node_id = 1, time = 1000, index = 0, count = 1, values = {0 = 0.25}})
 	out: [dynamic]f64
 	defer delete(out)
 	render(&e, &out, 15) // 0..959
@@ -166,8 +166,8 @@ test_two_nodes_sum :: proc(t: ^testing.T) {
 	test_engine(&e)
 	defer engine_destroy(&e)
 
-	a := engine_make_node(&e, f.level, 1, {{index = 0, value = 0.5}}, time = 0)
-	b := engine_make_node(&e, f.level, 2, {{index = 0, value = 0.25}}, time = 0)
+	a := engine_make_node(&e, f.level, 1, {{index = 0, values = {0.5}}}, time = 0)
+	b := engine_make_node(&e, f.level, 2, {{index = 0, values = {0.25}}}, time = 0)
 	rt_post(&e, Rt_Start{node = a})
 	rt_post(&e, Rt_Start{node = b})
 	out: [dynamic]f64
@@ -192,12 +192,12 @@ test_same_time_keeps_order :: proc(t: ^testing.T) {
 
 	n := engine_make_node(&e, f.level, 1, nil, time = 0)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = 500, index = 0, value = 0.1})
-	rt_post(&e, Rt_Set{node_id = 1, time = 500, index = 0, value = 0.2})
+	rt_post(&e, Rt_Set{node_id = 1, time = 500, index = 0, count = 1, values = {0 = 0.1}})
+	rt_post(&e, Rt_Set{node_id = 1, time = 500, index = 0, count = 1, values = {0 = 0.2}})
 	// Interleave many same-time sets at two times so the heap really has to break ties.
 	for k in 0 ..< 40 {
 		tm := k % 2 == 0 ? i64(700) : i64(300)
-		rt_post(&e, Rt_Set{node_id = 1, time = tm, index = 0, value = f64(k) / 100})
+		rt_post(&e, Rt_Set{node_id = 1, time = tm, index = 0, count = 1, values = {0 = f64(k) / 100}})
 	}
 	out: [dynamic]f64
 	defer delete(out)
@@ -258,7 +258,7 @@ test_set_before_start :: proc(t: ^testing.T) {
 
 	n := engine_make_node(&e, f.level, 1, nil, time = 1000)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = 200, index = 0, value = 0.25}) // applies at the start offset
+	rt_post(&e, Rt_Set{node_id = 1, time = 200, index = 0, count = 1, values = {0 = 0.25}}) // applies at the start offset
 	out: [dynamic]f64
 	defer delete(out)
 	render(&e, &out, 17)
@@ -323,7 +323,7 @@ test_process_block_does_not_allocate :: proc(t: ^testing.T) {
 		context.temp_allocator = mem.panic_allocator()
 		for n in nodes {rt_post(&e, Rt_Start{node = n})}
 		for i in 0 ..< 8 {
-			rt_post(&e, Rt_Set{node_id = u64(i + 1), time = i64(100 + i * 13), frac = 0.5, index = 0, value = 0.1})
+			rt_post(&e, Rt_Set{node_id = u64(i + 1), time = i64(100 + i * 13), frac = 0.5, index = 0, count = 1, values = {0 = 0.1}})
 		}
 		rt_post(&e, Rt_Free{node_id = 3, time = 333})
 		for _ in 0 ..< 20 {rt_process_block(&e)}
@@ -343,9 +343,12 @@ Rec_Event :: struct {
 	offset: int,
 	frac:   f32,
 	port:   u16,
-	value:  f64,
+	value:  f64, // the first value (0 when count is 0)
 	type:   u16,
 	node:   u64,
+	count:  u32,
+	size:   u16, // header.size
+	more:   [3]f64, // values 1 to 3, as many as count has
 }
 
 Rec_Call :: struct {
@@ -367,7 +370,11 @@ Rec_State :: struct #align (64) {
 }
 
 @(rodata)
-rec_params := [2]abi.Param_Desc{{name = "a", default_value = 0, max = 1}, {name = "b", default_value = 0, max = 1}}
+rec_params := [3]abi.Param_Desc{
+	{name = "a", default_value = 0, max = 1},
+	{name = "b", default_value = 0, max = 1},
+	{name = "c", kind = abi.PARAM_ARRAY, max_length = 4}, // an array of up to 4 values
+}
 @(rodata)
 rec_out_ports := [1]abi.Port_Desc{{channels = 1, bus_param = -1, bus = 0, mode = abi.PORT_SUM}}
 
@@ -377,7 +384,7 @@ rec_desc := abi.Synth_Desc {
 	name          = "rec",
 	state_size    = proc "c" (sr: f64) -> int {return size_of(Rec_State)},
 	state_align   = 64,
-	num_params    = 2,
+	num_params    = len(rec_params),
 	params        = raw_data(rec_params[:]),
 	num_out       = 1,
 	num_out_ports = 1,
@@ -411,14 +418,19 @@ rec_process :: proc "c" (state: rawptr, shared: rawptr, ctx: ^abi.Process_Ctx) {
 	ev := ctx.events
 	for i in 0 ..< ctx.num_events {
 		h := (^abi.Event_Header)(ev)
+		pe := (^abi.Param_Event)(ev)
+		vs := abi.param_event_values(pe)
 		c.events[i] = {
 			offset = int(h.offset),
 			frac   = h.frac,
 			port   = h.port,
-			value  = (^f64)(rawptr(uintptr(ev) + size_of(abi.Event_Header)))^,
+			value  = vs[0] if pe.count > 0 else 0,
 			type   = h.type,
 			node   = h.node_id,
+			count  = pe.count,
+			size   = h.size,
 		}
+		for k in 1 ..< min(int(pe.count), 4) {c.events[i].more[k - 1] = vs[k]}
 		ev = ev[h.size:]
 	}
 }
@@ -465,7 +477,7 @@ test_set_at_block_boundary :: proc(t: ^testing.T) {
 	defer engine_destroy(&e)
 	n := make_rec_node(&e, &def, &rec, 1, 0)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = 128, index = 1, value = 0.7}) // exactly block 2's first sample
+	rt_post(&e, Rt_Set{node_id = 1, time = 128, index = 1, count = 1, values = {0 = 0.7}}) // exactly block 2's first sample
 	for _ in 0 ..< 3 {rt_process_block(&e)}
 	check_invariants(t, &rec, 1)
 	testing.expect_value(t, e.late_count, 0)
@@ -562,7 +574,7 @@ test_late_set_and_free :: proc(t: ^testing.T) {
 	rt_post(&e, Rt_Start{node = n})
 	rt_process_block(&e)
 	rt_process_block(&e)
-	rt_post(&e, Rt_Set{node_id = 1, time = 100, frac = 0.5, index = 0, value = 0.3})
+	rt_post(&e, Rt_Set{node_id = 1, time = 100, frac = 0.5, index = 0, count = 1, values = {0 = 0.3}})
 	rt_process_block(&e) // block 2 (128): late by 28, offset 0, frac 0
 	rt_process_block(&e)
 	rt_post(&e, Rt_Free{node_id = 1, time = 150})
@@ -594,10 +606,10 @@ test_free_trims_events :: proc(t: ^testing.T) {
 	defer engine_destroy(&e)
 	n := make_rec_node(&e, &def, &rec, 1, 0)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = 30, index = 0, value = 0.1})
-	rt_post(&e, Rt_Set{node_id = 1, time = 40, index = 0, value = 0.2}) // same time as the free, sent first
+	rt_post(&e, Rt_Set{node_id = 1, time = 30, index = 0, count = 1, values = {0 = 0.1}})
+	rt_post(&e, Rt_Set{node_id = 1, time = 40, index = 0, count = 1, values = {0 = 0.2}}) // same time as the free, sent first
 	rt_post(&e, Rt_Free{node_id = 1, time = 40})
-	rt_post(&e, Rt_Set{node_id = 1, time = 50, index = 0, value = 0.3}) // after the free: ignored
+	rt_post(&e, Rt_Set{node_id = 1, time = 50, index = 0, count = 1, values = {0 = 0.3}}) // after the free: ignored
 	rt_process_block(&e)
 	check_invariants(t, &rec, 1)
 	if testing.expect_value(t, rec.n, 1) {
@@ -619,9 +631,9 @@ test_pre_start_set_rewritten :: proc(t: ^testing.T) {
 	defer engine_destroy(&e)
 	n := make_rec_node(&e, &def, &rec, 1, 1000, frac = 0.5)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = 200, frac = 0.3, index = 0, value = 0.1})
-	rt_post(&e, Rt_Set{node_id = 1, time = 990, index = 1, value = 0.2})
-	rt_post(&e, Rt_Set{node_id = 1, time = 1010, index = 0, value = 0.4})
+	rt_post(&e, Rt_Set{node_id = 1, time = 200, frac = 0.3, index = 0, count = 1, values = {0 = 0.1}})
+	rt_post(&e, Rt_Set{node_id = 1, time = 990, index = 1, count = 1, values = {0 = 0.2}})
+	rt_post(&e, Rt_Set{node_id = 1, time = 1010, index = 0, count = 1, values = {0 = 0.4}})
 	for _ in 0 ..< 16 {rt_process_block(&e)} // start in block 15 (960), offset 40
 	check_invariants(t, &rec, 1)
 	if testing.expect_value(t, rec.n, 1) {
@@ -629,8 +641,8 @@ test_pre_start_set_rewritten :: proc(t: ^testing.T) {
 		testing.expect_value(t, c.start, 40)
 		testing.expect_value(t, c.start_frac, 0.5)
 		if testing.expect_value(t, c.num_events, 3) {
-			testing.expect_value(t, c.events[0], Rec_Event{offset = 40, frac = 0, port = 0, value = 0.1, type = abi.EVENT_PARAM, node = 1})
-			testing.expect_value(t, c.events[1], Rec_Event{offset = 40, frac = 0, port = 1, value = 0.2, type = abi.EVENT_PARAM, node = 1})
+			testing.expect_value(t, c.events[0], Rec_Event{offset = 40, frac = 0, port = 0, value = 0.1, type = abi.EVENT_PARAM, node = 1, count = 1, size = 40})
+			testing.expect_value(t, c.events[1], Rec_Event{offset = 40, frac = 0, port = 1, value = 0.2, type = abi.EVENT_PARAM, node = 1, count = 1, size = 40})
 			testing.expect_value(t, c.events[2].offset, 50)
 		}
 	}
@@ -646,14 +658,14 @@ test_frac_carry :: proc(t: ^testing.T) {
 	defer engine_destroy(&e)
 	n := make_rec_node(&e, &def, &rec, 1, 0)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = 100, frac = 0.99999999, index = 0, value = 1}) // rounds to 1.0 -> 101, 0
-	rt_post(&e, Rt_Set{node_id = 1, time = 102, frac = 2.5, index = 0, value = 2}) // -> 104, 0.5
-	rt_post(&e, Rt_Set{node_id = 1, time = 108, frac = -0.25, index = 0, value = 3}) // -> 107, 0.75
+	rt_post(&e, Rt_Set{node_id = 1, time = 100, frac = 0.99999999, index = 0, count = 1, values = {0 = 1}}) // rounds to 1.0 -> 101, 0
+	rt_post(&e, Rt_Set{node_id = 1, time = 102, frac = 2.5, index = 0, count = 1, values = {0 = 2}}) // -> 104, 0.5
+	rt_post(&e, Rt_Set{node_id = 1, time = 108, frac = -0.25, index = 0, count = 1, values = {0 = 3}}) // -> 107, 0.75
 	nan := 0.0
 	nan = nan / nan
-	rt_post(&e, Rt_Set{node_id = 1, time = 110, frac = nan, index = 0, value = 4}) // -> 110, 0
+	rt_post(&e, Rt_Set{node_id = 1, time = 110, frac = nan, index = 0, count = 1, values = {0 = 4}}) // -> 110, 0
 	inf := math.inf_f64(1)
-	rt_post(&e, Rt_Set{node_id = 1, time = 112, frac = inf, index = 0, value = 5}) // -> 112, 0
+	rt_post(&e, Rt_Set{node_id = 1, time = 112, frac = inf, index = 0, count = 1, values = {0 = 5}}) // -> 112, 0
 	rt_process_block(&e)
 	rt_process_block(&e) // block 1: 64..127
 	check_invariants(t, &rec, 1)
@@ -697,7 +709,7 @@ test_asap :: proc(t: ^testing.T) {
 	rt_process_block(&e)
 	n := make_rec_node(&e, &def, &rec, 1, RT_ASAP, frac = 0.5)
 	rt_post(&e, Rt_Start{node = n})
-	rt_post(&e, Rt_Set{node_id = 1, time = RT_ASAP, frac = 0.5, index = 0, value = 0.9})
+	rt_post(&e, Rt_Set{node_id = 1, time = RT_ASAP, frac = 0.5, index = 0, count = 1, values = {0 = 0.9}})
 	rt_process_block(&e)
 	check_invariants(t, &rec, 1)
 	testing.expect_value(t, e.late_count, 0)
@@ -752,4 +764,83 @@ test_late_events_counted_when_dropped :: proc(t: ^testing.T) {
 	testing.expect_value(t, e.late_count, 2)
 	testing.expect_value(t, e.late_dropped, 2)
 	testing.expect_value(t, e.late_events, 4)
+}
+
+@(test)
+test_array_set_event :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	testing.expect_value(t, max_event_size(def.desc), param_event_size(4))
+	rt_post(&e, Rt_Start{node = n})
+	// All four values in one event at offset 100 - 64 = 36 of block 2; then a
+	// scalar at the same offset; then an empty array.
+	rt_post(&e, Rt_Set{node_id = 1, time = 100, frac = 0.5, index = 2, count = 4, values = {0 = 5, 1 = 6, 2 = 7, 3 = 8}})
+	rt_post(&e, Rt_Set{node_id = 1, time = 100, index = 0, count = 1, values = {0 = 0.5}})
+	rt_post(&e, Rt_Set{node_id = 1, time = 120, index = 2, count = 0})
+	for _ in 0 ..< 2 {rt_process_block(&e)}
+	check_invariants(t, &rec, 1)
+	if testing.expect_value(t, rec.n, 2) {
+		c := rec.calls[1]
+		if testing.expect_value(t, c.num_events, 3) {
+			testing.expect_value(t, c.events[0], Rec_Event{
+				offset = 36, frac = 0.5, port = 2, value = 5, type = abi.EVENT_PARAM, node = 1,
+				count = 4, size = 64, more = {6, 7, 8},
+			})
+			testing.expect_value(t, c.events[1], Rec_Event{
+				offset = 36, frac = 0, port = 0, value = 0.5, type = abi.EVENT_PARAM, node = 1, count = 1, size = 40,
+			})
+			testing.expect_value(t, c.events[2], Rec_Event{
+				offset = 56, frac = 0, port = 2, value = 0, type = abi.EVENT_PARAM, node = 1, count = 0, size = 32,
+			})
+		}
+	}
+}
+
+@(test)
+test_array_events_fill_capacity :: proc(t: ^testing.T) {
+	// NODE_EVENT_CAPACITY events of the largest size fit in a node's buffer;
+	// one more is dropped and counted, as for scalars.
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	rt_post(&e, Rt_Start{node = n})
+	rt_process_block(&e)
+	for i in 0 ..< NODE_EVENT_CAPACITY + 1 {
+		rt_post(&e, Rt_Set{node_id = 1, time = 64 + i64(i % 64), index = 2, count = 4, values = {0 = f64(i), 3 = -1}})
+	}
+	rt_process_block(&e)
+	testing.expect_value(t, n.events_dropped, 1)
+	testing.expect_value(t, e.events_dropped, 1)
+	// The recorder keeps REC_MAX_EVENTS events per call; it marks larger calls as overflow.
+	testing.expect(t, rec.overflow)
+}
+
+@(test)
+test_free_drops_array_events_after_it :: proc(t: ^testing.T) {
+	def := rec_def()
+	rec: Recording
+	e: Engine
+	test_engine(&e)
+	defer engine_destroy(&e)
+	n := make_rec_node(&e, &def, &rec, 1, 0)
+	rt_post(&e, Rt_Start{node = n})
+	rt_post(&e, Rt_Set{node_id = 1, time = 10, index = 2, count = 3, values = {0 = 1, 1 = 2, 2 = 3}})
+	rt_post(&e, Rt_Set{node_id = 1, time = 30, index = 2, count = 2, values = {0 = 4, 1 = 5}})
+	rt_post(&e, Rt_Free{node_id = 1, time = 20})
+	rt_process_block(&e)
+	if testing.expect_value(t, rec.n, 1) {
+		c := rec.calls[0]
+		testing.expect_value(t, c.frames, 20)
+		if testing.expect_value(t, c.num_events, 1) {
+			testing.expect_value(t, c.events[0].count, 3)
+			testing.expect_value(t, c.events[0].more, [3]f64{2, 3, 0})
+		}
+	}
 }

@@ -416,6 +416,13 @@ decimal, so 0.707 gives 0.707d0."
     (arithmetic-error ()
       (harness-error "run-synthdef: ~S ~S does not fit in a double-float." param value))))
 
+(defun arg-doubles (value param)
+  "VALUE, a parameter value, as a vector of doubles (see ARG-DOUBLE): a real
+is one, a vector (an array parameter's elements) its elements."
+  (if (and (vectorp value) (not (stringp value)))
+      (map 'simple-vector (lambda (x) (arg-double x param)) value)
+      (vector (arg-double value param))))
+
 (defconstant +largest-single-below-one+ (- 1f0 single-float-negative-epsilon)
   "0.99999994f0: event fracs that round to 1.0 as single floats are clamped to it.")
 
@@ -436,10 +443,11 @@ Examples:
         (harness-error "~A: no synthdef ~S (the library has ~D)." what def (length defs)))))
 
 (defun parse-start-args (info args start-offset what)
-  "ARGS (a plist) as a list of (index . double), and START-OFFSET as
-(values arg-list offset frac)."
+  "ARGS (a plist) as a list of (index . doubles), DOUBLES a vector (one value,
+or an array parameter's elements), and START-OFFSET as (values arg-list
+offset frac)."
   (let ((arg-list (loop for (k v) on args by #'cddr
-                        collect (cons (param-index info k) (arg-double v k)))))
+                        collect (cons (param-index info k) (arg-doubles v k)))))
     (multiple-value-bind (offset frac) (floor start-offset)
       (unless (typep offset '(integer 0 #.(1- (expt 2 31))))
         (harness-error "~A: start offset ~S out of range." what start-offset))
@@ -447,8 +455,9 @@ Examples:
 
 (defun parse-run (lib info frames inputs events block-size what)
   "Checks a run of FRAMES frames; returns (values in-vectors event-list),
-event-list sorted, each (pos index double single-frac). WHAT names the
-caller in errors."
+event-list sorted, each (pos index doubles single-frac), DOUBLES a vector
+(one value, or an array parameter's elements). WHAT names the caller in
+errors."
   (unless (eql block-size (library-block-size lib))
     (harness-error "~A: ~A was built for block size ~D, not ~D." what
                    (file-namestring (library-path lib)) (library-block-size lib) block-size))
@@ -477,7 +486,7 @@ caller in errors."
                   (unless (and (realp frac) (<= 0 frac) (< frac 1))
                     (harness-error "~A: event ~S: frac must be a real in [0, 1)." what e))
                   (list pos (param-index info param)
-                        (arg-double value param)
+                        (arg-doubles value param)
                         (min (coerce frac 'single-float) +largest-single-below-one+))))
               events)
       #'< :key #'first))))
@@ -563,12 +572,19 @@ Examples:
        (free-synthdef-instance ,var))))
 
 (defun %start-instance (inst arg-list offset frac)
-  (let ((nargs (length arg-list)))
-    (cffi:with-foreign-objects ((idx :uint16 (max nargs 1)) (vals :double (max nargs 1)))
-      (loop for (i . v) in arg-list
+  (let ((nargs (length arg-list))
+        (nvals (reduce #'+ arg-list :key (lambda (a) (length (cdr a))))))
+    (cffi:with-foreign-objects ((idx :uint16 (max nargs 1)) (counts :uint16 (max nargs 1))
+                                (vals :double (max nvals 1)))
+      ;; Argument k has counts[k] values, back to back in vals.
+      (loop with at = 0
+            for (i . vs) in arg-list
             for k from 0
             do (setf (cffi:mem-aref idx :uint16 k) i
-                     (cffi:mem-aref vals :double k) v))
+                     (cffi:mem-aref counts :uint16 k) (length vs))
+               (loop for v across vs
+                     do (setf (cffi:mem-aref vals :double at) v)
+                        (incf at)))
       ;; As in the engine, the synthdef's code runs with floating-point
       ;; traps masked: NaN or infinity in its inputs propagates as values
       ;; instead of trapping (SBCL enables :invalid, :overflow and
@@ -576,7 +592,7 @@ Examples:
       (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
         (check-status (ah-call "ah_start" :pointer (live-instance-pointer inst)
                                :int32 offset :double (coerce frac 'double-float)
-                               :int32 nargs :pointer idx :pointer vals :int32)
+                               :int32 nargs :pointer idx :pointer counts :pointer vals :int32)
                       "run-synthdef: ah_start")))))
 
 (defun %render-instance (inst frames block-size in-vectors event-list &optional block-ns)
@@ -590,6 +606,7 @@ wall time of each block's `process` call in it."
          (out-vectors (loop repeat num-out
                             collect (make-array frames :element-type 'double-float :initial-element 0d0)))
          (nevents (length event-list))
+         (nvals (reduce #'+ event-list :key (lambda (e) (length (third e)))))
          (elapsed nil))
     (when block-ns
       (unless (and (typep block-ns '(simple-array (unsigned-byte 64) (*)))
@@ -597,14 +614,20 @@ wall time of each block's `process` call in it."
         (harness-error "run-synthdef: block-ns must be a (simple-array (unsigned-byte 64) (*)) of at least ~D elements."
                        (ceiling frames block-size))))
     (cffi:with-foreign-objects ((ev-pos :int64 (max nevents 1)) (ev-param :uint16 (max nevents 1))
-                                (ev-val :double (max nevents 1)) (ev-frac :float (max nevents 1))
+                                (ev-count :uint16 (max nevents 1))
+                                (ev-val :double (max nvals 1)) (ev-frac :float (max nevents 1))
                                 (in-ptrs :pointer (max num-in 1)) (out-ptrs :pointer (max num-out 1)))
-      (loop for (pos param value fr) in event-list
+      ;; Event k has ev-count[k] values, back to back in ev-val.
+      (loop with at = 0
+            for (pos param values fr) in event-list
             for k from 0
             do (setf (cffi:mem-aref ev-pos :int64 k) pos
                      (cffi:mem-aref ev-param :uint16 k) param
-                     (cffi:mem-aref ev-val :double k) value
-                     (cffi:mem-aref ev-frac :float k) fr))
+                     (cffi:mem-aref ev-count :uint16 k) (length values)
+                     (cffi:mem-aref ev-frac :float k) fr)
+               (loop for v across values
+                     do (setf (cffi:mem-aref ev-val :double at) v)
+                        (incf at)))
       (sb-int:with-float-traps-masked (:invalid :overflow :divide-by-zero)
         (call-with-pinned
          (append in-vectors out-vectors)
@@ -621,14 +644,14 @@ wall time of each block's `process` call in it."
                                  :pointer pointer :int64 frames :int32 block-size
                                  :pointer inputs :pointer out-ptrs
                                  :int32 nevents :pointer ev-pos :pointer ev-param
-                                 :pointer ev-val :pointer ev-frac
+                                 :pointer ev-count :pointer ev-val :pointer ev-frac
                                  :pointer (sb-sys:vector-sap block-ns) :int32))
                               (cffi:foreign-funcall-pointer
                                (gethash "ah_run" *harness-symbols*) ()
                                :pointer pointer :int64 frames :int32 block-size
                                :pointer inputs :pointer out-ptrs
                                :int32 nevents :pointer ev-pos :pointer ev-param
-                               :pointer ev-val :pointer ev-frac :int32)))
+                               :pointer ev-count :pointer ev-val :pointer ev-frac :int32)))
                   (t1 (cffi:foreign-funcall-pointer clock () :uint64)))
              (setf elapsed (- t1 t0))
              (check-status status "run-synthdef: ah_run"))))))
@@ -794,7 +817,9 @@ refused (HARNESS-ERROR), as they were chosen when it was built and opened.
 INPUTS is a list of vectors, one per input channel, at least FRAMES long
 (NIL: silence). ARGS is a plist of parameter names (keywords) and values,
 passed to `start` (a single float as the double of its decimal, as PLAY
-converts it: :q 0.707 gives 0.707d0). EVENTS is a list of (position param value [frac]), position
+converts it: :q 0.707 gives 0.707d0; a vector for an array parameter, its
+elements). EVENTS is a list of (position param value [frac]), VALUE as in
+ARGS, position
 in samples from the start of the run, below FRAMES (an event at or after
 FRAMES signals HARNESS-ERROR), param a keyword, frac a real in [0, 1) (one that
 rounds up to 1.0 as a single float is taken as the largest single below 1). START-OFFSET (a real;

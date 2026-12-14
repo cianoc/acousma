@@ -64,16 +64,22 @@ Examples:
         (channel 0))
     (dolist (input (ugen-inputs ugen))
       (let ((lanes (if (input-expands-p input) width 1)))
-        (if (input-range input)
+        (cond
+          ((input-array-max input)
+           ;; An array input: an array parameter of its :max, named like it.
+           (push (list (input-name input) :type (list 'array :max (input-array-max input))) params)
+           (push (input-name input) args))
+          ((input-range input)
             (let ((names (loop for lane below lanes
                                collect (ugen-test-param-name input lane width))))
               (dolist (name names)
                 (push (list name (ugen-input-default input)) params)
                 (push (cons name (input-range input)) ranges))
-              (push (if (rest names) `(list ,@names) (first names)) args))
+              (push (if (rest names) `(list ,@names) (first names)) args)))
+          (t
             (let ((channels (loop for lane below lanes collect `(%input ,(+ channel lane)))))
               (push (if (rest channels) `(list ,@channels) (first channels)) args)
-              (incf channel lanes)))))
+              (incf channel lanes))))))
     (let* ((name (ugen-test-synthdef-name ugen width))
            ;; Built from the object compiled here: a redefinition of the
            ;; ugen on another thread may drop or replace the registered one.

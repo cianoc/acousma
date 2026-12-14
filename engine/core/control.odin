@@ -91,7 +91,9 @@ import "engine:abi"
 // side and freed right after the sink returns: a sink that keeps it must copy
 // it. LATE replies (request_id 0) are sent from control_poll.
 
-DEFAULT_TO_RT_RING_BYTES :: 1 << 16
+// A record is an Rt_Msg (about 550 bytes: a Set carries up to
+// abi.MAX_ARRAY_LENGTH values inline), so 256 KiB holds about 460 of them.
+DEFAULT_TO_RT_RING_BYTES :: 1 << 18
 DEFAULT_FROM_RT_RING_BYTES :: 1 << 16
 
 Rt_Report_Kind :: enum u64 {
@@ -455,6 +457,27 @@ control_load_entries :: proc(c: ^Control, rid: u64, cmd: Cmd_Load_Synthdef) {
 	reply_ok(c, rid)
 }
 
+// "" when `count` values suit parameter `index` of `d`: an index below
+// num_params, and a count of 1 for a scalar parameter or at most its
+// max_length (and abi.MAX_ARRAY_LENGTH) for an array; else what is wrong,
+// allocated (the caller frees it).
+@(private = "file")
+param_count_problem :: proc(d: ^abi.Synth_Desc, index: u16, count: u16) -> string {
+	if int(index) >= d.num_params {
+		return fmt.aprintf("it has %d parameters; index %d is out of range", d.num_params, index)
+	}
+	p := d.params[index]
+	if p.kind == abi.PARAM_ARRAY {
+		limit := min(p.max_length, abi.MAX_ARRAY_LENGTH)
+		if int(count) > limit {
+			return fmt.aprintf("array parameter %s (index %d) holds at most %d values, got %d", p.name, index, limit, count)
+		}
+	} else if count != 1 {
+		return fmt.aprintf("parameter %s (index %d) is not an array and takes 1 value, got %d", p.name, index, count)
+	}
+	return ""
+}
+
 control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 	rid := request_id
 	switch v in cmd {
@@ -475,15 +498,19 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 		}
 		def := c.by_hash[hash]
 		d := def.desc
-		for i in 0 ..< int(v.count) {
-			index, _ := new_node_param(v, i)
-			if int(index) >= d.num_params {
-				label := def_label(v.def_name, hash)
-				defer delete(label)
-				reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf(
-					"synthdef %s has %d parameters; index %d is out of range", label, d.num_params, index,
-				))
-				return
+		total := 0
+		{
+			pos := 0
+			for _ in 0 ..< int(v.count) {
+				e, _ := next_param_entry(v.params_raw, &pos) // decode_command checked the entries
+				if problem := param_count_problem(d, e.index, e.count); problem != "" {
+					label := def_label(v.def_name, hash)
+					defer delete(label)
+					defer delete(problem)
+					reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf("synthdef %s: %s", label, problem))
+					return
+				}
+				total += int(e.count)
 			}
 		}
 		// Bounding the table by max_nodes keeps the RT node list from ever refusing a Start
@@ -498,9 +525,17 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 		}
 		params := make([]Param_Value, int(v.count))
 		defer delete(params)
-		for i in 0 ..< int(v.count) {
-			index, value := new_node_param(v, i)
-			params[i] = {index, value}
+		values := make([]f64, total)
+		defer delete(values)
+		{
+			pos, used := 0, 0
+			for i in 0 ..< int(v.count) {
+				e, _ := next_param_entry(v.params_raw, &pos)
+				vs := values[used:][:e.count]
+				for k in 0 ..< int(e.count) {vs[k] = param_entry_value(e.values_raw, k)}
+				params[i] = {index = e.index, values = vs}
+				used += int(e.count)
+			}
 		}
 		n := engine_make_node(&c.engine, def, v.node_id, params, speaker_to_render(c, v.time), v.frac)
 		n.def_name = strings.clone(v.def_name)
@@ -514,15 +549,21 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 			reply_error(c, rid, .unknown_node, v.node_id, fmt.aprintf("unknown node %d", v.node_id))
 			return
 		}
-		if np := n.def.desc.num_params; int(v.index) >= np {
+		if problem := param_count_problem(n.def.desc, v.index, v.count); problem != "" {
 			label := def_label(n.def_name, def_hash(n.def))
 			defer delete(label)
-			reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf(
-				"node %d (%s) has %d parameters; index %d is out of range", v.node_id, label, np, v.index,
-			))
+			defer delete(problem)
+			reply_error(c, rid, .bad_param, v.node_id, fmt.aprintf("node %d (%s): %s", v.node_id, label, problem))
 			return
 		}
-		post_to_rt(c, Rt_Set{node_id = v.node_id, time = speaker_to_render(c, v.time), frac = v.frac, index = v.index, value = v.value})
+		if len(v.values_raw) != 8 * int(v.count) {
+			// Not from decode_command (which checks): a caller built the command by hand.
+			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf("SET_PARAM: %d values but %d bytes", v.count, len(v.values_raw)))
+			return
+		}
+		m := Rt_Set{node_id = v.node_id, time = speaker_to_render(c, v.time), frac = v.frac, index = v.index, count = v.count}
+		for k in 0 ..< int(v.count) {m.values[k] = param_entry_value(v.values_raw, k)}
+		post_to_rt(c, m)
 		reply_ok(c, rid)
 
 	case Cmd_Free_Node:

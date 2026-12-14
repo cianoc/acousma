@@ -54,6 +54,15 @@
 ;;;; (a SYNTH-WIDTH-ERROR, naming the call's form). Every other error is an
 ;;;; error at definition, as for any ugen.
 ;;;;
+;;;; An input declared :type (array :max n) takes an array (graph.lisp)
+;;;; whole: it never expands, and the template sees it as an array of N f64
+;;;; elements, an (:arg i n) placeholder, and its current length, an (:arg j
+;;;; 1 :i64) placeholder numbered after the inputs (j = the number of inputs
+;;;; plus the array input's ordinal). A call passes an array of at most N
+;;;; elements (a longer one is a compile error), its elements converted to
+;;;; f64 and padded with zeros to N; any other value there is a compile
+;;;; error, as is an array given to an input not declared so.
+;;;;
 ;;;; A ugen's fingerprint, for the hash of the synthdefs that use it, is its
 ;;;; name, :version, inputs and body forms; the ugens it calls are recorded in
 ;;;; each such synthdef with their own fingerprints. Redefining a ugen with a
@@ -116,7 +125,7 @@ once."
                            (let ((node (graph-node graph id)))
                              (case (second node)
                                ((:const :sample-rate) t)
-                               ((:arg :param :input :fb-var :z1 :fb) nil)
+                               ((:arg :param :param-elt :param-len :input :fb-var :z1 :fb) nil)
                                (:chan (walk (third node)))
                                (t (every #'walk (node-operand-ids (second node) (cddr node)))))))))))
       (walk id))))
@@ -217,13 +226,25 @@ signal, and WIDTH-LIMITED is then true (the template is not usable)."
          (graph (make-graph))
          (body (ugen-body ugen))
          (expands (mapcar #'input-expands-p (ugen-inputs ugen))))
-    (loop for input in (ugen-inputs ugen)
+    (loop with arrays = 0
+          with n = (length (ugen-inputs ugen))
+          for input in (ugen-inputs ugen)
           for w in widths
           for i from 0
+          for max = (input-array-max input)
           do (let ((arg (add-node graph :arg (list i w) :intern nil)))
-               (unless (input-expands-p input)
-                 (push arg *narrow-args*))
-               (push (cons (input-name input) arg) (graph-params graph))))
+               (cond (max
+                      (push (cons (input-name input)
+                                  (make-array-value (value-channels graph arg)
+                                                    (add-node graph :arg (list (+ n arrays) 1 :i64)
+                                                              :intern nil)
+                                                    max :f64 nil))
+                            (graph-params graph))
+                      (incf arrays))
+                     (t
+                      (unless (input-expands-p input)
+                        (push arg *narrow-args*))
+                      (push (cons (input-name input) arg) (graph-params graph))))))
     (let ((state (when (state-form-p (first body))
                    (compile-state-form graph (pop body) ugen)))
           (value nil))
@@ -260,10 +281,22 @@ defined.)"
         (bt2:with-lock-held (*ugens-lock*)
           (setf (gethash widths (ugen-templates ugen)) template)))))
 
+(defun ugen-base-widths (ugen)
+  "The input widths of UGEN's template at its definition: an array input's
+:max, 1 for every other input."
+  (mapcar (lambda (input) (or (input-array-max input) 1)) (ugen-inputs ugen)))
+
+(defun ugen-narrow-inputs-p (ugen)
+  "True when UGEN has an input declared :EXPAND NIL (not an array input),
+whose width comes from each call."
+  (some (lambda (input) (not (or (input-expands-p input) (input-array-max input))))
+        (ugen-inputs ugen)))
+
 (defun ugen-base-template (ugen)
-  "UGEN's template with every input one channel wide, or NIL when UGEN has an
-input declared :EXPAND NIL and its body needs that input wider."
-  (handler-case (ugen-template ugen (make-list (length (ugen-inputs ugen)) :initial-element 1))
+  "UGEN's template with every input one channel wide (an array input its
+:max), or NIL when UGEN has an input declared :EXPAND NIL and its body needs
+that input wider."
+  (handler-case (ugen-template ugen (ugen-base-widths ugen))
     (synth-width-error () nil)))
 
 ;;; Calls
@@ -296,12 +329,15 @@ widenable, and each expanding argument 1 or WIDTH wide). Returns the value."
 (defun inline-ugen (graph ugen form flat)
   "The value of a flat call of UGEN (FORM) on the flat values FLAT, one per
 input: the template inlined (see the file comment)."
-  (let* ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
+  (let* ((input-expands (mapcar #'input-expands-p (ugen-inputs ugen)))
+         ;; FLAT has the inputs' values, then the array inputs' lengths,
+         ;; which do not expand.
+         (expands (append input-expands (make-list (- (length flat) (length input-expands)))))
          (width (reduce #'max (loop for a in flat for e in expands
                                     when e collect (graph-width graph a))
                         :initial-value 1))
          (template
-           (handler-case (ugen-template ugen (loop for a in flat for e in expands
+           (handler-case (ugen-template ugen (loop for a in flat for e in input-expands
                                                    collect (if e 1 (graph-width graph a))))
              (synth-width-error (e)
                ;; From an argument too narrow; when that argument depends on
@@ -371,10 +407,39 @@ rest; a missing input is its default (a constant)."
                  (setf (aref given i) (list (pop args))))))
     (loop for input in inputs
           for g across given
-          collect (cond (g (compile-expression graph (first g)))
+          collect (cond (g (let ((v (compile-value graph (first g))))
+                             (cond ((input-array-max input)
+                                    (unless (array-value-p v)
+                                      (compile-error form "Input ~A of ~A is declared :type (array ~
+                                                           :max ~D): it takes an array, as in #(1 2 3) ~
+                                                           or an array parameter, not ~S."
+                                                     (symbol-name (input-name input)) name
+                                                     (input-array-max input) (first g))))
+                                   ((array-value-p v)
+                                    (compile-error form "Input ~A of ~A is not declared :type (array ~
+                                                         ...), so it cannot take the array ~S: an ~
+                                                         array never expands. Pick elements with ~
+                                                         (AREF a i), or pass (CHANNELS a)."
+                                                   (symbol-name (input-name input)) name (first g))))
+                             v))
                         ((input-default input) (const-node graph (input-default input)))
                         (t (compile-error form "~A: input ~(~A~) is required (it has no default)."
                                           name (input-name input)))))))
+
+(defun array-argument (graph form ugen input array)
+  "The flat value an array INPUT of UGEN receives for ARRAY: its elements as
+f64, padded with zeros to the input's :max."
+  (let ((max (input-array-max input)))
+    (when (> (array-value-max array) max)
+      (compile-error form "Input ~A of ~A holds at most ~D elements (:max ~D); the array given ~
+                           holds up to ~D."
+                     (symbol-name (input-name input)) (symbol-name (ugen-name ugen)) max max
+                     (array-value-max array)))
+    (list-value graph (append (mapcar (lambda (e) (convert-node graph e :f64))
+                                      (array-value-elements array))
+                              (loop repeat (- max (array-value-max array))
+                                    collect (const-node graph 0d0)))
+                :form form)))
 
 (defun compile-ugen-call (graph form ugen)
   "The value of FORM, a call of UGEN (see the file comment). Inputs
@@ -382,14 +447,26 @@ declared :EXPAND NIL get their whole value, which must be flat."
   (let ((name (symbol-name (ugen-name ugen))))
     (when (member name *inlining* :test #'string=)
       (compile-error form "~A calls itself (in ~S); a ugen cannot be recursive." name form))
-    (let ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
-          ;; Ugen inputs are f64: integer arguments are converted.
-          (values (mapcar (lambda (v) (value-to-f64 graph v)) (ugen-call-arguments graph form ugen))))
+    (let* ((expands (mapcar #'input-expands-p (ugen-inputs ugen)))
+           (lengths '())
+           ;; Ugen inputs are f64: integer arguments are converted. An array
+           ;; argument becomes its elements, padded to the input's :max, and
+           ;; its length, passed after the inputs.
+           (values (loop for v in (ugen-call-arguments graph form ugen)
+                         for input in (ugen-inputs ugen)
+                         for max = (input-array-max input)
+                         collect (if max
+                                     (progn
+                                       (push (array-value-length v) lengths)
+                                       (array-argument graph form ugen input v))
+                                     (value-to-f64 graph v)))))
       (loop for v in values
             for input in (ugen-inputs ugen)
             unless (or (input-expands-p input) (integerp v))
               do (compile-error form "Input ~A of ~A does not expand, so its value cannot be nested."
                                 (symbol-name (input-name input)) name))
+      (setf values (append values (reverse lengths))
+            expands (append expands (make-list (length lengths))))
       (expand-call graph values expands
                    (lambda (flat)
                      ;; Identical calls are inlined once.
@@ -401,17 +478,31 @@ declared :EXPAND NIL get their whole value, which must be flat."
 ;;; Definition
 
 (defun normalize-ugen-input (ugen-name spec)
-  "SPEC, NAME or (name &key range default units (expand t)), checked, with
-every key present."
+  "SPEC, NAME or (name &key range default units (expand t) type), checked,
+with every key present but :type, which is kept only when given (an array
+input: (array :max n); it does not expand)."
   (let ((spec (if (symbolp spec) (list spec) spec)))
     (unless (and (proper-list-p spec) spec (evenp (length (rest spec))))
-      (error "defugen ~S: input spec ~S must be NAME or (NAME &key range default units expand)."
+      (error "defugen ~S: input spec ~S must be NAME or (NAME &key range default units expand type)."
              ugen-name spec))
     (loop for (key) on (rest spec) by #'cddr
-          unless (member key '(:range :default :units :expand))
+          unless (member key '(:range :default :units :expand :type))
             do (error "defugen ~S: input ~S has the unknown key ~S; the keys are :RANGE :DEFAULT ~
-                       :UNITS :EXPAND." ugen-name (first spec) key))
-    (destructuring-bind (name &key range default units (expand t)) spec
+                       :UNITS :EXPAND :TYPE." ugen-name (first spec) key))
+    (destructuring-bind (name &key range default units (expand t) (type nil type-p)) spec
+      (when type-p
+        (unless (array-type-spec-p type)
+          (error "defugen ~S: input ~S has :type ~S; an input's type is (array :max n)."
+                 ugen-name name type))
+        (parse-array-type type (lambda (control &rest args)
+                                 (error "defugen ~S: input ~S: ~?" ugen-name name control args))
+                          :elements nil)
+        (when (or range default (member :expand (rest spec)))
+          (error "defugen ~S: array input ~S takes no :range, :default or :expand (an array ~
+                  never expands)." ugen-name name))
+        (return-from normalize-ugen-input
+          (list name :range nil :default nil :units units :expand nil
+                     :type (list :array :max (getf (rest type) :max)))))
       (unless (valid-variable-p name)
         (error "defugen ~S: input name ~S is not a symbol." ugen-name name))
       (when range
@@ -493,9 +584,9 @@ the function behind DEFUGEN. Returns NAME."
 definition (see the file comment), with the ugens of *UGENS*; caches the
 template unless it is width-limited and records the ugens it calls (UGEN-USES).
 Signals SYNTH-COMPILE-ERROR; returns the single-float literals."
-  (let ((widths (make-list (length (ugen-inputs ugen)) :initial-element 1)))
+  (let ((widths (ugen-base-widths ugen)))
     (multiple-value-bind (template single-floats width-limited)
-        (compile-template ugen widths :check (notevery #'input-expands-p (ugen-inputs ugen)))
+        (compile-template ugen widths :check (ugen-narrow-inputs-p ugen))
       (unless width-limited
         (setf (gethash widths (ugen-templates ugen)) template))
       (setf (ugen-uses ugen) (template-ugens template))
@@ -522,11 +613,16 @@ required. Returns NAME.
     [:max-output x] [:min-block-size n] [:reference fn]
     form ...)
 
-An INPUT-SPEC is NAME or (NAME &key range default units (expand t)): RANGE
-is (lo hi), DEFAULT a number. An input declared :EXPAND NIL takes no part
-in multichannel expansion: the body gets its whole value, and is compiled
-for its width at each call (a body that needs it wider than one channel is
-checked there, not at definition).
+An INPUT-SPEC is NAME or (NAME &key range default units (expand t) type):
+RANGE is (lo hi), DEFAULT a number. An input declared :EXPAND NIL takes no
+part in multichannel expansion: the body gets its whole value, and is
+compiled for its width at each call (a body that needs it wider than one
+channel is checked there, not at definition). An input declared :TYPE
+(array :max n) takes an array whole (see DEFSYNTH, Arrays): in the body it
+is an array of N f64 elements and its current length, padded with zeros
+past the array given; it has no range, default or expansion, and any
+other value there is a compile error, as is an array given to an input
+not declared so.
 
 The body is the language of DEFSYNTH bodies (without OUT), plus (state
 (var init) ...) as its first form, per-instance and per-channel variables
@@ -587,7 +683,9 @@ Examples:
   (let ((y (f64 s)))
     (setf s (wrap-bits (logior (ash s 1) (logand (logxor (ash s -16) (ash s -13)) 1)) 17))
     y))
-=> DOC-LFSR"
+=> DOC-LFSR
+(defugen doc-sum ((xs :type (array :max 8))) (mix (channels xs)))
+=> DOC-SUM"
   (let ((options '())
         (body options-and-body))
     (loop while (and body (keywordp (first body)))

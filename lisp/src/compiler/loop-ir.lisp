@@ -49,6 +49,11 @@ its operands alone (no state)."
 (an fb form's variable or a ugen's state variable) and :fb (graph.lisp)."
   (member op '(:z1 :fb-var :fb)))
 
+(defun param-op-p (op)
+  "True for the ops that read a parameter from the state: :param, and an
+array parameter's :param-elt (an element) and :param-len (its length)."
+  (member op '(:param :param-elt :param-len)))
+
 (defun alias-op-p (op)
   "True for the ops that compute nothing but name channels of other nodes."
   (member op '(:pack :chan)))
@@ -57,7 +62,7 @@ its operands alone (no state)."
   "The node ids NODE (id op . operands) reads: its operands but literals."
   (destructuring-bind (op &rest operands) (rest node)
     (case op
-      ((:const :param :input :sample-rate :fb-var) '())
+      ((:const :param :param-elt :param-len :input :sample-rate :fb-var) '())
       (:chan (list (first operands)))
       (:out (rest operands))
       (t (node-operand-ids op operands)))))
@@ -101,7 +106,7 @@ that is live."
           (setf (aref rates id)
                 (cond ((eq op :const) :constant)
                       ((eq op :sample-rate) :init)
-                      ((eq op :param) :block)
+                      ((member op '(:param :param-elt :param-len)) :block)
                       ((eq op :input) :sample)
                       ((eq op :out) nil)
                       ((alias-op-p op)
@@ -115,7 +120,7 @@ that is live."
   (let ((deps (make-array (length ir) :initial-element '())))
     (dolist (node ir deps)
       (setf (aref deps (first node))
-            (if (eq (second node) :param)
+            (if (member (second node) '(:param :param-elt :param-len))
                 (list (third node))
                 (reduce #'union (mapcar (lambda (i) (aref deps i)) (node-inputs node))
                         :initial-value '()))))))
@@ -280,7 +285,7 @@ a list that is never read), the others in IR order."
         (unless (alias-op-p op)
           (case (aref rates id)
             (:init (push (list :value id) load))
-            (:block (unless (eq op :param) (push (list :value id) block-steps)))
+            (:block (unless (param-op-p op) (push (list :value id) block-steps)))
             (:sample (when (aref live id) (push id segment)))))))
     (flet ((step-deps (step)
              (sort (copy-list (aref deps (second step))) #'<)))

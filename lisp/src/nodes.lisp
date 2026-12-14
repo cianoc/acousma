@@ -134,9 +134,13 @@ the parameter's range, 200d0 for a 0 to 127 midinote, it is sent as the
 integer 200 is, unchanged), anything
 but a member keyword for an
 :enum, anything but T or NIL for a :bool, and anything but a real for an
-f64. An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
+f64. An array parameter takes a vector of at most its :max reals (#(400
+800), whole numbers for an integer element type); a number, a list or a
+longer vector is refused, as is a vector given to any other parameter.
+An f64 outside its range is sent as it is. PARAM-TYPE-ERROR-PARAM is
 the parameter name given, -SYNTHDEF the synthdef's name, -VALUE the value
-and -EXPECTED the kind: :f64, :int, :bool or (:enum key ...).
+and -EXPECTED the kind: :f64, :int, :bool, (:enum key ...), or for an array
+(:array :max n), with :element e after it for an integer element type E.
 
 Examples (engine):
 (defsynth doc-voice ((note :type midinote) (wave :type (:enum :sine :saw)) (gate :type bool))
@@ -150,17 +154,30 @@ Examples (engine):
 => \"Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64), not 60.5.\"
 (typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
 => T
+(defsynth doc-chord ((freqs :type (array :max 4) :default #(220 330))) (out 0 (mix (channels freqs))))
+(handler-case (play 'doc-chord :args '(:freqs (220 330 440)))
+  (param-type-error (c) (princ-to-string c)))
+=> \"Parameter :FREQS of synthdef DOC-CHORD takes a vector of at most 4 reals, written #(...) as in #(220 330), not (220 330 440).\"
 (quit)")
   (:report (lambda (c s)
-             (let ((expected (param-type-error-expected c)))
-               (format s "Parameter ~S of synthdef ~S takes ~?, not ~S."
+             (let ((expected (param-type-error-expected c))
+                   (*print-pretty* nil))     ; a list value prints on one line
+               (format s "Parameter ~S of synthdef ~S takes ~?, not ~S.~@[ A vector is sent only ~
+                          to an array parameter.~]"
                        (param-type-error-param c) (param-type-error-synthdef c)
-                       (cond ((consp expected) "one of ~{~S~^, ~}")
+                       (cond ((and (consp expected) (eq (first expected) :array))
+                              "a vector of at most ~D ~:[reals~;whole numbers~], written #(...) as in #(220 330)")
+                             ((consp expected) "one of ~{~S~^, ~}")
                              ((eq expected :int) "an integer (a whole number that fits in an i64)")
                              ((eq expected :bool) "T or NIL")
                              (t "a real number"))
-                       (and (consp expected) (list (rest expected)))
-                       (param-type-error-value c))))))
+                       (cond ((and (consp expected) (eq (first expected) :array))
+                              (list (getf (rest expected) :max) (getf (rest expected) :element)))
+                             ((consp expected) (list (rest expected))))
+                       (param-type-error-value c)
+                       (and (vectorp (param-type-error-value c))
+                            (not (stringp (param-type-error-value c)))
+                            (not (and (consp expected) (eq (first expected) :array)))))))))
 
 (setf (documentation 'param-type-error-param 'function)
       "Returns the parameter name given (a keyword, as passed to PLAY or
@@ -381,14 +398,35 @@ infinities and 1d300 are not."
   "VALUE for parameter INDEX of SYNTHDEF (given as PARAM) as the double sent:
 a real for an f64 (outside its range too), a whole number for an :int (an
 integer, or a float with no fractional part that fits in an i64), T or NIL
-for a :bool (1 or 0), a member for an :enum (its index). Signals
-PARAM-TYPE-ERROR otherwise."
+for a :bool (1 or 0), a member for an :enum (its index). For an :array, a
+vector of at most its :max reals (whole numbers for an integer element
+type), sent as a simple-vector of doubles. Signals PARAM-TYPE-ERROR
+otherwise."
   (let* ((info (third (nth index (%synthdef-params synthdef))))
          (kind (getf info :kind :f64))
          (members (getf info :members)))
     (flet ((refuse ()
              (error 'param-type-error :param param :synthdef (%synthdef-name synthdef) :value value
-                                      :expected (if (eq kind :enum) (cons :enum members) kind))))
+                                      :expected (case kind
+                                                  (:enum (cons :enum members))
+                                                  (:array (list* :array :max (getf info :max)
+                                                                 (unless (eq (getf info :element) :f64)
+                                                                   (list :element (getf info :element)))))
+                                                  (t kind)))))
+      (when (eq kind :array)
+        (unless (and (vectorp value) (not (stringp value))
+                     (<= (length value) (getf info :max))
+                     (every (if (eq (getf info :element) :f64) #'realp #'whole-number-p) value))
+          (refuse))
+        (return-from param-value
+          (map 'simple-vector
+               (lambda (x)
+                 (handler-case (real-to-double x)
+                   (arithmetic-error ()
+                     (error "The value ~S of parameter ~S does not fit in a double-float." x param))))
+               value)))
+      (when (and (vectorp value) (not (stringp value)))
+        (refuse))
       (ecase kind
         (:f64 (unless (realp value) (refuse)))
         (:int (unless (whole-number-p value) (refuse)))
@@ -403,7 +441,8 @@ PARAM-TYPE-ERROR otherwise."
 
 (defun encode-args (synthdef args)
   "ARGS (a plist of parameter names and values) as the flat (index value ...)
-list of NEW_NODE (see PARAM-VALUE)."
+list of NEW_NODE (see PARAM-VALUE): each value a double, or for an array
+parameter a vector of doubles."
   (unless (and (listp args) (evenp (length args)))
     (error "ARGS must be a plist of parameter names and values, not ~S." args))
   (loop for (param value) on args by #'cddr
@@ -761,8 +800,9 @@ time."
 (defun play (name &key at args (server *server*))
   "Starts a node of synthdef NAME at time AT (seconds, (SAMPLES n), or NIL
 for as soon as possible) and returns its node id. ARGS is a plist of
-parameter names and numbers, e.g. (:freq 440 :amp 0.1); the others keep
-their defaults. The synthdef is built for the server's block size and
+parameter names and numbers, e.g. (:freq 440 :amp 0.1), or vectors for
+array parameters, e.g. (:freqs #(400 800 1200)); the others keep their
+defaults. The synthdef is built for the server's block size and
 loaded first if needed (awaiting the load), after reading the build
 environment. A play that needs neither (this version of the synthdef is
 loaded on SERVER, and the build environment has not been read differently
@@ -774,7 +814,8 @@ PARAM-TYPE-ERROR for a value its parameter's kind does not take: an :int
 takes an integer or a float with no fractional part that fits in an i64
 (60d0 is sent as 60; one outside the parameter's range is sent unchanged,
 as the same integer is), a :bool T or NIL (sent as 1 or 0), an :enum one of its
-members (sent as its index) and an f64 any real, in its range or not. If the LOAD fails,
+members (sent as its index), an array a vector of at most its :max reals
+(its current length becomes the vector's) and an f64 any real, in its range or not. If the LOAD fails,
 no node is started and nothing more is sent: it signals
 SYNTHDEF-LOAD-REFUSED if the engine rejected the LOAD, else the timeout
 (FUTURE-TIMEOUT) or connection error (ENGINE-GONE, ...). Either way no
