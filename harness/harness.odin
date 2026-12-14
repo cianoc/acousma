@@ -338,8 +338,11 @@ clear_held :: proc(n: ^Instance) {
 count_problem :: proc(d: ^abi.Synth_Desc, index: u16, count: int) -> string {
 	p := d.params[index]
 	if p.kind == abi.PARAM_ARRAY {
-		if count > min(p.max_length, abi.MAX_ARRAY_LENGTH) {
-			return fmt.tprintf("array parameter %s holds at most %d values, got %d", p.name, p.max_length, count)
+		// The loader keeps max_length within 1 to MAX_ARRAY_LENGTH, so the
+		// limit is max_length; the min guards a descriptor built by hand.
+		limit := min(p.max_length, abi.MAX_ARRAY_LENGTH)
+		if count > limit {
+			return fmt.tprintf("array parameter %s holds at most %d values, got %d", p.name, limit, count)
 		}
 	} else if count != 1 {
 		return fmt.tprintf("parameter %s takes 1 value, got %d", p.name, count)

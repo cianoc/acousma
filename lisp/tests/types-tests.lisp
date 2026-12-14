@@ -798,9 +798,8 @@ without SIMD."
 compiler 0.17.0 (before numeric types). The source digests were recorded
 again for protocol v6 (plan 3b, Task 5), whose EVENT_PARAM payload moved a
 parameter event's value after a count: only PROCESS's reading of a
-parameter event changed (checked by mapping those lines back to the old
-ones, which gave the old digests); the IR digests are the ones recorded
-first.")
+parameter event changed (F64-PINS-TRANSITION maps those lines back and
+checks the old digests); the IR digests are the ones recorded first.")
 
 (define-test f64-unchanged
   (at::with-scratch-synthdef-cache (cache)
@@ -810,6 +809,76 @@ first.")
       (loop for name in names
             for want in *f64-pins*
             do (is equal want (f64-pin name) "~A changed" (symbol-name name))))))
+
+(defparameter *f64-pins-before-arrays*
+  '(("TEST-TONE" "5007e18124f5963c1384b18422b895c83c2ee9d8e05d56a8b7d3c4cfe2bd6263"
+     "5007e18124f5963c1384b18422b895c83c2ee9d8e05d56a8b7d3c4cfe2bd6263")
+    ("PIN-FB-STEREO" "f7450c10f861962d5425a564032a8a0a1f5c8c531270cd28ff70500c0ed8faf1"
+     "158f687b4ca52d64f94cca5fbad2b6a3380eee22a50cccf0b6a32c7e35be374a")
+    ("PIN-SPLAY" "aa5175997ddf75067c633aded39dd6f1c6f4d5e50747f3a38f65e6040c3edbc8"
+     "cfa7d6fdce0cf5ee73ce7caacaf206334c64acaa52efe85b993f34f2d7ca15c2")
+    ("PIN-VECTOR" "b0fc91b80467bb75ff05dd119406a3e67aaf1ce8ae96b6b6141ceb8586b2212e"
+     "10f3d653cc41b9192a9dd9648f569c84d69ad71d7290973e61acbb59dba6a2f1")
+    ("PIN-WIDE" "093601875fcbb195537fb2ed3fe0cb23c80a8a34f2d47668ece7353d1379c944"
+     "a5a5d0b6a7aef143c491954a18b9deb08443722d831b885da8f34602051468f2")
+    ("UGEN-TEST/SAW" "af33bdd52db14031c1fd98dcfd173f40e7014789f10fc4909a84a400d9e7fe3b"
+     "af33bdd52db14031c1fd98dcfd173f40e7014789f10fc4909a84a400d9e7fe3b")
+    ("UGEN-TEST/SAW/3" "c3d5213eb9b9b89f7db9a3760c4a9a56838810f8a8b8d049f85bda24ecbff77f"
+     "01802b21889c477d4f2154f80c1327e75b8bd76cb2870ea3690effb80a20f62e")
+    ("UGEN-TEST/SIN-OSC" "ba7539a7c8b09d669be93937a0f4ccb67da7d4e4d826fe291814aee540ffaacb"
+     "ba7539a7c8b09d669be93937a0f4ccb67da7d4e4d826fe291814aee540ffaacb")
+    ("UGEN-TEST/SIN-OSC/3" "5c2a62e785cdab8e9df26fd99bc49f0149390ecac8347887ad16ed5dfaf9d223"
+     "d91713311c391eb8b75704303baaadc64b8ff3455d4ecbb9dc276a0c9d1cf8bb")
+    ("UGEN-TEST/PULSE" "9453ab1d73841746bcafbd58fbd98215b09fa4c81294f00726d35fd6cc2a2e02"
+     "9453ab1d73841746bcafbd58fbd98215b09fa4c81294f00726d35fd6cc2a2e02")
+    ("UGEN-TEST/PULSE/3" "0c5e7b0b63238117c1b15cc3f1395b0822164b825c4038aabf287a7325edaa7b"
+     "f1396a7a93f8dfceebd0d4a72ca0947226f4b47ee4d4520a75b565151a94d166")
+    ("UGEN-TEST/LPF" "c871a72ec818469e126862d53e57899f2ad83cf8bf47b13127af558ea61824fe"
+     "c871a72ec818469e126862d53e57899f2ad83cf8bf47b13127af558ea61824fe")
+    ("UGEN-TEST/LPF/3" "aea10e9fd71b4ea2fd2259c06da09cb081565e799aadcaec330ff7f48c8e4262"
+     "53005fffa10078c355f1c0f32134cdba18552b558cd8fc8751f0d8d42a1aefff")
+    ("UGEN-TEST/HPF" "095db6ded87314b8b0ee355ac3ebc64e568bb2bb6c209f91319459bdb3eaef89"
+     "095db6ded87314b8b0ee355ac3ebc64e568bb2bb6c209f91319459bdb3eaef89")
+    ("UGEN-TEST/HPF/3" "58767b973ffd73036291a9c0927ada542a00a99d419b10d94bfeb298f798ab2f"
+     "fbb72f28f5908291d53683bda1c7a32a1c01d01b9339e07e5b85807da611fd29")
+    ("UGEN-TEST/BPF" "fd9aea1b050d395cdc8776ab39299615a9b3d728639b68352acf843e2ef2e27c"
+     "fd9aea1b050d395cdc8776ab39299615a9b3d728639b68352acf843e2ef2e27c")
+    ("UGEN-TEST/BPF/3" "98d3f4877bb83b6f33a3096a8c335164742d662ade7e794bad42dbe83896a944"
+     "4d21c50aa3e6e5aeb657b5ddd796167a6c14ac94df17b79649097746e3907dc2")
+    ("UGEN-TEST/ONEPOLE" "b88d20675d5d041ff3f666dd5da12fa5f8677ace8a935f7232d795d67faa8feb"
+     "b88d20675d5d041ff3f666dd5da12fa5f8677ace8a935f7232d795d67faa8feb")
+    ("UGEN-TEST/ONEPOLE/3" "8de8dff8a26646ce8c1a9bef48fc7857cb30c252311d6c744dc2b48ccd6744d4"
+     "58fc0a5d8b43cc8c2619487de8d4de1ac71240e29f457bd5797374cbc7bcfcf4"))
+  "The source digests of *F64-PINS* as recorded before protocol v6 (plan 3b,
+Task 5): name, then SIMD and scalar digests of the emitted source with
+*COMPILER-VERSION* \"0.17.0\".")
+
+(defun source-before-arrays (source)
+  "SOURCE (emitted code) with the three lines of PROCESS that read a
+parameter event mapped back to their form before EVENT_PARAM gained a count."
+  (let* ((a (format nil "		pe := (^abi.Param_Event)(ev)~%"))
+         (b "&& int(h.port) < NUM_PARAMS && pe.count == 1 {")
+         (c "s.p[h.port] = abi.param_event_values(pe)[0]"))
+    (setf source (uiop:frob-substrings source (list a) ""))
+    (setf source (uiop:frob-substrings source (list b) "&& int(h.port) < NUM_PARAMS {"))
+    (uiop:frob-substrings source (list c) "s.p[h.port] = (^f64)(rawptr(uintptr(ev) + size_of(abi.Event_Header)))^")))
+
+(define-test f64-pins-transition
+  ;; The re-recorded source digests differ from the first ones only in how
+  ;; PROCESS reads a parameter event: mapping those lines back gives the old
+  ;; digests, for every pin synthdef, with and without SIMD.
+  (at::with-scratch-synthdef-cache (cache)
+    (let ((names (define-f64-pin-synthdefs)))
+      (is = (length *f64-pins-before-arrays*) (length names))
+      (loop for name in names
+            for (want-name want-simd want-scalar) in *f64-pins-before-arrays*
+            do (is string= want-name (symbol-name name))
+               (flet ((old (simd)
+                        (let ((nami:*compiler-version* "0.17.0")
+                              (nami:*simd* simd))
+                          (nami::sha-256-hex (source-before-arrays (at::emitted-source name))))))
+                 (is string= want-simd (old t) "~A (SIMD)" want-name)
+                 (is string= want-scalar (old nil) "~A (scalar)" want-name))))))
 
 ;;; Arrays (docs/spec.md, "Arrays"; plan 3b D3): a vector literal is one
 ;;; constant array and never expands; AREF clamps its index; LENGTH is i64;
@@ -849,7 +918,21 @@ first.")
                                    '((out 0 (list (aref #(10 20 30) (arr-counter)))))
                                    :internal t)
                                  (coerce (first (am:run-synthdef 'arr :frames 5 :simd simd)) 'list)))))
-        (remhash "ARR-COUNTER" nami::*ugens*)))
+        (remhash "ARR-COUNTER" nami::*ugens*))
+      ;; A u64 index at run time is clamped as a u64: 2^63, 2^64 - 1 and 2^40
+      ;; select the last element (they do not wrap to a negative i64), 1 the
+      ;; second.
+      (unwind-protect
+           (dolist (case (list (list (expt 2 63) 30d0) (list (1- (expt 2 64)) 30d0)
+                               (list (expt 2 40) 30d0) (list 1 20d0)))
+             (destructuring-bind (index want) case
+               (nami::register-ugen 'arr-u64 '()
+                                    `((state (n ,index :type u64))
+                                      n))
+               (is equal (list (list want) (list want))
+                   (run '((out 0 (aref #(10 20 30) (arr-u64)))))
+                   "index ~D" index)))
+        (remhash "ARR-U64" nami::*ugens*)))
     ;; An array is never expanded over a ugen input: an error naming the
     ;; ugen and the input.
     (flet ((message-has (body &rest parts)

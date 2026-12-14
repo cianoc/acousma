@@ -291,7 +291,13 @@ or NIL."
     ;; exactly as the same integer: both are sent unchanged.
     (is equal (nami::encode-args kinds '(:n 200)) (nami::encode-args kinds '(:n 200d0)))
     (is equal '(0 200d0) (nami::encode-args kinds '(:n 200d0)))
-    (dolist (bad (list 60.5d0 (nan) sb-ext:double-float-positive-infinity 1d300 1/2))
+    ;; The i64 ends that a double holds exactly are taken.
+    (is equal (list 0 (float (- (expt 2 63)) 1d0)) (nami::encode-args kinds (list :n (- (expt 2 63)))))
+    (is equal (list 0 (float (expt 2 53) 1d0)) (nami::encode-args kinds (list :n (expt 2 53))))
+    ;; An integer outside the i64 range, or one a double cannot hold exactly,
+    ;; is refused as a float would be (no saturation at the boundary).
+    (dolist (bad (list 60.5d0 (nan) sb-ext:double-float-positive-infinity 1d300 1/2
+                       (expt 10 300) (- (expt 10 300)) (expt 2 63) (1+ (expt 2 53))))
       (let ((c (param-type-error-of (lambda () (nami::encode-args kinds (list :n bad))))))
         (true c "~S accepted for :n" bad)
         (when c
@@ -389,7 +395,7 @@ or NIL."
     (message-has '((xs :type (array :max 2) :default 1)) "XS" "#(")
     (message-has '((xs :type (array :max 2) :default (1 2))) "XS" "#(")
     (message-has '((xs :type (array :max 0))) "XS" ":MAX")
-    (message-has '((xs :type (array :max 65))) "XS" "64")
+    (message-has '((xs :type (array :max 1025))) "XS" "1024")
     (message-has '((xs :type (array))) "XS" ":MAX")
     (message-has '((xs :type (array :max 2 :element f32))) "XS" "F32")
     (message-has '((xs :type (array :max 2 :element i32) :default #(1.5))) "XS" "integer")
@@ -462,6 +468,84 @@ or NIL."
           (nami:quit s)
           (uiop:delete-file-if-exists wav))))))
 
+;;; A 1024-value array parameter (the most there can be), read one element a
+;;; sample: output frame n (from the node's start) is element n mod 1024.
+(defun define-long-array ()
+  (nami::register-ugen 'long-cycle '()
+                       '((state (n 0 :type i64))
+                         (let ((y n)) (setf n (if (= n 1023) 0 (+ n 1))) y)))
+  (nami::define-synthdef 'long-arr '((vals :type (array :max 1024)))
+    '((out 0 (aref vals (long-cycle))))))
+
+(defun long-values (which)
+  (coerce (loop for k below 1024 collect (+ (* which 10000) k 0.25d0)) 'simple-vector))
+
+(define-test array-long-engine
+  ;; 1024 values through PLAY :ARGS, then 1024 others through SET-PARAM at
+  ;; sample 2048: each arrives intact, the second at exactly that sample.
+  (let ((wav (at::scratch-wav "array-long")))
+    (at::with-scratch-synthdef-cache (cache)
+      (unwind-protect
+           (let ((s (nami:boot :driver :null :outputs 1)))
+             (define-long-array)
+             (unwind-protect
+                  (let ((node (nami:play 'long-arr :args (list :vals (long-values 1)) :at (nami:samples 0) :server s)))
+                    (nami:await (nami:set-param node :vals (long-values 2) :at (nami:samples 2048) :server s)
+                                :timeout 10)
+                    (is eq t (nami:await (nami:send-command s :render 3072 (uiop:native-namestring wav) :f64)
+                                         :timeout 10))
+                    (let ((samples (at::read-wav-f64 wav))
+                          (v1 (long-values 1))
+                          (v2 (long-values 2)))
+                      (is = 3072 (length samples))
+                      (is = 0 (loop for n below 2048 count (/= (aref samples n) (aref v1 (mod n 1024)))))
+                      (is = 0 (loop for n from 2048 below 3072 count (/= (aref samples n) (aref v2 (- n 2048)))))))
+               (nami:quit s)
+               (uiop:delete-file-if-exists wav)))
+        (remhash "LONG-CYCLE" nami::*ugens*)))))
+
+(define-test array-pool-exhausted
+  ;; An array pool of 1024 values holds one 1024-value SET-PARAM: the next is
+  ;; refused with an error naming the array pool; once the first has applied,
+  ;; another goes through.
+  (let ((wav (at::scratch-wav "array-pool")))
+    (at::with-scratch-synthdef-cache (cache)
+      (unwind-protect
+           (let ((s (nami:boot :driver :null :outputs 1 :array-pool 1024)))
+             (define-long-array)
+             (unwind-protect
+                  (let ((node (nami:play 'long-arr :args (list :vals (long-values 1)) :at (nami:samples 0) :server s)))
+                    (nami:await (nami:set-param node :vals (long-values 2) :at (nami:samples 1024) :server s)
+                                :timeout 10)
+                    (let ((c (handler-case
+                                 (progn (nami:await (nami:set-param node :vals (long-values 3)
+                                                                         :at (nami:samples 2048) :server s)
+                                                    :timeout 10)
+                                        nil)
+                               (nami:engine-error (c) c))))
+                      (true c "second array accepted")
+                      (when c
+                        (true (search "array pool" (nami:engine-error-message c)) (nami:engine-error-message c))))
+                    ;; A scalar-sized set needs no room in the pool.
+                    (nami:await (nami:set-param node :vals #(7) :at (nami:samples 1536) :server s) :timeout 10)
+                    (is eq t (nami:await (nami:send-command s :render 2048 (uiop:native-namestring wav) :f64)
+                                         :timeout 10))
+                    (let ((samples (at::read-wav-f64 wav)))
+                      (is equal (list (aref (long-values 1) 1023) (aref (long-values 2) 0)
+                                      (aref (long-values 2) 511) 7d0)
+                          (list (aref samples 1023) (aref samples 1024) (aref samples 1535) (aref samples 1536))))
+                    ;; The first array has applied: its chunks come back for this one.
+                    (nami:await (nami:set-param node :vals (long-values 3) :at (nami:samples 2048) :server s)
+                                :timeout 10)
+                    (is eq t (nami:await (nami:send-command s :render 3072 (uiop:native-namestring wav) :f64)
+                                         :timeout 10))
+                    (let ((samples (at::read-wav-f64 wav)) ; frames 2048 to 3071
+                          (v3 (long-values 3)))
+                      (is = 0 (loop for k below 1024 count (/= (aref samples k) (aref v3 k))))))
+               (nami:quit s)
+               (uiop:delete-file-if-exists wav)))
+        (remhash "LONG-CYCLE" nami::*ugens*)))))
+
 (define-test array-rule-client
   (define-param-array)
   (define-param-p1)
@@ -480,12 +564,12 @@ or NIL."
                    (dolist (p parts)
                      (true (search p m) "~S: ~A does not mention ~S" args m p)))))))
       ;; A vector to a non-array parameter.
-      (check p1 '(:freq #(1 2)) :f64 "FREQ" "array")
+      (check p1 '(:freq #(1 2)) :f64 "FREQ" "array" "#(")
       ;; A number or a list to an array parameter: the message suggests #(...).
       (check ap '(:freqs 3) '(:array :max 4) "FREQS" "#(")
       (check ap '(:freqs (1 2)) '(:array :max 4) "FREQS" "#(")
       ;; Longer than :max: the message names the maximum.
-      (check ap '(:freqs #(1 2 3 4 5)) '(:array :max 4) "FREQS" "4")
+      (check ap '(:freqs #(1 2 3 4 5)) '(:array :max 4) "FREQS" "4" "#(")
       ;; An element that is not a real number.
       (check ap '(:freqs #(1 :x)) '(:array :max 4) "FREQS")))
   ;; PLAY and SET-PARAM signal it before anything is sent.

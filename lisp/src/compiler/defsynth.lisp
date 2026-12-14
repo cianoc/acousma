@@ -81,7 +81,7 @@ parameter's kind, range and default; the rest is kept in Lisp
 (SYNTHDEF-PARAM-INFO). PLAY and SET-PARAM check values by kind
 (PARAM-TYPE-ERROR). A buffer or bus type is a compile error until plan 3c.
 An array parameter, (name :type (array :max n [:element type]) :default
-#(...)), holds up to N (1 to 64) values, f64 or of an integer type; its
+#(...)), holds up to N (1 to 1024) values, f64 or of an integer type; its
 current length is the length of the vector last sent.
 The BODY forms are
 (OUT bus signal), BUS a literal integer: the signal's channels go to

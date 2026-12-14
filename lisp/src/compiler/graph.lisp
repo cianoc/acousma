@@ -504,13 +504,18 @@ literal: here f64), its length a constant i64."
 
 (defun compile-aref-index (graph form)
   "The index of (aref a i), not a literal: one channel of an integer type,
-as an i64."
+as an i64. A u64 index is first clamped, in u64, to the i64 maximum, so a
+large one stays large (and selects the last element) instead of wrapping
+to a negative i64."
   (let ((index (compile-expression graph (third form))))
     (unless (flat-width-1-p graph index)
       (compile-error form "The index of AREF must be one channel, not ~S." (third form)))
-    (unless (integer-element-p (graph-element graph index))
-      (compile-error form "The index of AREF must be an integer (a literal, or a value such as ~
-                           (i32 x)), not the f64 ~S." (third form)))
+    (let ((element (graph-element graph index)))
+      (unless (integer-element-p element)
+        (compile-error form "The index of AREF must be an integer (a literal, or a value such as ~
+                             (i32 x)), not the f64 ~S." (third form)))
+      (when (eq element :u64)
+        (setf index (add-node graph :min (list index (add-node graph :const (list (element-max :i64) :u64)))))))
     (convert-node graph index :i64)))
 
 (defun compile-expression (graph form)

@@ -712,7 +712,7 @@ ENGINE-GONE instead of waiting forever."
 (declaim (ftype function read-build-environment-if-possible)) ; compiler/build.lisp
 
 (defun boot (&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device
-                  (profile :live) (overrides '()) report-latency report-period)
+                  (profile :live) (overrides '()) report-latency report-period array-pool)
   "Starts an engine process, connects to it and says HELLO. Returns the
 server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. DEVICE (a string,
 :MINIAUDIO only) picks the playback device by a case-insensitive match on its
@@ -723,6 +723,13 @@ several). PROFILE is a key of *SERVER-PROFILES* and OVERRIDES a plist of
 that profile's settings (see PROFILE-SETTING); an unknown one is an error
 naming the valid ones. Reads the build environment (see
 REFRESH-BUILD-ENVIRONMENT).
+
+ARRAY-POOL (values, from 64 to 2^26; default NIL, which is 262144, 2 MiB)
+sizes the engine's array pool, where the values of an array parameter's
+SET-PARAM wait until the sample they apply at. It is rounded up to a
+multiple of 64. A SET-PARAM whose values do not fit in what is free is
+refused: its future fails with an ENGINE-ERROR whose message names the
+array pool.
 
 REPORT-LATENCY and REPORT-PERIOD (frames, from 0 to 2^32 - 1; default NIL,
 which is 0) are for the :NULL driver only, for tests: they set the device
@@ -750,6 +757,7 @@ Examples (engine):
   (check-type device (or null (and string (satisfies plusp-length))))
   (check-type report-latency (or null (unsigned-byte 32)))
   (check-type report-period (or null (unsigned-byte 32) (eql :none)))
+  (check-type array-pool (or null (integer 64 #.(expt 2 26))))
   (when (and device (not (eq driver :miniaudio)))
     (error "~S ~S needs ~S ~S." :device device :driver :miniaudio))
   (loop for (option value) on (list :report-latency report-latency :report-period report-period) by #'cddr
@@ -774,6 +782,7 @@ Examples (engine):
                             (append
                              (when device (list "--device" device))
                              (when report-latency (list "--report-latency" (format-number-arg report-latency)))
+                             (when array-pool (list "--array-pool" (format-number-arg array-pool)))
                              (when report-period
                                (list "--report-period" (if (eq report-period :none)
                                                            "none"

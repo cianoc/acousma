@@ -1,6 +1,6 @@
 (in-package #:nami)
 
-;;;; Typed parameters (spec, "The language", Parameters; synth ABI v3).
+;;;; Typed parameters (spec, "The language", Parameters; synth ABI v4).
 ;;;;
 ;;;; A defsynth parameter is (name default), an f64 without a range as
 ;;;; before, or (name &key type default range curve units description). TYPE
@@ -81,7 +81,7 @@ anything else), for the SINGLE-FLOAT-LITERAL warning."
   (remove-if-not (lambda (x) (typep x 'single-float))
                  (cons default (and (proper-list-p range) range))))
 
-(defconstant +max-array-length+ 64
+(defconstant +max-array-length+ 1024
   "The largest :max of an array parameter or array ugen input (abi.MAX_ARRAY_LENGTH).")
 
 (defun array-type-spec-p (type)

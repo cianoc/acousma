@@ -1,6 +1,6 @@
 // Test synthdef claiming synth ABI v2, the version before Param_Desc gained
 // kind and max_length; the loader must refuse it (it would read v2's 32-byte
-// Param_Desc entries with v3's 48-byte stride). Otherwise valid.
+// Param_Desc entries with the 48-byte stride of v3 and later). Otherwise valid.
 package abi_v2
 
 import "engine:abi"

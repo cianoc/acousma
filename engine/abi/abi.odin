@@ -1,4 +1,4 @@
-// Synthdef ABI v3, shared by the engine and every synthdef library.
+// Synthdef ABI v4, shared by the engine and every synthdef library.
 // Natural alignment, no #packed. The structs passed one at a time (Synth_Desc,
 // Load_Env, Start_Args, Process_Ctx, Engine_Services) start with their size
 // and are only ever appended to. The arrays of Param_Desc and Port_Desc have
@@ -6,7 +6,7 @@
 // either struct bumps the version, and the loader refuses any other version.
 package abi
 
-SYNTH_ABI_VERSION :: 3 // 2: reset takes shared; 3: Param_Desc gains kind and max_length, EVENT_PARAM a count
+SYNTH_ABI_VERSION :: 4 // 2: reset takes shared; 3: Param_Desc gains kind and max_length; 4: EVENT_PARAM's payload is count, pad, values
 
 // CPU feature bits for Synth_Desc.cpu_features.
 CPU_NEON  :: u64(1) << 0
@@ -37,8 +37,11 @@ param_event_values :: #force_inline proc "contextless" (e: ^Param_Event) -> [^]f
 	return ([^]f64)(rawptr(uintptr(e) + size_of(Param_Event)))
 }
 
-// The most elements an array parameter can hold (Param_Desc.max_length).
-MAX_ARRAY_LENGTH :: 64
+// The most elements an array parameter can hold (Param_Desc.max_length, 1 to
+// this). The engine moves array values through a preallocated pool of
+// fixed-size chunks; arrays are for parameter-sized data, buffers (plan 3c)
+// for anything larger.
+MAX_ARRAY_LENGTH :: 1024
 
 // Opaque placeholder; completed in a later plan.
 Buffer_Table :: struct {}

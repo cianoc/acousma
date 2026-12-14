@@ -22,7 +22,7 @@ Examples:
 
 ### boot
 
-`(&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device (profile :live) (overrides (quote nil)) report-latency report-period)`
+`(&key (driver :miniaudio) (sample-rate 48000) (block-size 64) (outputs 2) device (profile :live) (overrides (quote nil)) report-latency report-period array-pool)`
 
 Starts an engine process, connects to it and says HELLO. Returns the
 server and sets *SERVER*. DRIVER is :MINIAUDIO or :NULL. DEVICE (a string,
@@ -34,6 +34,13 @@ several). PROFILE is a key of *SERVER-PROFILES* and OVERRIDES a plist of
 that profile's settings (see PROFILE-SETTING); an unknown one is an error
 naming the valid ones. Reads the build environment (see
 REFRESH-BUILD-ENVIRONMENT).
+
+ARRAY-POOL (values, from 64 to 2^26; default NIL, which is 262144, 2 MiB)
+sizes the engine's array pool, where the values of an array parameter's
+SET-PARAM wait until the sample they apply at. It is rounded up to a
+multiple of 64. A SET-PARAM whose values do not fit in what is free is
+refused: its future fails with an ENGINE-ERROR whose message names the
+array pool.
 
 REPORT-LATENCY and REPORT-PERIOD (frames, from 0 to 2^32 - 1; default NIL,
 which is 0) are for the :NULL driver only, for tests: they set the device
@@ -1261,7 +1268,7 @@ parameter's kind, range and default; the rest is kept in Lisp
 (SYNTHDEF-PARAM-INFO). PLAY and SET-PARAM check values by kind
 (PARAM-TYPE-ERROR). A buffer or bus type is a compile error until plan 3c.
 An array parameter, (name :type (array :max n [:element type]) :default
-#(...)), holds up to N (1 to 64) values, f64 or of an integer type; its
+#(...)), holds up to N (1 to 1024) values, f64 or of an integer type; its
 current length is the length of the vector last sent.
 The BODY forms are
 (OUT bus signal), BUS a literal integer: the signal's channels go to
@@ -2294,10 +2301,12 @@ Examples:
 
 Signalled by PLAY and SET-PARAM, before anything is sent,
 for a value its parameter's kind does not take (see SYNTHDEF-PARAM-INFO):
-anything but an integer for an :int (a float with no fractional part that
-fits in an i64, such as 60d0, counts as one, and is sent exactly; outside
-the parameter's range, 200d0 for a 0 to 127 midinote, it is sent as the
-integer 200 is, unchanged), anything
+anything but a whole number the synth receives exactly for an :int: an
+integer or a float with no fractional part (60d0 counts as 60), that fits
+in an i64 and that a double holds exactly, since values travel as doubles
+(10^300, -10^300 and 2^53 + 1 are refused; saturation applies only to
+arithmetic inside a synth). Outside the parameter's range, 200d0 for a 0 to
+127 midinote, it is sent as the integer 200 is, unchanged. Anything
 but a member keyword for an
 :enum, anything but T or NIL for a :bool, and anything but a real for an
 f64. An array parameter takes a vector of at most its :max reals (#(400
@@ -2319,7 +2328,7 @@ Examples (engine):
 => "Parameter :WAVE of synthdef DOC-VOICE takes one of :SINE, :SAW, not :TRI."
 (handler-case (play 'doc-voice :args '(:note 60.5))
   (param-type-error (c) (princ-to-string c)))
-=> "Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64), not 60.5."
+=> "Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64 and that a double holds exactly), not 60.5."
 (typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
 => T
 (defsynth doc-chord ((freqs :type (array :max 4) :default #(220 330))) (out 0 (mix (channels freqs))))

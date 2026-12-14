@@ -1,6 +1,6 @@
 (in-package #:nami)
 
-;;;; Loop IR -> Odin source for one synthdef library (synthdef ABI v3, see
+;;;; Loop IR -> Odin source for one synthdef library (synthdef ABI v4, see
 ;;;; engine/abi/abi.odin). Every exported proc is "c" and every helper
 ;;;; "contextless": nothing touches Odin's context or allocates.
 ;;;;

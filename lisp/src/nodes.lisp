@@ -128,10 +128,12 @@ Examples (engine):
    (expected :initarg :expected :reader param-type-error-expected))
   (:documentation "Signalled by PLAY and SET-PARAM, before anything is sent,
 for a value its parameter's kind does not take (see SYNTHDEF-PARAM-INFO):
-anything but an integer for an :int (a float with no fractional part that
-fits in an i64, such as 60d0, counts as one, and is sent exactly; outside
-the parameter's range, 200d0 for a 0 to 127 midinote, it is sent as the
-integer 200 is, unchanged), anything
+anything but a whole number the synth receives exactly for an :int: an
+integer or a float with no fractional part (60d0 counts as 60), that fits
+in an i64 and that a double holds exactly, since values travel as doubles
+(10^300, -10^300 and 2^53 + 1 are refused; saturation applies only to
+arithmetic inside a synth). Outside the parameter's range, 200d0 for a 0 to
+127 midinote, it is sent as the integer 200 is, unchanged. Anything
 but a member keyword for an
 :enum, anything but T or NIL for a :bool, and anything but a real for an
 f64. An array parameter takes a vector of at most its :max reals (#(400
@@ -151,7 +153,7 @@ Examples (engine):
 => \"Parameter :WAVE of synthdef DOC-VOICE takes one of :SINE, :SAW, not :TRI.\"
 (handler-case (play 'doc-voice :args '(:note 60.5))
   (param-type-error (c) (princ-to-string c)))
-=> \"Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64), not 60.5.\"
+=> \"Parameter :NOTE of synthdef DOC-VOICE takes an integer (a whole number that fits in an i64 and that a double holds exactly), not 60.5.\"
 (typep (play 'doc-voice :args '(:note 62 :wave :saw :gate t)) 'integer)
 => T
 (defsynth doc-chord ((freqs :type (array :max 4) :default #(220 330))) (out 0 (mix (channels freqs))))
@@ -168,7 +170,7 @@ Examples (engine):
                        (cond ((and (consp expected) (eq (first expected) :array))
                               "a vector of at most ~D ~:[reals~;whole numbers~], written #(...) as in #(220 330)")
                              ((consp expected) "one of ~{~S~^, ~}")
-                             ((eq expected :int) "an integer (a whole number that fits in an i64)")
+                             ((eq expected :int) "an integer (a whole number that fits in an i64 and that a double holds exactly)")
                              ((eq expected :bool) "T or NIL")
                              (t "a real number"))
                        (cond ((and (consp expected) (eq (first expected) :array))
@@ -384,10 +386,13 @@ UNKNOWN-PARAM."
                               :known (mapcar #'first params)))))
 
 (defun whole-number-p (value)
-  "True when VALUE is an integer, or a float with no fractional part that
-fits in an i64 (so converting it to the synth's i64 is exact). NaN, the
-infinities and 1d300 are not."
-  (or (integerp value)
+  "True when VALUE is a whole number that the synth receives exactly: an
+integer or a float with no fractional part, that fits in an i64 and that a
+double holds exactly (values travel as doubles). NaN, the infinities, 1d300,
+10^300, -10^300 and 2^53 + 1 are not."
+  (or (and (integerp value)
+           (<= (- (expt 2 63)) value (1- (expt 2 63)))
+           (= value (rational (coerce value 'double-float))))
       (and (floatp value)
            (not (sb-ext:float-infinity-p value))
            (not (sb-ext:float-nan-p value))
@@ -396,8 +401,8 @@ infinities and 1d300 are not."
 
 (defun param-value (synthdef index param value)
   "VALUE for parameter INDEX of SYNTHDEF (given as PARAM) as the double sent:
-a real for an f64 (outside its range too), a whole number for an :int (an
-integer, or a float with no fractional part that fits in an i64), T or NIL
+a real for an f64 (outside its range too), a whole number for an :int (see
+WHOLE-NUMBER-P: in the i64 range and exact as a double), T or NIL
 for a :bool (1 or 0), a member for an :enum (its index). For an :array, a
 vector of at most its :max reals (whole numbers for an integer element
 type), sent as a simple-vector of doubles. Signals PARAM-TYPE-ERROR

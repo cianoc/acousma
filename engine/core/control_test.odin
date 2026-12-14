@@ -378,14 +378,18 @@ test_to_rt_carry :: proc(t: ^testing.T) {
 	defer harness_destroy(&h)
 	if !load_fixture(t, &h) {return}
 
-	// Start + 10 sets; the pending heap holds 4 per block, the rest wait in the ring and the carry.
+	// Start + 10 sets; 4 slots (max_pending), so 4 are in flight per block and
+	// the rest wait in the control-side backlog until control_poll reclaims
+	// the slots the RT side returned.
 	new_node(&h, 2, 1, "fixture_level")
 	for i in 1 ..= 10 {
 		control_handle_command(&h.c, u64(10 + i), set_cmd(1, 0, f64(i) / 10))
 		expect_ok(t, &h, u64(10 + i))
 	}
+	testing.expect_value(t, len(h.c.to_rt_backlog), 7)
 	want := [3]f64{0.3, 0.7, 1.0} // last value applied in each block
 	for w, b in want {
+		if b > 0 {control_poll(&h.c)}
 		rt_tick(&h.c)
 		testing.expectf(t, h.c.engine.outputs[0][BS - 1] == w, "block %d: got %v, want %v", b, h.c.engine.outputs[0][BS - 1], w)
 	}
@@ -939,7 +943,7 @@ test_array_param_counts :: proc(t: ^testing.T) {
 	expect_ok(t, &h, 4)
 	control_handle_command(&h.c, 5, set_cmd_values(1, 4, seventeen[:]))
 	if msg, ok := expect_error(t, &h, 5, .bad_param, 1); ok {
-		testing.expectf(t, strings.contains(msg, "freqs") && strings.contains(msg, "16"), "message %q", msg)
+		testing.expect_value(t, msg, "node 1 (tp@typed_): array parameter freqs (index 4) holds at most 16 values, got 17")
 	}
 	// A scalar takes exactly one.
 	control_handle_command(&h.c, 6, set_cmd_values(1, 0, {1, 2}))
@@ -968,7 +972,7 @@ test_array_param_counts :: proc(t: ^testing.T) {
 
 @(test)
 test_array_set_reaches_rt :: proc(t: ^testing.T) {
-	// A SET_PARAM of an array becomes one Rt_Set carrying every value.
+	// A SET_PARAM of an array becomes one slot whose values are in array chunks.
 	tr: mem.Tracking_Allocator
 	context.allocator = track_begin(&tr)
 	defer track_end(t, &tr)
@@ -976,30 +980,69 @@ test_array_set_reaches_rt :: proc(t: ^testing.T) {
 	harness_init(&h)
 	defer harness_destroy(&h)
 	if !start_typed_params(t, &h) {return}
+	e := &h.c.engine
+	free_before := e.free_chunk_count
 	control_handle_command(&h.c, 3, set_cmd_values(1, 4, {1, 2, 3}, time = 1000))
 	expect_ok(t, &h, 3)
-	m: Rt_Msg
+	testing.expect_value(t, e.free_chunk_count, free_before - 1)
+	slot: u32
 	got := 0
 	for {
-		n, ok := ring_read(h.c.to_rt, mem.ptr_to_bytes(&m))
+		n, ok := ring_read(h.c.to_rt, mem.ptr_to_bytes(&slot))
 		if !ok {break}
-		testing.expect_value(t, n, size_of(Rt_Msg))
-		if s, is_set := m.(Rt_Set); is_set {
+		testing.expect_value(t, n, size_of(u32))
+		b := &e.slots[slot]
+		if b.kind == .Set {
 			got += 1
-			testing.expect_value(t, s.index, 4)
-			testing.expect_value(t, s.count, 3)
-			testing.expect_value(t, s.values[0], 1.0)
-			testing.expect_value(t, s.values[1], 2.0)
-			testing.expect_value(t, s.values[2], 3.0)
-			testing.expect_value(t, s.time, 1000 - h.c.engine.cfg.output_latency)
-		} else if st, is_start := m.(Rt_Start); is_start {
-			// Put the node back into the engine's hands, as rt_tick would.
-			rt_post(&h.c.engine, st)
+			testing.expect_value(t, b.index, 4)
+			testing.expect_value(t, b.count, 3)
+			vs := chunk_values(e, b.first_chunk)
+			testing.expect_value(t, vs[0], 1.0)
+			testing.expect_value(t, vs[1], 2.0)
+			testing.expect_value(t, vs[2], 3.0)
+			testing.expect_value(t, e.chunk_next[b.first_chunk], NO_CHUNK)
+			testing.expect_value(t, b.time, 1000 - e.cfg.output_latency)
 		}
+		// Put the slot into the engine's hands, as rt_tick would.
+		rt_post_slot(e, slot)
 	}
 	testing.expect_value(t, got, 1)
+	for _ in 0 ..< 1000 / BS + 2 {
+		rt_tick(&h.c)
+		control_poll(&h.c)
+	}	testing.expect_value(t, e.free_chunk_count, free_before) // the chunk came back
+}
+
+@(test)
+test_array_pool_full_refused :: proc(t: ^testing.T) {
+	// One chunk (64 values): a 16-value array set takes it; the next is refused
+	// with an error naming the array pool, a scalar set still goes through, and
+	// once the first has applied and control_poll has reclaimed its chunk an
+	// array set succeeds again.
+	tr: mem.Tracking_Allocator
+	context.allocator = track_begin(&tr)
+	defer track_end(t, &tr)
+	h: Harness
+	harness_init(&h, {engine = {sample_rate = 48000, block_size = BS, num_outputs = 2, array_values = ARRAY_CHUNK_VALUES}})
+	defer harness_destroy(&h)
+	if !start_typed_params(t, &h) {return}
+	vals := [16]f64{0 = 1, 15 = 16}
+	control_handle_command(&h.c, 3, set_cmd_values(1, 4, vals[:], time = 10))
+	expect_ok(t, &h, 3)
+	control_handle_command(&h.c, 4, set_cmd_values(1, 4, vals[:], time = 20))
+	if msg, ok := expect_error(t, &h, 4, .bad_message, 1); ok {
+		testing.expect(t, strings.contains(msg, "array pool full"), msg)
+		testing.expect(t, strings.contains(msg, "16 values"), msg)
+	}
+	control_handle_command(&h.c, 5, set_cmd(1, 0, 300, time = 20))
+	expect_ok(t, &h, 5)
+	rt_tick(&h.c)
+	control_poll(&h.c)
+	control_handle_command(&h.c, 6, set_cmd_values(1, 4, vals[:], time = 100))
+	expect_ok(t, &h, 6)
 	for _ in 0 ..< 3 {
 		rt_tick(&h.c)
 		control_poll(&h.c)
 	}
+	testing.expect_value(t, h.c.engine.free_chunk_count, 1)
 }
