@@ -214,6 +214,15 @@
                     #x00 #x00))))
     (is equal '(:type :error :request-id 9 :kind :invalid-argument :node-id 0 :message "") r)))
 
+(define-test decode-array-pool-full-error
+  ;; Kind 10, added within protocol v6.
+  (let ((r (nami:decode-reply
+            (octets #x1c #x00 #x00 #x00 #x66 #x00 #x00 #x00 #x09 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                    #x0a #x00
+                    #x03 #x00 #x00 #x00 #x00 #x00 #x00 #x00
+                    #x00 #x00))))
+    (is equal '(:type :error :request-id 9 :kind :array-pool-full :node-id 3 :message "") r)))
+
 (define-test decode-late
   (is equal '(:type :late :request-id 0 :node-id #x0001000000000002 :late-by 37)
       (nami:decode-reply
@@ -234,9 +243,9 @@
                                  #x02 #x00 #x00 #x00 #x00 #x00 #x01 #x00
                                  #x25 #x00 #x00 #x00 #x00 #x00 #x00))
       'nami:malformed-message)
-  ;; ERROR with kind 10 (out of range).
+  ;; ERROR with kind 11 (out of range).
   (fail (nami:decode-reply (octets #x1c #x00 #x00 #x00 #x66 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x00 #x00 #x00 #x00
-                                 #x0a #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
+                                 #x0b #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00 #x00))
       'nami:malformed-message)
   ;; Unknown reply type.
   (fail (nami:decode-reply (octets #x10 #x00 #x00 #x00 #x01 #x00 #x00 #x00 #x07 #x00 #x00 #x00 #x00 #x00 #x00 #x00))

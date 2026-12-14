@@ -1037,7 +1037,7 @@ test_array_pool_full_refused :: proc(t: ^testing.T) {
 	control_handle_command(&h.c, 3, set_cmd_values(1, 4, vals[:], time = 10))
 	expect_ok(t, &h, 3)
 	control_handle_command(&h.c, 4, set_cmd_values(1, 4, vals[:], time = 20))
-	if msg, ok := expect_error(t, &h, 4, .bad_message, 1); ok {
+	if msg, ok := expect_error(t, &h, 4, .array_pool_full, 1); ok {
 		testing.expect(t, strings.contains(msg, "array pool full"), msg)
 		testing.expect(t, strings.contains(msg, "16 values"), msg)
 	}

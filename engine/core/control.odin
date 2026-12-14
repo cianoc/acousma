@@ -584,7 +584,7 @@ control_handle_command :: proc(c: ^Control, request_id: u64, cmd: Command) {
 		m := Rt_Set{node_id = v.node_id, time = speaker_to_render(c, v.time), frac = v.frac, index = v.index, values = buf[:v.count]}
 		if !post_to_rt(c, m) {
 			e := &c.engine
-			reply_error(c, rid, .bad_message, v.node_id, fmt.aprintf(
+			reply_error(c, rid, .array_pool_full, v.node_id, fmt.aprintf(
 				"array pool full (%d values, %d free); SET_PARAM of %d values to node %d not sent",
 				e.num_chunks * ARRAY_CHUNK_VALUES, e.free_chunk_count * ARRAY_CHUNK_VALUES, v.count, v.node_id,
 			))

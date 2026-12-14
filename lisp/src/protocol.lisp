@@ -35,8 +35,8 @@ Examples:
 
 (defparameter *error-kinds*
   #(nil :bad-message :protocol-version :load-failed :unknown-synthdef
-    :unknown-node :bad-param :not-offline :io-error :invalid-argument)
-  "Error_Kind codes 1..9 as keywords, indexed by code.")
+    :unknown-node :bad-param :not-offline :io-error :invalid-argument :array-pool-full)
+  "Error_Kind codes 1..10 as keywords, indexed by code.")
 
 (define-condition malformed-message (error)
   ((reason :initarg :reason :reader malformed-message-reason))
@@ -264,7 +264,8 @@ Examples:
                     :late-events e :late-notifications-dropped d)
 
 KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
-:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE.
+:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT
+:ARRAY-POOL-FULL. Signals MALFORMED-MESSAGE.
 
 Examples:
 (decode-reply (coerce '(16 0 0 0 100 0 0 0 5 0 0 0 0 0 0 0)
@@ -310,7 +311,7 @@ Examples:
                          :device-latency (uint 4) :callback-period (uint 4)))
                   ((= type +msg-error+)
                    (let ((code (uint 2)))
-                     (unless (<= 1 code 9)
+                     (unless (<= 1 code (1- (length *error-kinds*)))
                        (bad "unknown error kind ~D" code))
                      (list :type :error :request-id request-id
                            :kind (aref *error-kinds* code) :node-id (uint 8) :message (str))))

@@ -306,6 +306,7 @@ test_roundtrip_all :: proc(t: ^testing.T) {
 		Reply_Error{kind = .bad_message, node_id = 0, message = ""},
 		Reply_Error{kind = .io_error, node_id = 42, message = "disk full"},
 		Reply_Error{kind = .invalid_argument, node_id = 0, message = "entry 0"},
+		Reply_Error{kind = .array_pool_full, node_id = 3, message = "array pool full"},
 		Reply_Late{node_id = 7, late_by = 96},
 	}
 	for r, i in replies {

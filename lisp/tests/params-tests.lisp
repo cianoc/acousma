@@ -525,6 +525,7 @@ or NIL."
                                (nami:engine-error (c) c))))
                       (true c "second array accepted")
                       (when c
+                        (is eq :array-pool-full (nami:engine-error-kind c))
                         (true (search "array pool" (nami:engine-error-message c)) (nami:engine-error-message c))))
                     ;; A scalar-sized set needs no room in the pool.
                     (nami:await (nami:set-param node :vals #(7) :at (nami:samples 1536) :server s) :timeout 10)

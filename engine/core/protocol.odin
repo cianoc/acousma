@@ -70,6 +70,7 @@ Error_Kind :: enum u16 {
 	not_offline      = 7,
 	io_error         = 8,
 	invalid_argument = 9,
+	array_pool_full  = 10, // a SET_PARAM's values do not fit in the free array chunks
 }
 
 // `time` is speaker time in samples; -1 means "as soon as possible".
@@ -637,7 +638,7 @@ decode_reply :: proc "contextless" (bytes: []u8) -> (request_id: u64, rep: Reply
 	case MSG_ERROR:
 		e: Reply_Error
 		kind := rd_u16(&r)
-		if kind < u16(Error_Kind.bad_message) || kind > u16(Error_Kind.invalid_argument) {return}
+		if kind < u16(Error_Kind.bad_message) || kind > u16(Error_Kind.array_pool_full) {return}
 		e.kind = Error_Kind(kind)
 		e.node_id = rd_u64(&r)
 		e.message = rd_str(&r)

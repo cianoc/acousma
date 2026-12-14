@@ -39,8 +39,8 @@ ARRAY-POOL (values, from 64 to 2^26; default NIL, which is 262144, 2 MiB)
 sizes the engine's array pool, where the values of an array parameter's
 SET-PARAM wait until the sample they apply at. It is rounded up to a
 multiple of 64. A SET-PARAM whose values do not fit in what is free is
-refused: its future fails with an ENGINE-ERROR whose message names the
-array pool.
+refused: its future fails with an ENGINE-ERROR of kind :ARRAY-POOL-FULL
+whose message names the array pool.
 
 REPORT-LATENCY and REPORT-PERIOD (frames, from 0 to 2^32 - 1; default NIL,
 which is 0) are for the :NULL driver only, for tests: they set the device
@@ -164,7 +164,8 @@ Decodes one reply message (a vector of octets) into a plist:
                     :late-events e :late-notifications-dropped d)
 
 KIND is one of :BAD-MESSAGE :PROTOCOL-VERSION :LOAD-FAILED :UNKNOWN-SYNTHDEF
-:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT. Signals MALFORMED-MESSAGE.
+:UNKNOWN-NODE :BAD-PARAM :NOT-OFFLINE :IO-ERROR :INVALID-ARGUMENT
+:ARRAY-POOL-FULL. Signals MALFORMED-MESSAGE.
 
 Examples:
 
@@ -1497,8 +1498,11 @@ Examples:
 
 `(condition)`
 
-Returns the kind of the ENGINE-ERROR C, a keyword such as :UNKNOWN-NODE,
-:UNKNOWN-SYNTHDEF, :BAD-PARAM or :LOAD-FAILED (see DECODE-REPLY).
+Returns the kind of the ENGINE-ERROR C, a keyword: :BAD-MESSAGE,
+:PROTOCOL-VERSION, :LOAD-FAILED, :UNKNOWN-SYNTHDEF, :UNKNOWN-NODE,
+:BAD-PARAM, :NOT-OFFLINE, :IO-ERROR, :INVALID-ARGUMENT or :ARRAY-POOL-FULL
+(a SET-PARAM whose array values do not fit in the engine's array pool; see
+BOOT's :ARRAY-POOL).
 
 Examples:
 
