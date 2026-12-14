@@ -1,6 +1,9 @@
 // Synthdef ABI v3, shared by the engine and every synthdef library.
-// Natural alignment, no #packed. Every struct that crosses the boundary starts
-// with its size and is only ever appended to.
+// Natural alignment, no #packed. The structs passed one at a time (Synth_Desc,
+// Load_Env, Start_Args, Process_Ctx, Engine_Services) start with their size
+// and are only ever appended to. The arrays of Param_Desc and Port_Desc have
+// no struct_size: their stride is fixed by SYNTH_ABI_VERSION, so changing
+// either struct bumps the version, and the loader refuses any other version.
 package abi
 
 SYNTH_ABI_VERSION :: 3 // 2: reset takes shared; 3: Param_Desc gains kind and max_length

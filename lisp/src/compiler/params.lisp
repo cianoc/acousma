@@ -48,6 +48,27 @@ ugens are). Synchronized: read while compiling, in any thread.")
 
 (defparameter *param-curves* '(nil :lin :exp :db))
 
+(defun later-param-type (name)
+  "(name . plan) when NAME (a symbol) names a parameter type reserved for a
+later plan (*LATER-PARAM-TYPES*), else NIL."
+  (assoc (symbol-name name) *later-param-types* :test #'string=))
+
+(defun check-param-metadata (curve units description fail)
+  "Checks CURVE (NIL, :lin, :exp or :db), UNITS and DESCRIPTION (NIL or
+strings); calls FAIL with a format control and arguments otherwise."
+  (unless (member curve *param-curves*)
+    (funcall fail ":curve must be :lin, :exp or :db, not ~S." curve))
+  (unless (or (null units) (stringp units))
+    (funcall fail ":units must be a string, not ~S." units))
+  (unless (or (null description) (stringp description))
+    (funcall fail ":description must be a string, not ~S." description)))
+
+(defun single-float-values (default range)
+  "The single floats among DEFAULT and the elements of RANGE (a list or
+anything else), for the SINGLE-FLOAT-LITERAL warning."
+  (remove-if-not (lambda (x) (typep x 'single-float))
+                 (cons default (and (proper-list-p range) range))))
+
 (defun base-kind (base)
   "The kind of the base BASE (:f64, :int, :bool or :enum), or NIL if BASE is
 not a valid base."
@@ -135,20 +156,18 @@ DEFPARAM-TYPE. Returns NAME."
            (error "defparam-type ~S: ~?" name control args)))
     (unless (and (symbolp name) name (not (keywordp name)) (not (eq name t)))
       (error "defparam-type: the name must be a symbol, not ~S." name))
-    (let ((later (assoc (symbol-name name) *later-param-types* :test #'string=)))
+    (let ((later (later-param-type name)))
       (when later
         (fail "~(~A~) parameters arrive with plan ~A." (car later) (cdr later))))
+    (let ((singles (single-float-values (and default-p default) range)))
+      (when singles
+        (warn 'single-float-literal :name name :values singles)))
     (let ((kind (base-kind base)))
       (unless kind
         (fail ":base must be :f64, :int, :bool or (:enum key ...), not ~S." base))
       (let* ((members (and (eq kind :enum) (check-enum-members base #'fail)))
              (range (normalize-param-range range kind #'fail)))
-        (unless (member curve *param-curves*)
-          (fail ":curve must be :lin, :exp or :db, not ~S." curve))
-        (unless (or (null units) (stringp units))
-          (fail ":units must be a string, not ~S." units))
-        (unless (or (null description) (stringp description))
-          (fail ":description must be a string, not ~S." description))
+        (check-param-metadata curve units description #'fail)
         (let ((type (%make-param-type
                      :name name :base (if members (cons :enum members) kind) :range range
                      :curve curve :units units :description description
@@ -235,7 +254,7 @@ Examples:
   (let ((kind (base-kind type)))
     (cond (kind (values nil kind (and (eq kind :enum) (check-enum-members type fail))))
           ((and (symbolp type) type)
-           (let ((later (assoc (symbol-name type) *later-param-types* :test #'string=))
+           (let ((later (later-param-type type))
                  (found (gethash (symbol-name type) *param-types*)))
              (cond (later (funcall fail "~(~A~) parameters arrive with plan ~A (buffers and buses ~
                                          are created there)." (car later) (cdr later)))
@@ -284,8 +303,9 @@ the other kinds), the range in doubles, :convert a ugen's symbol or NIL."
                                      (curve nil curve-p) (units nil units-p)
                                      (description nil description-p))
                keys
-             (when (and default-p (typep default 'single-float))
-               (push default *single-floats*))
+             ;; Single floats warn as DEFSYNTH literals do (BUILD-GRAPH).
+             (dolist (x (single-float-values (and default-p default) (and range-p range)))
+               (push x *single-floats*))
              (multiple-value-bind (ptype kind members)
                  (if type-p (param-spec-type type #'fail) (values nil :f64 nil))
                (let* ((range (if range-p
@@ -301,12 +321,7 @@ the other kinds), the range in doubles, :convert a ugen's symbol or NIL."
                       (description (if description-p description
                                        (and ptype (param-type-description ptype))))
                       (convert (and ptype (param-type-convert ptype))))
-                 (unless (member curve *param-curves*)
-                   (fail ":curve must be :lin, :exp or :db, not ~S." curve))
-                 (unless (or (null units) (stringp units))
-                   (fail ":units must be a string, not ~S." units))
-                 (unless (or (null description) (stringp description))
-                   (fail ":description must be a string, not ~S." description))
+                 (check-param-metadata curve units description #'fail)
                  (list name
                        (ecase kind
                          (:f64 default)
@@ -343,11 +358,9 @@ being ID: an i64 for :int and :enum (the D2 conversion), then the type's
   (let* ((kind (getf info :kind))
          (value (if (member kind '(:int :enum)) (convert-node graph id :i64) id))
          (convert (getf info :convert)))
+    ;; CONVERT-UGEN-NAME checked the ugen when the type was defined.
     (if convert
         (let ((ugen (find-ugen convert)))
-          (unless (and ugen (= 1 (length (ugen-inputs ugen))))
-            (compile-error form "The conversion ~S of parameter ~S is not a ugen of one input."
-                           convert (first form)))
           (let ((value (convert-node graph value :f64))
                 (name (symbol-name (ugen-name ugen))))
             (let ((key (list :call name value)))

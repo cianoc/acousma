@@ -294,3 +294,30 @@ or NIL."
         (true (param-type-error-of (lambda () (nami:set-param node :n 1/2))))
         (true (param-type-error-of (lambda () (nami:set-param node :gate 1))))
         (nami:free node)))))
+
+(define-test param-abi-version-matches-odin
+  ;; The compiler's synth ABI version (in every hash) is engine/abi/abi.odin's.
+  (let ((text (uiop:read-file-string (merge-pathnames "engine/abi/abi.odin" (nami:repository-root)))))
+    (is = nami::+synth-abi-version+
+        (parse-integer text :start (+ (search "SYNTH_ABI_VERSION ::" text) 20) :junk-allowed t))))
+
+(define-test param-single-float-warnings
+  ;; Single-float range bounds warn as single-float defaults do, in DEFSYNTH
+  ;; and in DEFPARAM-TYPE.
+  (flet ((warned-values (thunk)
+           (let ((values '()))
+             (handler-bind ((nami:single-float-literal
+                              (lambda (c)
+                                (setf values (append values (nami::single-float-literal-values c)))
+                                (muffle-warning c))))
+               (funcall thunk))
+             values)))
+    (is equal '(0.5f0 1.5f0)
+        (warned-values (lambda () (nami::define-synthdef 'param-single '((x :range (0.5f0 1.5f0)))
+                                    '((out 0 x))))))
+    (is equal '(0.25f0)
+        (warned-values (lambda () (nami::define-synthdef 'param-single '((x :default 0.25f0))
+                                    '((out 0 x))))))
+    (is equal '(0.75f0 0.5f0)
+        (warned-values (lambda () (nami::register-param-type 'param-single-type
+                                                             :range '(0.5f0 2) :default 0.75f0))))))
