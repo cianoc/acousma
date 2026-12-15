@@ -489,6 +489,19 @@ Examples:
 => (1 2 3 4)
 ```
 
+### anga-at
+
+`(tl pos)`
+
+Return (values ANGA-INDEX BEAT-IN-ANGA ANGA-KIND) at POS on TL.
+
+Examples:
+
+```lisp
+(multiple-value-list (anga-at (make-timeline :meter :adi) (bar 1 5)))
+=> (2 1 :DRUTAM)
+```
+
 ### as-field
 
 `(key p)`
@@ -504,6 +517,131 @@ Examples:
 => (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)
 (phrase-length (as-field :note (phrase (seq 60 62) 4)))
 => 4
+```
+
+### bar
+
+`(n &optional (beat 1))`
+
+Return a 1-based bar position for bar N (integer >= 1) and 1-based BEAT
+within the bar (exact rational >= 1, default 1). For example, (bar 5 1) is the
+downbeat of bar 5, and (bar 5 3/2) is "the and of 1".
+
+Examples:
+
+```lisp
+(bar-pos-bar (bar 5 1))
+=> 5
+(bar-pos-beat (bar 5 3/2))
+=> 3/2
+```
+
+### bar->beat
+
+`(tl pos)`
+
+Convert POS (a BAR-POS from BAR, or an exact rational beat) to an exact
+rational beat position on TL. (bar 1 1) is beat 0.
+
+Examples:
+
+```lisp
+(bar->beat (make-timeline) (bar 5 3/2))
+=> 33/2
+```
+
+### bar-at
+
+`(tl pos)`
+
+Return the 1-based integer bar number containing POS (beat or BAR-POS) on TL.
+
+Examples:
+
+```lisp
+(bar-at (make-timeline) 16)
+=> 5
+```
+
+### bar-fraction
+
+`(tl pos)`
+
+Return the exact rational fraction in [0, 1) of POS within its bar on TL.
+
+Examples:
+
+```lisp
+(bar-fraction (make-timeline) 17)
+=> 1/4
+```
+
+### bar-pos-bar
+
+`(instance)`
+
+The 1-based bar number of BAR-POS.
+
+Examples:
+
+```lisp
+(bar-pos-bar (bar 5 3/2))
+=> 5
+```
+
+### bar-pos-beat
+
+`(instance)`
+
+The 1-based beat within the bar of BAR-POS, an exact rational.
+
+Examples:
+
+```lisp
+(bar-pos-beat (bar 5 3/2))
+=> 3/2
+```
+
+### bar-pos-p
+
+`(object)`
+
+Return T when OBJECT is a BAR-POS created by BAR, else NIL.
+
+Examples:
+
+```lisp
+(bar-pos-p (bar 5))
+=> T
+```
+
+### beat-in-bar
+
+`(tl pos)`
+
+Return the 1-based exact rational beat within the bar for POS on TL.
+
+Examples:
+
+```lisp
+(beat-in-bar (make-timeline) 33/2)
+=> 3/2
+```
+
+### beats
+
+`(n)`
+
+Validate and return N as an exact rational number of beats. A float signals
+TIME-NOT-RATIONAL.
+
+Examples:
+
+```lisp
+(beats 5)
+=> 5
+(beats 3/2)
+=> 3/2
 ```
 
 ### bind
@@ -728,6 +866,23 @@ Examples:
 => 5
 ```
 
+### convert-position
+
+`(from-tl to-tl pos)`
+
+Convert POS (a BAR-POS or exact rational beat) on FROM-TL to the exact
+corresponding beat on TO-TL. Derived timelines sharing an ancestor convert by
+exact rational ratio; independent timelines convert via seconds.
+
+Examples:
+
+```lisp
+(let ((a (make-timeline :tempo 120))
+      (b (make-timeline :tempo 60)))
+  (convert-position a b 4))
+=> 2
+```
+
 ### counter
 
 `(structure &key (from 0) (by 1) (region-start 0) (salt 0) repeat-each-pass)`
@@ -834,6 +989,22 @@ Examples:
         (query (degrade-by 1/2 (seq 1 2 3 4 5 6 7 8) :repeat-each-pass t)
                0 4 (make-context :pass 1)))
 => (1 2 4 6 8)
+```
+
+### derive-timeline
+
+`(parent &key name (ratio 1) (meter (quote (4 4))) (tempo 120) (beat-unit 1/4))`
+
+Create a new TIMELINE derived from PARENT with speed RATIO (exact positive
+rational; child-beat = parent-beat * RATIO). Unset lanes inherit from PARENT.
+
+Examples:
+
+```lisp
+(let* ((p (make-timeline :name :main))
+       (c (derive-timeline p :name :poly :ratio 3/2)))
+  (convert-position p c 2))
+=> 3
 ```
 
 ### euclid
@@ -1102,6 +1273,21 @@ Examples:
 => (2 (0 1))
 ```
 
+### harmony-at
+
+`(tl pos &key (pass 0))`
+
+Return the harmony value at POS on TL. Signals TIMELINE-ERROR if unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :harmony (bar 1) :cmaj)
+  (harmony-at tl (bar 1)))
+=> :CMAJ
+```
+
 ### irand
 
 `(n &key (salt 0) repeat-each-pass)`
@@ -1164,6 +1350,24 @@ Examples:
 ```lisp
 (query (join (pure (seq :a :b))) 0 4)
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
+```
+
+### lane-at
+
+`(tl lane pos &key (pass 0) (default nil default-p))`
+
+Read LANE at POS (BAR-POS or exact rational beat) on TL (a TIMELINE or
+TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). Walks derived
+parents if unset locally. If still unset, returns DEFAULT when provided, else
+signals TIMELINE-ERROR naming timeline, lane, bar and beat.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :verse)
+  (lane-at tl :section (bar 1)))
+=> :VERSE
 ```
 
 ### linger
@@ -1242,6 +1446,24 @@ Examples:
 => #<EVENT 0.5 continuous part [0, 1)>
 ```
 
+### make-meter
+
+`(numerator denominator &key grouping angas name (beat-unit 1/4))`
+
+Return a METER for NUMERATOR/DENOMINATOR (positive integers). GROUPING is a
+list of positive integers summing to NUMERATOR (defaulting to compound threes
+for compound meters like 6/8, else ones). ANGAS is a list of anga kinds
+(:LAGHU, :DRUTAM, :ANUDRUTAM, :GROUP) matching GROUPING in length. NAME is an
+optional name (symbol, string, or list). BEAT-UNIT is the rational note-value
+of one beat (default 1/4).
+
+Examples:
+
+```lisp
+(meter-bar-length (make-meter 7 8 :grouping '(2 2 3)))
+=> 7/2
+```
+
 ### make-pattern
 
 `(fn &optional meta)`
@@ -1262,6 +1484,23 @@ Examples:
           (funcall emit 0 1 start (min end 1) :hit)))
        0 1/2)
 => (#<EVENT :HIT whole [0, 1) part [0, 1/2)>)
+```
+
+### make-timeline
+
+`(&key name (meter (quote (4 4))) (tempo 120) (beat-unit 1/4) parent (ratio 1))`
+
+Return a new TIMELINE with optional NAME. Defaults: METER 4/4, TEMPO 120 bpm,
+BEAT-UNIT 1/4 (quarter note), no parent (RATIO 1), no swing, no loop, and no
+default :HARMONY or :SCALE.
+
+Examples:
+
+```lisp
+(tempo-at (make-timeline) 0)
+=> 120
+(meter-bar-length (meter-at (make-timeline :meter '(7 8)) 0))
+=> 7/2
 ```
 
 ### map-cycles
@@ -1358,6 +1597,209 @@ Examples:
 => (#<EVENT #<FIELDS :A 5> whole [0, 2) part [0, 2)> #<EVENT #<FIELDS :A 6> whole [2, 4) part [2, 4)>)
 (query (merge-patterns :left) 0 4)
 => NIL
+```
+
+### meter
+
+`(spec &key grouping beat-unit)`
+
+Coerce SPEC to a METER. SPEC may be an existing METER, a (NUMERATOR
+DENOMINATOR) list, or a named tala keyword (:ADI, :RUPAKA, :MISRA-CHAPU, etc.).
+Optional GROUPING and BEAT-UNIT override the meter's defaults.
+
+Examples:
+
+```lisp
+(meter-bar-length (meter '(7 8) :grouping '(2 2 3)))
+=> 7/2
+(meter-grouping (meter :adi))
+=> (4 2 2)
+```
+
+### meter-anga-at
+
+`(meter beat-in-bar)`
+
+Return (values ANGA-INDEX BEAT-IN-ANGA ANGA-KIND) for 1-based BEAT-IN-BAR
+within METER. ANGA-INDEX is 1-based, BEAT-IN-ANGA is a 1-based rational within
+that anga, and ANGA-KIND is :LAGHU, :DRUTAM, :ANUDRUTAM, or :GROUP.
+
+Examples:
+
+```lisp
+(multiple-value-list (meter-anga-at (tala :adi) 5))
+=> (2 1 :DRUTAM)
+(multiple-value-list (meter-anga-at (tala :adi) 11/2))
+=> (2 3/2 :DRUTAM)
+```
+
+### meter-angas
+
+`(instance)`
+
+The list of anga kinds (:LAGHU, :DRUTAM, :ANUDRUTAM, or :GROUP) for each
+group in METER.
+
+Examples:
+
+```lisp
+(meter-angas (tala :adi))
+=> (:LAGHU :DRUTAM :DRUTAM)
+```
+
+### meter-at
+
+`(tl pos)`
+
+Return the METER active at POS on TL.
+
+Examples:
+
+```lisp
+(meter-bar-length (meter-at (make-timeline) (bar 1)))
+=> 4
+```
+
+### meter-bar-length
+
+`(meter)`
+
+Return the length of one bar of METER in beats, an exact rational:
+NUMERATOR * ((1 / DENOMINATOR) / BEAT-UNIT).
+
+Examples:
+
+```lisp
+(meter-bar-length (make-meter 6 8))
+=> 3
+(meter-bar-length (make-meter 7 8 :grouping '(2 2 3)))
+=> 7/2
+```
+
+### meter-beat-unit
+
+`(instance)`
+
+The note-value of one beat for METER as a positive rational (default 1/4,
+a quarter note).
+
+Examples:
+
+```lisp
+(meter-beat-unit (make-meter 4 4))
+=> 1/4
+```
+
+### meter-denominator
+
+`(instance)`
+
+The denominator of METER, a positive integer.
+
+Examples:
+
+```lisp
+(meter-denominator (make-meter 7 8))
+=> 8
+```
+
+### meter-grouping
+
+`(instance)`
+
+The additive grouping of METER as a list of positive integers summing to
+its numerator.
+
+Examples:
+
+```lisp
+(meter-grouping (make-meter 7 8 :grouping '(2 2 3)))
+=> (2 2 3)
+```
+
+### meter-metric-weight
+
+`(meter beat-in-bar)`
+
+Return the default metric weight (exact rational in [0, 1]) for 1-based
+BEAT-IN-BAR in METER, derived from its additive grouping: 1 on beat 1 (downbeat),
+3/4 on group starts, 1/2 on other pulse beats, and 1/4 on subdivisions.
+
+Examples:
+
+```lisp
+(mapcar (lambda (b) (meter-metric-weight (tala :adi) b)) '(1 2 5 3/2))
+=> (1 1/2 3/4 1/4)
+```
+
+### meter-name
+
+`(instance)`
+
+The optional name of METER (a symbol, string, list, or NIL).
+
+Examples:
+
+```lisp
+(meter-name (tala :adi))
+=> :ADI
+```
+
+### meter-numerator
+
+`(instance)`
+
+The numerator of METER, a positive integer.
+
+Examples:
+
+```lisp
+(meter-numerator (make-meter 7 8))
+=> 7
+```
+
+### meter-p
+
+`(object)`
+
+Return T when OBJECT is a METER, else NIL.
+
+Examples:
+
+```lisp
+(meter-p (make-meter 4 4))
+=> T
+```
+
+### nadai-at
+
+`(tl pos &key (pass 0) (default 4))`
+
+Return the integer nadai (gati) subdivision at POS on TL (default 4).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :nadai (bar 1) :tisra)
+  (nadai-at tl (bar 1)))
+=> 3
+```
+
+### nadai-subdivision
+
+`(spec)`
+
+Return the integer beat subdivision for nadai (gati) SPEC: :TISRA (3),
+:CHATUSRA (4), :KHANDA (5), :MISRA (7), :SANKEERNA (9), or a positive integer.
+
+Examples:
+
+```lisp
+(nadai-subdivision :tisra)
+=> 3
+(nadai-subdivision 5)
+=> 5
 ```
 
 ### nudge
@@ -1880,6 +2322,21 @@ Examples:
 => NIL
 ```
 
+### scale-at
+
+`(tl pos &key (pass 0))`
+
+Return the scale (or mode) value at POS on TL. Signals TIMELINE-ERROR if unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :scale (bar 1) :ionian)
+  (scale-at tl (bar 1)))
+=> :IONIAN
+```
+
 ### segment
 
 `(n p)`
@@ -2147,6 +2604,38 @@ Examples:
 => 3/4
 ```
 
+### tala
+
+`(family &optional jati)`
+
+Return a METER for a Carnatic tala. FAMILY is one of the 7 Suladi Sapta
+Talas (:DHRUVA, :MATYA, :RUPAKA, :JHAMPA, :TRIPUTA, :ATA, :EKA) paired with
+JATI (:TISRA, :CHATUSRA, :KHANDA, :MISRA, :SANKEERNA; default :CHATUSRA), or a
+named shortcut (:ADI, :RUPAKA, :MISRA-CHAPU, :KHANDA-CHAPU, :TISRA-CHAPU,
+:SANKEERNA-CHAPU) when JATI is omitted.
+
+Examples:
+
+```lisp
+(meter-grouping (tala :adi))
+=> (4 2 2)
+(meter-bar-length (tala :dhruva :misra))
+=> 23
+```
+
+### tempo-at
+
+`(tl pos)`
+
+Return the tempo in BPM at POS on TL.
+
+Examples:
+
+```lisp
+(tempo-at (make-timeline :tempo 96) 0)
+=> 96
+```
+
 ### then
 
 `(&rest phrases)`
@@ -2182,6 +2671,178 @@ Examples:
 => (3 4)
 (mapcar #'event-value (query (timecat 3 :a 1 :b) 0 4))
 => (:A :B)
+```
+
+### timeline-beat-unit
+
+`(tl)`
+
+Return the beat unit (note value of 1 beat, default 1/4) of TL.
+
+Examples:
+
+```lisp
+(timeline-beat-unit (make-timeline))
+=> 1/4
+```
+
+### timeline-clear
+
+`(tl lane)`
+
+Remove all entries in LANE on TL (keeping the bar 1 / beat 0 anchor for
+:METER and :TEMPO) and return TL.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :a)
+  (timeline-clear tl :section)
+  (lane-at tl :section (bar 1) :default :none))
+=> :NONE
+```
+
+### timeline-name
+
+`(tl)`
+
+Return the name of TL (a TIMELINE or TIMELINE-SNAPSHOT), or NIL.
+
+Examples:
+
+```lisp
+(timeline-name (make-timeline :name :main))
+=> :MAIN
+```
+
+### timeline-p
+
+`(object)`
+
+Return T when OBJECT is a TIMELINE, else NIL.
+
+Examples:
+
+```lisp
+(timeline-p (make-timeline))
+=> T
+```
+
+### timeline-parent
+
+`(tl)`
+
+Return the parent TIMELINE of TL, or NIL if TL is independent.
+
+Examples:
+
+```lisp
+(timeline-parent (make-timeline))
+=> NIL
+```
+
+### timeline-ratio
+
+`(tl)`
+
+Return the speed ratio of TL relative to its parent (1 if independent).
+
+Examples:
+
+```lisp
+(timeline-ratio (make-timeline))
+=> 1
+```
+
+### timeline-remove
+
+`(tl lane pos)`
+
+Remove the entry at POS in LANE on TL and return TL. Removing the anchor
+entry at bar 1 of :METER or beat 0 of :TEMPO signals PATTERN-ERROR.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :a)
+  (timeline-set tl :section (bar 2) :b)
+  (timeline-remove tl :section (bar 2))
+  (lane-at tl :section (bar 2)))
+=> :A
+```
+
+### timeline-set
+
+`(tl lane pos value &key (kind :held) (curve :linear))`
+
+Set LANE on TL at POS (a BAR-POS or exact rational beat) to VALUE and
+return TL. KIND is :HELD (default), :RAMP (numeric; CURVE is :LINEAR, :EXP,
+:SINE, :SMOOTHSTEP, or a positive real exponent), :COMPUTED (pure function
+(lambda (snap beat pass) ...)), or :PATTERN (a pattern queried at beat).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :intro)
+  (lane-at tl :section 0))
+=> :INTRO
+```
+
+### timeline-snapshot
+
+`(tl-or-snap)`
+
+Return an immutable TIMELINE-SNAPSHOT for TL-OR-SNAP. If TL-OR-SNAP is
+already a snapshot, return it directly; if it is a TIMELINE, capture its
+current snapshot (along with its parent's snapshot, if derived).
+
+Examples:
+
+```lisp
+(timeline-snapshot-p (timeline-snapshot (make-timeline)))
+=> T
+```
+
+### timeline-snapshot-p
+
+`(object)`
+
+Return T when OBJECT is an immutable TIMELINE-SNAPSHOT, else NIL.
+
+Examples:
+
+```lisp
+(timeline-snapshot-p (timeline-snapshot (make-timeline)))
+=> T
+```
+
+### timeline-snapshot-version
+
+`(instance)`
+
+The monotonic integer version of TIMELINE-SNAPSHOT.
+
+Examples:
+
+```lisp
+(integerp (timeline-snapshot-version (timeline-snapshot (make-timeline))))
+=> T
+```
+
+### timeline-version
+
+`(tl)`
+
+Return the monotonic version integer of TL.
+
+Examples:
+
+```lisp
+(integerp (timeline-version (make-timeline)))
+=> T
 ```
 
 ### to-pattern
@@ -2540,6 +3201,20 @@ Examples:
 
 ## Generic functions
 
+### beat->seconds
+
+`(object beat)`
+
+Convert BEAT (an exact rational) to seconds on OBJECT (a
+TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+
+Examples:
+
+```lisp
+(beat->seconds (make-timeline :tempo 120) 2)
+=> 1
+```
+
 ### error-position
 
 `(condition)`
@@ -2655,6 +3330,76 @@ Examples:
 => 2
 (handler-case (check-time 0.5) (pattern-error (c) (pattern-error-start c)))
 => NIL
+```
+
+### seconds->beat
+
+`(object seconds)`
+
+Convert SECONDS (an exact rational or real) to beats on
+OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+
+Examples:
+
+```lisp
+(seconds->beat (make-timeline :tempo 120) 1)
+=> 2
+```
+
+### timeline-error-bar
+
+`(condition)`
+
+The 1-based bar number associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :bar 3)
+  (timeline-error (c) (timeline-error-bar c)))
+=> 3
+```
+
+### timeline-error-beat
+
+`(condition)`
+
+The 1-based beat-in-bar associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :beat 3/2)
+  (timeline-error (c) (timeline-error-beat c)))
+=> 3/2
+```
+
+### timeline-error-lane
+
+`(condition)`
+
+The lane keyword associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :lane :harmony)
+  (timeline-error (c) (timeline-error-lane c)))
+=> :HARMONY
+```
+
+### timeline-error-timeline
+
+`(condition)`
+
+The timeline (or its name) associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :timeline :main)
+  (timeline-error (c) (timeline-error-timeline c)))
+=> :MAIN
 ```
 
 ## Variables and symbol macros
@@ -2858,6 +3603,20 @@ Examples:
 => 0.5
 ```
 
+### timeline-error
+
+A timeline query failed, for example a missing :harmony or
+:scale entry or an unset user lane without a :default. Readers give the
+timeline, lane, 1-based bar and 1-based beat-in-bar.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing harmony" :lane :harmony :bar 1 :beat 1)
+  (timeline-error (c) (timeline-error-lane c)))
+=> :HARMONY
+```
+
 ## Classes and types
 
 ### fields
@@ -2872,6 +3631,28 @@ Examples:
 => T
 (typep (list :note 60) 'fields)
 => NIL
+```
+
+### meter
+
+A musical meter (time signature, additive grouping, or Carnatic tala).
+
+Examples:
+
+```lisp
+(meter-p (make-meter 4 4))
+=> T
+```
+
+### timeline-snapshot
+
+An immutable snapshot of a TIMELINE at a specific version.
+
+Examples:
+
+```lisp
+(timeline-snapshot-p (timeline-snapshot (make-timeline)))
+=> T
 ```
 
 ### tuple

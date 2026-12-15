@@ -4,23 +4,6 @@ Nami play: plays nami-patterns patterns on the Nami engine.
 
 ## Functions
 
-### beat->seconds
-
-`(transport beat)`
-
-Returns the time in seconds, an exact rational, of BEAT (an exact
-rational) on TRANSPORT. Beats before a tempo change keep the times they had.
-A float BEAT signals TIME-NOT-RATIONAL.
-
-Examples:
-
-```lisp
-(beat->seconds (make-transport :bpm 120 :origin 10) 3/2)
-=> 43/4
-(beat->seconds (make-transport :bpm 60) 2)
-=> 2
-```
-
 ### event-notes
 
 `(event transport &optional pitch-env)`
@@ -490,22 +473,6 @@ Examples:
 => (0 0 0 NIL 0 0)
 ```
 
-### seconds->beat
-
-`(transport seconds)`
-
-Returns the beat, an exact rational, that falls at SECONDS on TRANSPORT:
-the inverse of BEAT->SECONDS. A float SECONDS signals TIME-NOT-RATIONAL.
-
-Examples:
-
-```lisp
-(seconds->beat (make-transport :bpm 120 :origin 10) 21/2)
-=> 1
-(seconds->beat (make-transport :bpm 60) 5/2)
-=> 5/2
-```
-
 ### session-seed
 
 `nil`
@@ -749,6 +716,20 @@ Examples:
 => "bad event"
 ```
 
+### beat->seconds
+
+`(nami-patterns::object nami-patterns::beat)`
+
+Convert BEAT (an exact rational) to seconds on OBJECT (a
+TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+
+Examples:
+
+```lisp
+(beat->seconds (make-timeline :tempo 120) 2)
+=> 1
+```
+
 ### engine-late-note-late-by
 
 `(condition)`
@@ -816,6 +797,20 @@ Examples:
 (engine-notification-error-node-id
  (make-condition 'engine-notification-error :node-id 7))
 => 7
+```
+
+### seconds->beat
+
+`(nami-patterns::object nami-patterns::seconds)`
+
+Convert SECONDS (an exact rational or real) to beats on
+OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+
+Examples:
+
+```lisp
+(seconds->beat (make-timeline :tempo 120) 1)
+=> 2
 ```
 
 ### unknown-parameter-cause

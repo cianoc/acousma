@@ -59,39 +59,39 @@
 *(Fresh-context review via subagent/orchestrator after each task before moving on.)*
 
 ### Task 4: Meters, additive groupings, talas and nadai
-- [~] Task: Meters, additive groupings, talas and nadai
-  - [ ] Write failing tests in `lisp/patterns/tests/meter-tests.lisp`:
+- [x] Task: Meters, additive groupings, talas and nadai (`7f83583`)
+  - [x] Write failing tests in `lisp/patterns/tests/meter-tests.lisp`:
     - `make-meter` / `meter` for `4/4`, `6/8` (3 beats), `7/8` (7/2 beats) with `'(2 2 3)`, custom beat unit;
     - all 35 Suladi Sapta Talas via `(tala family jati)` (verifying bar lengths & anga counts), plus `:adi` (`4+2+2`), `:rupaka`, `:misra-chapu` (`3+2+2`), `:khanda-chapu`, `:tisra-chapu`, `:sankeerna-chapu`;
     - `meter-anga-at` returning 1-based anga index, 1-based beat-in-anga, and anga kind (including fractional beats like `3/2`);
     - `nadai-subdivision` for `:tisra` (3), `:chatusra` (4), `:khanda` (5), `:misra` (7), `:sankeerna` (9), positive integers, invalid values;
     - `meter-metric-weight` strong/medium/weak weights derived from grouping.
-  - [ ] Create `lisp/patterns/src/meter.lisp`, wire into `nami-patterns.asd` and `src/package.lisp`, with full docstrings/examples.
-  - [ ] Run `lisp/patterns/test.sh`, commit (`feat(patterns): meters, additive groupings, talas and nadai`), and run a fresh-context review before Task 5.
+  - [x] Create `lisp/patterns/src/meter.lisp`, wire into `nami-patterns.asd` and `src/package.lisp`, with full docstrings/examples.
+  - [x] Run `lisp/patterns/test.sh`, commit (`feat(patterns): meters, additive groupings, talas and nadai`), and run a fresh-context review before Task 5.
 
 ### Task 5: Timelines, bar positions, meter map & tempo map
-- [ ] Task: Timelines, bar positions, meter map & tempo map
-  - [ ] Write failing tests in `lisp/patterns/tests/timeline-tests.lisp`:
+- [x] Task: Timelines, bar positions, meter map & tempo map (`5a00e49`)
+  - [x] Write failing tests in `lisp/patterns/tests/timeline-tests.lisp`:
     - `(bar 5)` = `(bar 5 1)` downbeat, `(bar 5 3/2)` = "the and of 1" (and document this in `bar`'s docstring with that example), `(beats 5)` exact rational, invalid bar/beat → `bad-span`/`time-not-rational`;
     - fresh timeline defaults (4/4, 120 bpm, no swing, no loop);
     - meter map changes at bar boundaries (`4/4` → `7/8` at bar 3 → `3/4` at bar 5), mid-bar meter change → `pattern-error`;
     - exact `bar->beat`, `bar-at`, `beat-in-bar` (1-based), `bar-fraction`, `meter-at`, `anga-at`, including negative beats;
     - tempo map: held changes (`beat->seconds`/`seconds->beat` exact rationals, round-trip exact), linear ramp & exponential ramp (analytical round-trip within `1d-12`), named curves (`:sine`, `:smoothstep`), `tempo-at`;
     - `nami-play:transport` continues passing all `transport-tests` via generic `beat->seconds` / `seconds->beat`.
-  - [ ] Add `timeline-error` condition in `src/conditions.lisp`; create `lisp/patterns/src/timeline.lisp` with immutable copy-on-write snapshot, meter map, tempo map, and generic `beat->seconds` / `seconds->beat`; update `lisp/patterns/play/transport.lisp` to define methods on the shared generic functions.
-  - [ ] Run `lisp/patterns/test.sh`, commit (`feat(patterns): timelines, bar positions, meter and tempo maps`), and run a fresh-context review before Task 6.
+  - [x] Add `timeline-error` condition in `src/conditions.lisp`; create `lisp/patterns/src/timeline.lisp` with immutable copy-on-write snapshot, meter map, tempo map, and generic `beat->seconds` / `seconds->beat`; update `lisp/patterns/play/transport.lisp` to define methods on the shared generic functions.
+  - [x] Run `lisp/patterns/test.sh`, commit (`feat(patterns): timelines, bar positions, meter and tempo maps`), and run a fresh-context review before Task 6.
 
 ### Task 6: Generalized lanes & derived timelines
-- [ ] Task: Generalized lanes & derived timelines
-  - [ ] Write failing tests in `lisp/patterns/tests/lane-tests.lisp`:
+- [x] Task: Generalized lanes & derived timelines (`d41b2d3`)
+  - [x] Write failing tests in `lisp/patterns/tests/lane-tests.lisp`:
     - `timeline-set`, `timeline-remove`, `timeline-clear`, `lane-at` for `:held`, `:ramp` (`:linear`, `:exp`, `:sine`, `:smoothstep`, numeric curve), `:computed` (pure fn; returning a function → `fields-error`), `:pattern` (queried at position);
     - built-in lanes (`:harmony`, `:scale`, `:nadai`, `:swing`, `:meter`, `:tempo`) and arbitrary user lanes (`:kick-sample`, etc.);
     - missing `:harmony` / `:scale` / unset user lane signals `timeline-error` naming timeline, lane, bar and beat; `:default` overrides;
     - derived timelines (`derive-timeline` / `make-timeline :parent :ratio`): inherit parent lanes, local override shadows without mutating parent, ratio scales beats (e.g. 3/2 polyrhythm), `convert-position` across derived and independent timelines.
-  - [ ] Create `lisp/patterns/src/lanes.lisp`, wire into `nami-patterns.asd` and `src/package.lisp`.
-  - [ ] Run `lisp/patterns/test.sh`, commit (`feat(patterns): timeline lanes and derived timelines`), and run a fresh-context review before Phase 3.
+  - [x] Create `lisp/patterns/src/lanes.lisp`, wire into `nami-patterns.asd` and `src/package.lisp`.
+  - [x] Run `lisp/patterns/test.sh`, commit (`feat(patterns): timeline lanes and derived timelines`), and run a fresh-context review before Phase 3.
 
-- [ ] Task: Phase 2 Verification & Checkpoint (run `lisp/patterns/test.sh`; verify all existing `nami-play` tests still pass).
+- [x] Task: Phase 2 Verification & Checkpoint (run `lisp/patterns/test.sh`; verify all existing `nami-play` tests still pass).
 
 ---
 
