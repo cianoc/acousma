@@ -36,7 +36,7 @@ Examples:
   (timeline nil :read-only t))
 
 (setf (documentation 'context-cycle 'function)
-      "The context's cycle length in beats (a positive rational), or :free.
+      "The context's cycle length in beats (a positive rational), :bar, or :free.
 
 Examples:
 (context-cycle (make-context))

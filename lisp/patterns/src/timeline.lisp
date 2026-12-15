@@ -343,6 +343,8 @@ Examples:
                           :detail (format nil "tempo bpm must be positive, got ~S" bpm)))
   bpm)
 
+(defvar *timeline-id-counter* (cons 0 nil))
+
 (defun make-timeline (&key name (meter '(4 4)) (tempo 120) (beat-unit 1/4) parent (ratio 1))
   "Return a new TIMELINE with optional NAME. Defaults: METER 4/4, TEMPO 120 bpm,
 BEAT-UNIT 1/4 (quarter note), no parent (RATIO 1), no swing, no loop, and no
@@ -368,7 +370,8 @@ Examples:
          (lanes (list (cons :meter meter-entries)
                       (cons :tempo tempo-entries)))
          (snap (%make-timeline-snapshot
-                (list name) name beat-unit ratio
+                (sb-ext:atomic-incf (car *timeline-id-counter*))
+                name beat-unit ratio
                 (and parent (timeline-snapshot parent))
                 0 lanes nil
                 (build-meter-segments meter-entries)

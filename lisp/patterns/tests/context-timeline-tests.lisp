@@ -100,6 +100,13 @@
         (is equal v2 (mapcar #'event-value (query w 0 15/2 (make-context :timeline tl))))
         ;; Wait: bar 1+2 still has 4+4=8 onsets; verify changing timeline doesn't corrupt cache
         ;; Now test with a pattern that changes onset count (e.g. fast 2 in bar 2 or different timeline)
+        ;; Distinct timelines with the same :name and version do not collide in unfolding-runs
+        (let* ((tl-a (make-timeline :name :same :meter '(4 4)))
+               (tl-b (make-timeline :name :same :meter '(7 8)))
+               (ea (query w 4 6 (make-context :timeline tl-a)))
+               (eb (query w 4 6 (make-context :timeline tl-b))))
+          (is eql 4 (event-whole-start (first ea)))
+          (is eql 7/2 (event-whole-start (first eb))))
         (is equal v1 (mapcar #'event-value (query w 0 8 (make-context :timeline (make-timeline :name :gen)))))))))
 
 (define-test lane-pattern-queries

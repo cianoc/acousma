@@ -192,7 +192,7 @@ checkpoints of each full pass, and the start state of each trimmed pass."
   (cond
     ((and (null a) (null b)) t)
     ((or (null a) (null b)) nil)
-    (t (and (eq (timeline-snapshot-id a) (timeline-snapshot-id b))
+    (t (and (eql (timeline-snapshot-id a) (timeline-snapshot-id b))
             (eql (timeline-snapshot-version a) (timeline-snapshot-version b))
             (same-timeline-p (timeline-snapshot-parent-snapshot a)
                              (timeline-snapshot-parent-snapshot b))))))
