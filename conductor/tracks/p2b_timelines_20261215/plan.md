@@ -99,41 +99,41 @@
 *(Fresh-context review via subagent/orchestrator after each task before moving on.)*
 
 ### Task 7a: Loops, `locate`, and 4-level swing resolution
-- [ ] Task: Loops, `locate`, and 4-level swing resolution
-  - [ ] Write failing tests in `lisp/patterns/tests/timeline-features-tests.lisp` for:
-    - `set-loop` (`(set-loop tl 4)` → bars 1–4; `(set-loop tl (bar 5) (bar 9))`; `nil` clears), `timeline-loop`, `locate`, `timeline-position`, `elapsed->position` (elapsed vs wrapping position & pass count), `position->next-elapsed`;
+- [x] Task: Loops, `locate`, and 4-level swing resolution (`4ec804a`)
+  - [x] Write failing tests in `lisp/patterns/tests/timeline-features-tests.lisp` for:
+    - `set-loop` (`(set-loop tl 4)` → bars 1–4; `(set-loop tl (bar 5) (bar 9))`; `nil` clears), `timeline-loop`, `elapsed->position` (elapsed vs wrapping position & pass count), `position->next-elapsed`;
     - 4-level swing resolution (`resolve-swing`, `swing-at`, `with-swing`): pattern → player (`:player-swing`) → timeline part → timeline overall, `(:scale factor)` chaining, and per-entry `:every` subdivision. (Note: `resolve-swing` implements all 4 levels including `:player-swing`; wiring `:swing` into `play-pattern`/`render-pattern` arrives in **P2c**.)
-  - [ ] Implement loops, `locate`, and 4-level swing resolution in `lisp/patterns/src/lanes.lisp` (or `src/loops.lisp`).
-  - [ ] Run `lisp/patterns/test.sh`, commit (`feat(patterns): loops, locate and 4-level swing resolution`), and run a fresh-context review before Task 7b.
+  - [x] Implement loops and 4-level swing resolution in `lisp/patterns/src/lanes.lisp` (`locate` and `timeline-position` removed per Task 3b ruling #3).
+  - [x] Run `lisp/patterns/test.sh`, commit (`feat(patterns): loops and 4-level swing resolution`), and run a fresh-context review before Task 7b.
 
 ### Task 7b: Suggested standard lanes & `pitch-env-at` / `resolve-pitch-at`
-- [ ] Task: Suggested standard lanes & `pitch-env-at` / `resolve-pitch-at`
-  - [ ] Write failing tests in `lisp/patterns/tests/timeline-features-tests.lisp` for:
+- [x] Task: Suggested standard lanes & `pitch-env-at` / `resolve-pitch-at` (`f5a7cae`)
+  - [x] Write failing tests in `lisp/patterns/tests/timeline-features-tests.lisp` for:
     - standard lanes: `:section`, `:intensity`, `:metric-weight` (default from meter grouping + override), `:groove` (`apply-groove` microtiming + velocity), `:density`, `:transpose`, `:register`, `:cue` (pure data, never invokes action on query), `:key-signature` (explicit + derived from diatonic `:scale` + `nil` for non-diatonic);
     - `pitch-env-at` and `resolve-pitch-at` (resolving `:note`, `degree`, `chord-tone`, `ratio-pitch` against `:scale`/`:mode`/`:harmony`/`:transpose`, signalling missing `:mode`/`:harmony` with no hidden C major default).
-  - [ ] Implement standard lane helpers and `pitch-env-at`/`resolve-pitch-at` in `lisp/patterns/src/lanes.lisp` (or `src/standard-lanes.lisp`).
-  - [ ] Run `lisp/patterns/test.sh`, commit (`feat(patterns): standard lanes and timeline pitch resolution`), and run a fresh-context review before Task 8.
+  - [x] Implement standard lane helpers and `pitch-env-at`/`resolve-pitch-at` in `lisp/patterns/src/lanes.lisp`.
+  - [x] Run `lisp/patterns/test.sh`, commit (`feat(patterns): standard lanes and timeline pitch resolution`), and run a fresh-context review before Task 8.
 
-### Task 8: Context & pattern integration (`context-timeline`, cycle choice, `(ctx lane)`)
-- [ ] Task: Context & pattern integration (`context-timeline`, cycle choice, `(ctx lane)`)
-  - [ ] Write failing tests in `lisp/patterns/tests/context-timeline-tests.lisp`:
+### Task 8: Context & pattern integration (`context-timeline`, cycle choice, `(lane name)`)
+- [x] Task: Context & pattern integration (`context-timeline`, cycle choice, `(lane name)`) (`b51a2d9`, review fix `856cd01`)
+  - [x] Write failing tests in `lisp/patterns/tests/context-timeline-tests.lisp`:
     - `make-context :timeline tl` defaults `:cycle` to `:bar`; no timeline defaults `:cycle` to `4`;
     - `with-cycle` accepting `:bar`, `(beats n)` / rational, `:free`; `with-timeline`;
-    - `seq`, `steps`, `euclid`, `cat`, `rev`, `iter`, `cycle-number`, signals (`saw`, `sine`) across meter changes (e.g. bar 1 = 4/4, bar 2 = 7/8: 4 steps take 4 beats in bar 1 and 7/2 beats in bar 2; `cat` fits child cycles cleanly into variable-length bars);
-    - `unfold`/`counter`/`walk` cache invalidation when timeline meter/lanes change, plus a test replacing the timeline (a new snapshot) partway through and checking generators stay deterministic on both sides of the change;
-    - `(ctx :harmony)`, `(ctx :intensity)`, `(ctx :kick-sample)` as continuous patterns sampled with `!>` / `segment` / `pmap`; error when queried without a timeline.
-  - [ ] Update `src/time.lisp`, `src/pattern.lisp`, `src/sequence.lisp`, `src/generators.lisp`, and add `ctx` / `with-timeline` in `src/lanes.lisp`.
-  - [ ] Add a bytes-per-event benchmark case with a timeline (a meter change and a few lanes) in `lisp/patterns/bench/bench.lisp`; report the measured number to Cian and propose a limit (do not add an assertion on the measured number until Cian approves it).
-  - [ ] Run `lisp/patterns/test.sh` and `lisp/patterns/test.sh bench` (confirm zero regression on default no-timeline hot path), commit (`feat(patterns): timeline context, bar cycles and ctx lane queries`), and run a fresh-context review before Task 9.
+    - `seq`, `steps`, `euclid`, `cat`, `rev`, `iter`, `cycle-number`, signals (`saw`, `sine`) across meter changes (e.g. bar 1 = 4/4, bar 2 = 7/8: 4 steps take 4 beats in bar 1 and 7/2 beats in bar 2; `cat` fits child cycles cleanly into variable-length bars; fixed-grid `(with-cycle p (beats 4))` stays on 4-beat grid);
+    - `unfold`/`counter`/`walk` cache invalidation when timeline meter/lanes change, plus distinct timelines with same `:name` and version, and mid-query snapshot isolation;
+    - `(lane :harmony)`, `(lane :intensity)`, `(lane :kick-sample)` as continuous patterns sampled with `!>` / `segment` / `pmap`; error when queried without a timeline.
+  - [x] Update `src/time.lisp`, `src/pattern.lisp`, `src/sequence.lisp`, `src/generators.lisp`, and add `lane` / `with-timeline` in `src/lanes.lisp`.
+  - [x] Add a bytes-per-event benchmark case with a timeline (a meter change and a few lanes) in `lisp/patterns/bench/bench.lisp`; report the measured number to Cian and propose a limit (do not add an assertion on the measured number until Cian approves it).
+  - [x] Run `lisp/patterns/test.sh` and `lisp/patterns/test.sh bench` (confirm zero regression on default no-timeline hot path), commit (`feat(patterns): timeline context, bar cycles and lane queries`), and run a fresh-context review before Task 9.
 
 ### Task 9: Documentation, guide, reference docs & platform verification
-- [ ] Task: Documentation, guide, reference docs & platform verification
-  - [ ] Audit docstrings & runnable `Examples:` on every new/updated export in `nami-patterns` and `nami-play`.
-  - [ ] Write `docs/guides/timelines.md` with runnable examples covering timelines, 1-based bars/beats vs 0-based cycles, meters/talas/nadai, tempo ramps, swing warp & levels, lanes, derived timelines, loops, harmony/pitch resolution, `:over`, and session seed/`:salt`; wire into `lisp/patterns/tests/doc-tests.lisp`.
-  - [ ] Update `lisp/patterns/README.md` with timeline summary and guide link.
-  - [ ] Regenerate `docs/reference/nami-patterns.md` and `docs/reference/nami-play.md` with `lisp/patterns/test.sh docs` and verify zero subsequent diff.
-  - [ ] Run full checks on macOS: `lisp/patterns/test.sh`, `make engine client && lisp/patterns/test.sh engine`, `lisp/patterns/test.sh docs`, `lisp/patterns/test.sh bench`.
-  - [ ] Commit (`docs(patterns): timelines guide and regenerated reference docs`).
+- [x] Task: Documentation, guide, reference docs & platform verification (`1b50e97`)
+  - [x] Audit docstrings & runnable `Examples:` on every new/updated export in `nami-patterns` and `nami-play`.
+  - [x] Write `docs/guides/timelines.md` with runnable examples covering timelines, 1-based bars/beats vs 0-based cycles, meters/talas/nadai, tempo ramps, swing warp & levels, lanes, derived timelines, loops, harmony/pitch resolution, `:over`, and session seed/`:salt`; wire into `lisp/patterns/tests/doc-tests.lisp`.
+  - [x] Update `lisp/patterns/README.md` with timeline summary and guide link.
+  - [x] Regenerate `docs/reference/nami-patterns.md` and `docs/reference/nami-play.md` with `lisp/patterns/test.sh docs` and verify zero subsequent diff.
+  - [x] Run full checks on macOS: `lisp/patterns/test.sh`, `make engine client && lisp/patterns/test.sh engine`, `lisp/patterns/test.sh docs`, `lisp/patterns/test.sh bench`.
+  - [x] Commit (`docs(patterns): timelines guide and regenerated reference docs`).
   - [ ] Run Linux check (`tools/linux-check.sh` / Linux environment) and push `patterns-p2b-timelines` for CI + Claude whole-branch review.
 
 - [ ] Task: Phase 3 Verification & Final Gate (macOS + Linux + CI + Claude whole-branch review).
