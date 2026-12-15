@@ -109,9 +109,9 @@ Examples:
 
 (defun cat (&rest ps)
   "Return the patterns PS one per cycle, in turn (Tidal's slowcat). In cycle
-n, child i = n mod k plays its cycle m = floor((n - i) / k), shifted so that
-its cycle m lands on cycle n. With no arguments the result is silence; with
-one, that pattern.
+n (numbered from 0), child i = n mod k plays its cycle m = floor((n - i) / k),
+shifted so that its cycle m lands on cycle n. With no arguments the result is
+silence; with one, that pattern.
 
 Examples:
 (mapcar #'event-value (query (cat :a :b) 0 16))

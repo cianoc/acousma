@@ -266,9 +266,75 @@
   (fail (rev (seq 1 2) :over -1) 'bad-span)
   (fail (rev (seq 1 2) :over 1.5) 'time-not-rational))
 
-(define-test rev-over-phrase-is-an-error
+(define-test rev-over-phrase-splits-in-place
   :parent nami-patterns/tests
-  (fail (rev (phrase (seq 1 2) 4) :over 2) 'pattern-error)
-  (true (search ":over"
-                (handler-case (progn (rev (phrase (seq 1 2) 4) :over 2) "")
-                  (pattern-error (c) (princ-to-string c))))))
+  ;; :over on a phrase splits it in place and keeps its length.
+  (let ((p (rev (phrase (seq 1 2 3 4) 4) :over 2)))
+    (is eql 4 (phrase-length p))
+    (is equal '(2 1 4 3) (tvals p 0 4 :cycle 4))
+    (is evs= '((0 1 0 1 2) (1 2 1 2 1) (2 3 2 3 4) (3 4 3 4 3))
+        (evs p -2 6 :cycle 4)))
+  ;; Non-multiple :over on a phrase signals pattern-error.
+  (fail (rev (phrase (seq 1 2) 4) :over 3) 'pattern-error)
+  (fail (rev (phrase (seq 1 2) 4) :over 0) 'bad-span)
+  (fail (rev (phrase (seq 1 2) 4) :over 1.5) 'time-not-rational))
+
+(define-test over-on-cycle-dividers
+  :parent nami-patterns/tests
+  ;; linger :over on endless and phrase
+  (is equal '(1 2 1 2 5 6 5 6)
+      (tvals (linger 1/2 (seq 1 2 3 4 5 6 7 8) :over 2) 0 4 :cycle 4))
+  (let ((lp (linger 1/2 (phrase (seq 1 2 3 4) 4) :over 2)))
+    (is eql 4 (phrase-length lp))
+    (is equal '(1 1 3 3) (tvals lp 0 4 :cycle 4)))
+  (fail (linger 1/2 (phrase (seq 1 2) 4) :over 3) 'pattern-error)
+  (fail (linger 1/2 (seq 1 2) :over 0) 'bad-span)
+  (fail (linger 1/2 (seq 1 2) :over 1.5) 'time-not-rational)
+  ;; iter / iter-back :over on endless and phrase
+  (is equal '(1 2 4 1)
+      (tvals (iter 2 (seq 1 2 3 4) :over 2) 0 4 :cycle 4))
+  (is equal '(1 2 2 3)
+      (tvals (iter-back 2 (seq 1 2 3 4) :over 2) 0 4 :cycle 4))
+  (let ((ip (iter 2 (phrase (seq 1 2 3 4) 4) :over 2)))
+    (is eql 4 (phrase-length ip))
+    (is equal '(1 2 4 3) (tvals ip 0 4 :cycle 4)))
+  (let ((ibp (iter-back 2 (phrase (seq 1 2 3 4) 4) :over 2)))
+    (is eql 4 (phrase-length ibp))
+    (is equal '(1 2 4 3) (tvals ibp 0 4 :cycle 4)))
+  (fail (iter 2 (phrase (seq 1 2) 4) :over 3) 'pattern-error)
+  (fail (iter-back 2 (phrase (seq 1 2) 4) :over 3) 'pattern-error)
+  ;; chunk :over on endless and phrase
+  (is equal '(11 2 3 14)
+      (tvals (chunk 2 (lambda (q) (!+! q 10)) (seq 1 2 3 4) :over 2) 0 4 :cycle 4))
+  (let ((cp (chunk 2 (lambda (q) (!+! q 10)) (phrase (seq 1 2 3 4) 4) :over 2)))
+    (is eql 4 (phrase-length cp))
+    (is equal '(11 2 3 14) (tvals cp 0 4 :cycle 4)))
+  (fail (chunk 2 #'rev (phrase (seq 1 2) 4) :over 3) 'pattern-error)
+  ;; palindrome :over on endless and phrase
+  (is equal '(1 2 4 3)
+      (tvals (palindrome (seq 1 2 3 4) :over 2) 0 4 :cycle 4))
+  (let ((pp (palindrome (phrase (seq 1 2 3 4) 4) :over 2)))
+    (is eql 4 (phrase-length pp))
+    (is equal '(1 2 4 3) (tvals pp 0 4 :cycle 4)))
+  (fail (palindrome (phrase (seq 1 2) 4) :over 3) 'pattern-error)
+  ;; Split consistency and zero-width queries across all 6 :over functions
+  (let ((ctx (make-context :cycle 4)))
+    (dolist (p (list (rev (seq 1 2 3 4) :over 2)
+                     (linger 1/2 (seq 1 2 3 4) :over 2)
+                     (iter 2 (seq 1 2 3 4) :over 2)
+                     (iter-back 2 (seq 1 2 3 4) :over 2)
+                     (chunk 2 (lambda (q) (!+! q 10)) (seq 1 2 3 4) :over 2)
+                     (palindrome (seq 1 2 3 4) :over 2)))
+      (true (split-consistent-p p 0 4 3/2 :cycle 4)))
+    (dolist (p (list (rev saw :over 2)
+                     (linger 1/2 saw :over 2)
+                     (iter 2 saw :over 2)
+                     (iter-back 2 saw :over 2)
+                     (chunk 2 #'rev saw :over 2)
+                     (palindrome saw :over 2)))
+      (let ((n 0))
+        (nami-patterns::%query p 1/3 1/3 ctx
+                               (lambda (&rest args)
+                                 (declare (ignore args))
+                                 (incf n)))
+        (true (plusp n))))))

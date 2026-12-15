@@ -199,7 +199,7 @@ Examples:
 
 (defun cycle-number ()
   "Return a pattern with one event per cycle whose value is the cycle's
-integer number, and whose whole is the cycle.
+integer number (numbered from 0), and whose whole is the cycle.
 
 Examples:
 (mapcar #'event-value (query (cycle-number) 0 12))

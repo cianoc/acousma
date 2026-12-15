@@ -120,7 +120,7 @@ Examples:
 
 (defun cycle-of (ctx time)
   "Return the integer index of the cycle of CTX containing TIME, a rational.
-Signal NO-CYCLE when the cycle of CTX is :free.
+Cycles are numbered from 0. Signal NO-CYCLE when the cycle of CTX is :free.
 
 Examples:
 (cycle-of (make-context) 9)
@@ -136,7 +136,7 @@ Examples:
   n)
 
 (defun cycle-start (ctx n)
-  "Return the start, in beats, of cycle N, an integer, in CTX.
+  "Return the start, in beats, of cycle N, an integer (numbered from 0), in CTX.
 
 Examples:
 (cycle-start (make-context) 2)
@@ -146,7 +146,7 @@ Examples:
   (* (check-cycle-index n) (cycle-length ctx)))
 
 (defun cycle-end (ctx n)
-  "Return the end, in beats, of cycle N, an integer, in CTX.
+  "Return the end, in beats, of cycle N, an integer (numbered from 0), in CTX.
 
 Examples:
 (cycle-end (make-context) 2)
@@ -159,8 +159,8 @@ Examples:
 
 (defun map-cycles (fn ctx start end)
   "Call (FN n s e) for each cycle piece of [START, END) in CTX, in order. N is
-the cycle's index; S and E are the piece's bounds, the part of the cycle
-inside the span. START and END must be rationals. Return nil.
+the cycle's index (numbered from 0); S and E are the piece's bounds, the part
+of the cycle inside the span. START and END must be rationals. Return nil.
 
 Examples:
 (let ((pieces '()))

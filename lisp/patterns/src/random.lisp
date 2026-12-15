@@ -340,12 +340,11 @@ Examples:
 => (101 102 103 104)")
 
 (defun some-cycles-by (x fn p &key (salt 0) repeat-each-pass)
-  "Return P with FN applied to whole cycles: cycle n plays (FN P) when
-(rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P (a phrase without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
-length. With
-REPEAT-EACH-PASS every pass chooses as pass 0 does.
+  "Return P with FN applied to whole cycles: cycle n (numbered from 0) plays
+(FN P) when (rand-at seed pass t SALT) at its start t is below X, and P
+otherwise. FN is called once, with P (a phrase without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps
+its length. With REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
 (mapcar #'event-value
