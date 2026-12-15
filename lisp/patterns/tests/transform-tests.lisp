@@ -317,6 +317,20 @@
     (is eql 4 (phrase-length pp))
     (is equal '(1 2 4 3) (tvals pp 0 4 :cycle 4)))
   (fail (palindrome (phrase (seq 1 2) 4) :over 3) 'pattern-error)
+  ;; :over with n=3 queried over 0..16 exercises (mod j n) wrap and phrase direction
+  (is equal '(1 2 3 2 3 1 3 1 2 1 2 3)
+      (tvals (iter 3 (seq 1 2 3) :over 4) 0 16 :cycle 4))
+  (is equal '(1 2 3 3 1 2 2 3 1 1 2 3)
+      (tvals (iter-back 3 (seq 1 2 3) :over 4) 0 16 :cycle 4))
+  (let ((ip3 (iter 3 (phrase (seq 1 2 3) 12) :over 4)))
+    (is eql 12 (phrase-length ip3))
+    (is equal '(1 2 3 2 3 1 3 1 2) (tvals ip3 0 16 :cycle 4)))
+  (let ((ibp3 (iter-back 3 (phrase (seq 1 2 3) 12) :over 4)))
+    (is eql 12 (phrase-length ibp3))
+    (is equal '(1 2 3 3 1 2 2 3 1) (tvals ibp3 0 16 :cycle 4)))
+  (let ((cp3 (chunk 3 (lambda (q) (!+! q 10)) (phrase (seq 1 2 3) 12) :over 4)))
+    (is eql 12 (phrase-length cp3))
+    (is equal '(11 2 3 1 12 3 1 2 13) (tvals cp3 0 16 :cycle 4)))
   ;; Split consistency and zero-width queries across all 6 :over functions
   (let ((ctx (make-context :cycle 4)))
     (dolist (p (list (rev (seq 1 2 3 4) :over 2)
@@ -338,3 +352,16 @@
                                  (declare (ignore args))
                                  (incf n)))
         (true (plusp n))))))
+
+(define-test swing-by-patterned-whole-consistency
+  :parent nami-patterns/tests
+  (let* ((p (swing-by (seq 0 1/2) 2 (seq :a :b :c)))
+         (es (query p 0 4 (make-context :cycle 4)))
+         (bs (remove-if-not (lambda (e) (eq (event-value e) :b)) es)))
+    ;; :b starts at 4/3 (in subdivision 0 where amount=0), so both parts share whole [4/3, 8/3)
+    (is eql 2 (length bs))
+    (is eql (event-whole-start (first bs)) (event-whole-start (second bs)))
+    (is eql (event-whole-end (first bs)) (event-whole-end (second bs)))
+    (is eql 4/3 (event-whole-start (first bs)))
+    (is eql 8/3 (event-whole-end (first bs)))
+    (true (split-consistent-p p 0 4 2 :cycle 4))))

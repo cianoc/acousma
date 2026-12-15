@@ -215,17 +215,44 @@ checkpoints of each full pass, and the start state of each trimmed pass."
                (and loop (eql (car rl) (car loop)) (eql (cdr rl) (cdr loop)))
                (null loop))))))
 
+(defun evict-stale-timeline-runs (runs seed cycle loop salt snap)
+  "Remove cached runs in RUNS for the same SEED/CYCLE/LOOP/SALT and timeline
+ID whose snapshot key differs from SNAP."
+  (when snap
+    (let ((id (timeline-snapshot-id snap))
+          (cur-key (timeline-key snap))
+          (stale '()))
+      (maphash (lambda (k v)
+                 (declare (ignore v))
+                 (when (and (eql (first k) seed)
+                            (eql (second k) cycle)
+                            (equal (third k) loop)
+                            (eql (fourth k) salt)
+                            (consp (fifth k))
+                            (eql (car (fifth k)) id)
+                            (not (equal (fifth k) cur-key)))
+                   (push k stale)))
+               runs)
+      (dolist (k stale)
+        (remhash k runs)))))
+
 (defun find-run (u ctx)
   "The run for CTX's seed, cycle, loop, salt and timeline. The last run is
 checked slot by slot first, so a warm query conses no key."
   (let ((last (unfolding-last-run u)))
     (if (and last (same-run-p last ctx))
         last
-        (let* ((key (list (context-seed ctx) (context-cycle ctx)
+        (let* ((snap (context-timeline ctx))
+               (runs (unfolding-runs u))
+               (key (list (context-seed ctx) (context-cycle ctx)
                           (context-loop ctx) (context-salt ctx)
-                          (timeline-key (context-timeline ctx))))
-               (run (or (gethash key (unfolding-runs u))
-                        (setf (gethash key (unfolding-runs u)) (new-run u ctx)))))
+                          (timeline-key snap)))
+               (run (or (gethash key runs)
+                        (progn
+                          (evict-stale-timeline-runs
+                           runs (context-seed ctx) (context-cycle ctx)
+                           (context-loop ctx) (context-salt ctx) snap)
+                          (setf (gethash key runs) (new-run u ctx))))))
           (setf (unfolding-last-run u) run)))))
 
 (defun new-run (u ctx)

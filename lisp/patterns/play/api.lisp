@@ -57,6 +57,14 @@ that have already gone by. Never signals."
   "Fallback session random seed when no engine server is booted or the engine
 client does not yet provide NAMI:SERVER-SEED (engine plan 3b2).")
 
+(defvar *warned-missing-server-seed* nil
+  "Non-nil once we have warned that the booted engine lacks NAMI:SERVER-SEED / NAMI:SET-RANDOM-SEED.")
+
+(defun maybe-warn-missing-server-seed ()
+  (unless *warned-missing-server-seed*
+    (setf *warned-missing-server-seed* t)
+    (warn "Engine server is booted, but NAMI:SERVER-SEED / NAMI:SET-RANDOM-SEED are unavailable (arriving in engine plan 3b2); falling back to Lisp *session-seed*.")))
+
 (defun session-seed ()
   "Returns the current session random seed, an (unsigned-byte 64).
 When an engine server is booted and NAMI:SERVER-SEED is available, reads the
@@ -68,9 +76,13 @@ Examples:
   => 0"
   (let ((server engine:*server*)
         (sym (find-symbol "SERVER-SEED" "NAMI")))
-    (if (and server sym (fboundp sym))
-        (funcall sym server)
-        *session-seed*)))
+    (cond
+      ((and server sym (fboundp sym))
+       (funcall sym server))
+      (server
+       (maybe-warn-missing-server-seed)
+       *session-seed*)
+      (t *session-seed*))))
 
 (defun new-session-seed ()
   "Draws a fresh 64-bit random seed from (MAKE-RANDOM-STATE T), sets it as the
@@ -86,8 +98,11 @@ Examples:
         (server engine:*server*)
         (sym (find-symbol "SET-RANDOM-SEED" "NAMI")))
     (setf *session-seed* n)
-    (when (and server sym (fboundp sym))
-      (funcall sym n :server server))
+    (cond
+      ((and server sym (fboundp sym))
+       (funcall sym n :server server))
+      (server
+       (maybe-warn-missing-server-seed)))
     (format t "~&session seed: ~D~%" n)
     n))
 

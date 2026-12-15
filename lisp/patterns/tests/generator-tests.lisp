@@ -493,3 +493,15 @@ a function giving the number of step calls so far."
     ;; (player-salt 1, fn-salt 0) differs from (player-salt 0, fn-salt 1).
     (false (equal (mapcar #'event-value (query (walk (fast 16 :x) :salt 0) 0 4 c1))
                   (mapcar #'event-value (query (walk (fast 16 :x) :salt 1) 0 4 c0))))))
+
+(define-test unfolding-runs-evicts-stale-timeline-versions
+  :parent nami-patterns/tests
+  (let* ((tl (make-timeline :name :evict))
+         (inner (seq :a :b :c :d))
+         (w (walk inner)))
+    (dotimes (i 200)
+      (timeline-set tl :intensity 0 i)
+      (query w 0 4 (make-context :timeline tl)))
+    (let ((u (find-unfolding inner)))
+      (true (not (null u)))
+      (true (<= (hash-table-count (nami-patterns::unfolding-runs u)) 5)))))
