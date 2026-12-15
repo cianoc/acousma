@@ -3007,10 +3007,10 @@ using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
 (sampled at each subdivision start): 0 is straight, 1/3 puts the offbeat at
 2/3 of the subdivision (triplet feel), and 1/2 puts it at 3/4. Both start and
 end of every event's whole and part pass through the warp, so swung notes keep
-no gaps and no overlaps. With a patterned AMOUNT, each event's whole is warped
-using the amount at the whole's start, so events crossing subdivisions keep a
-consistent whole. N must be a positive integer. A phrase keeps its length unless
-AMOUNT is a pattern, in which case the result is endless.
+no gaps and no overlaps. With a patterned AMOUNT, each end of an event's whole
+is warped using the amount of the subdivision that end falls in, keeping parts
+inside wholes and leaving no gaps. N must be a positive integer. A phrase keeps
+its length unless AMOUNT is a pattern, in which case the result is endless.
 
 Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
 subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision
