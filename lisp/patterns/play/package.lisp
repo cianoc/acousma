@@ -15,5 +15,6 @@
            #:engine-notification-error #:engine-notification-error-kind
            #:engine-notification-error-node-id #:engine-notification-error-message
            #:play-pattern #:stop-pattern #:stop-all-patterns #:pattern-tempo
+           #:session-seed #:new-session-seed
            #:*lookahead* #:*tick* #:late-count #:reset-late-count
            #:pattern-players #:shutdown-scheduler #:render-pattern))

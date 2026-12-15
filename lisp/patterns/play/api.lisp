@@ -53,7 +53,60 @@ that have already gone by. Never signals."
     (error 'play-error :value pitch-env
                        :detail ":pitch-env must be a pitch environment (NAMI-SCALES:MAKE-PITCH-ENV) or nil")))
 
-(defun play-on (scheduler name pattern &key (seed 0) (from-start :default) launch pitch-env)
+(defvar *session-seed* 0
+  "Fallback session random seed when no engine server is booted or the engine
+client does not yet provide NAMI:SERVER-SEED (engine plan 3b2).")
+
+(defvar *warned-missing-server-seed* nil
+  "Non-nil once we have warned that the booted engine lacks NAMI:SERVER-SEED / NAMI:SET-RANDOM-SEED.")
+
+(defun maybe-warn-missing-server-seed ()
+  (unless *warned-missing-server-seed*
+    (setf *warned-missing-server-seed* t)
+    (warn "Engine server is booted, but NAMI:SERVER-SEED / NAMI:SET-RANDOM-SEED are unavailable (arriving in engine plan 3b2); falling back to Lisp *session-seed*.")))
+
+(defun session-seed ()
+  "Returns the current session random seed, an (unsigned-byte 64).
+When an engine server is booted and NAMI:SERVER-SEED is available, reads the
+server's global seed; otherwise returns the Lisp session seed (default 0).
+
+Examples:
+  (let ((engine:*server* nil) (nami-play::*session-seed* 0))
+    (session-seed))
+  => 0"
+  (let ((server engine:*server*)
+        (sym (find-symbol "SERVER-SEED" "NAMI")))
+    (cond
+      ((and server sym (fboundp sym))
+       (funcall sym server))
+      (server
+       (maybe-warn-missing-server-seed)
+       *session-seed*)
+      (t *session-seed*))))
+
+(defun new-session-seed ()
+  "Draws a fresh 64-bit random seed from (MAKE-RANDOM-STATE T), sets it as the
+session seed (and on the engine server via NAMI:SET-RANDOM-SEED when booted and
+available), logs \"session seed: N\", and returns N.
+
+Examples:
+  (let ((engine:*server* nil) (nami-play::*session-seed* 0))
+    (let ((n (with-output-to-string (*standard-output*) (new-session-seed))))
+      (not (null (search \"session seed:\" n)))))
+  => T"
+  (let ((n (random (ash 1 64) (make-random-state t)))
+        (server engine:*server*)
+        (sym (find-symbol "SET-RANDOM-SEED" "NAMI")))
+    (setf *session-seed* n)
+    (cond
+      ((and server sym (fboundp sym))
+       (funcall sym n :server server))
+      (server
+       (maybe-warn-missing-server-seed)))
+    (format t "~&session seed: ~D~%" n)
+    n))
+
+(defun play-on (scheduler name pattern &key (seed (session-seed)) (salt 0) (from-start :default) launch pitch-env)
   "PLAY-PATTERN's work on SCHEDULER, and the only way a player is added or
 replaced live (the tests drive it on a manual scheduler). The trial runs
 outside the scheduler's lock, so a slow trial never stalls the loop and a
@@ -73,7 +126,7 @@ hook installed and no thread. Returns PLAY-PATTERN's values."
   (let* ((from-start (if (eq from-start :default)
                          (phrase-pattern-p pattern)
                          from-start))
-         (context (make-context :seed seed))
+         (context (make-context :seed seed :salt salt))
          (log (scheduler-log scheduler)))
     (flet ((placed (beat)
              ;; SHIFT queries PATTERN at beat - BEAT, so its own cycles,
@@ -104,12 +157,16 @@ hook installed and no thread. Returns PLAY-PATTERN's values."
             (launch-scheduler scheduler))
           (values :scheduled swap))))))
 
-(defun play-pattern (name pattern &key (seed 0) (from-start :default) pitch-env)
+(defun play-pattern (name pattern &key (seed (session-seed)) (salt 0) (from-start :default) pitch-env)
   "Plays PATTERN as player NAME, from the first cycle boundary (a multiple of
 +CYCLE+ beats) not yet sent; a player already named NAME is replaced there,
 so no onset is played by both versions. SEED is the integer seed of the
-pattern's random choices. The scheduler starts on the engine client's current
-server if it is not running; with no server, PLAY-ERROR is signalled. A
+pattern's random choices, defaulting to (SESSION-SEED). SALT is an integer
+player salt (default 0) mixed independently into every random function's own
+salt. Players sharing a seed share random choices unless separated by a
+different SEED or SALT; player names never affect randomness. The scheduler
+starts on the engine client's current server if it is not running; with no
+server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
 beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. The
 scheduler keeps the server it started on: after the engine client boots
@@ -214,7 +271,7 @@ Examples:
     ;; thread starts, so the first player starts at beat 0.
     (let ((running (active-scheduler)))
       (cond (running
-             (play-on running name pattern :seed seed :from-start from-start :pitch-env pitch-env))
+             (play-on running name pattern :seed seed :salt salt :from-start from-start :pitch-env pitch-env))
             (*in-scheduler-thread*
              ;; A pattern function in a scheduler thread that is stopping:
              ;; starting a scheduler here would outlive the shutdown.
@@ -226,7 +283,7 @@ Examples:
                          (list name 'play-error :in-scheduler-thread) c name)
                (values :kept nil c)))
             (t
-             (play-on (engine-scheduler) name pattern :seed seed :from-start from-start :pitch-env pitch-env
+             (play-on (engine-scheduler) name pattern :seed seed :salt salt :from-start from-start :pitch-env pitch-env
                       :launch t))))))
 
 (defun stop-pattern (name)

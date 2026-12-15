@@ -2,12 +2,13 @@
 
 (in-package #:nami-scales)
 
-(defstruct (mode (:constructor %make-mode (name scale root-step degrees))
+(defstruct (mode (:constructor %make-mode (name scale root-step degrees &optional root-note))
                  (:copier nil))
   (name nil :read-only t)
   (scale nil :read-only t)
   (root-step 0 :read-only t)
-  (degrees #() :type simple-vector :read-only t))
+  (degrees #() :type simple-vector :read-only t)
+  (root-note nil :read-only t))
 
 (defmethod print-object ((mode mode) stream)
   (print-unreadable-object (mode stream :type t)
@@ -100,7 +101,8 @@ Examples:
                               sum i into acc
                               collect acc into ds
                               finally (return (cons 0 ds)))
-                        'simple-vector))))
+                        'simple-vector)
+                (and (keywordp root) root))))
 
 (defparameter *mode-templates*
   '((:chromatic 1 1 1 1 1 1 1 1 1 1 1 1)

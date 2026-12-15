@@ -199,7 +199,7 @@ Examples:
 
 (defun cycle-number ()
   "Return a pattern with one event per cycle whose value is the cycle's
-integer number, and whose whole is the cycle.
+integer number (numbered from 0), and whose whole is the cycle.
 
 Examples:
 (mapcar #'event-value (query (cycle-number) 0 12))
@@ -343,8 +343,9 @@ when no length remains the result is silence."
 
 (defun with-cycle (p cycle)
   "Return P queried with the context's cycle replaced by CYCLE, a positive
-rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN. A phrase keeps its length.
+rational number of beats, :bar (following the context's timeline), or :free.
+P is made a pattern by TO-PATTERN. A bad CYCLE signals BAD-SPAN. A phrase
+keeps its length.
 
 Examples:
 (mapcar #'event-value (query (cycle-number) 0 8))
@@ -352,11 +353,11 @@ Examples:
 (mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
 => (0 1 2 3)"
   (let ((p (to-pattern p)))
-    (unless (eq cycle :free)
+    (unless (or (eq cycle :free) (eq cycle :bar))
       (check-time cycle)
       (unless (plusp cycle)
         (error 'bad-span :value cycle
-                         :detail "cycle length must be a positive rational or :free")))
+                         :detail "cycle length must be a positive rational, :bar, or :free")))
     (%make-pattern
      (lambda (start end ctx emit)
        (%query p start end (context-with ctx :cycle cycle) emit))
@@ -435,7 +436,8 @@ Examples:
     (let ((events '())
           (sorted t)
           (last-ps nil)
-          (last-ws nil))
+          (last-ws nil)
+          (*query-snapshots* (or *query-snapshots* (list nil))))
       (with-wrapped-errors (pattern start end ctx)
         (%query pattern start end ctx
                 (lambda (ws we ps pe v)
@@ -491,7 +493,8 @@ visible before another thread can take it (arm64 reorders stores)."
 event struct passed to FN is reused."
   (let ((pattern (to-pattern pattern))
         (ctx (or ctx (make-context)))
-        (in-body nil))
+        (in-body nil)
+        (*query-snapshots* (or *query-snapshots* (list nil))))
     (check-span start end)
     (if (pattern-ordered pattern)
         (let ((ev (make-event)))

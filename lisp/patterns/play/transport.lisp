@@ -42,7 +42,7 @@ Examples:
   (check-time origin)
   (%make-transport bpm 0 origin))
 
-(defun beat->seconds (transport beat)
+(defmethod beat->seconds ((transport transport) beat)
   "Returns the time in seconds, an exact rational, of BEAT (an exact
 rational) on TRANSPORT. Beats before a tempo change keep the times they had.
 A float BEAT signals TIME-NOT-RATIONAL.
@@ -62,7 +62,7 @@ Examples:
         (when seg (setf b (first seg) s (second seg) bpm (third seg)))))
     (+ s (* (- beat b) (/ 60 bpm)))))
 
-(defun seconds->beat (transport seconds)
+(defmethod seconds->beat ((transport transport) seconds)
   "Returns the beat, an exact rational, that falls at SECONDS on TRANSPORT:
 the inverse of BEAT->SECONDS. A float SECONDS signals TIME-NOT-RATIONAL.
 

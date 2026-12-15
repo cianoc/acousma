@@ -26,11 +26,13 @@
            (type integer x))
   (mix64 (logand (+ (logxor h (logand x +m64+)) #x9e3779b97f4a7c15) +m64+)))
 
-(defun rand-at (seed pass time salt)
-  "Return a double-float in [0, 1), a pure hash of the integers SEED, PASS and
-SALT and the rational TIME. A negative integer counts as its two's
-complement. A TIME that is not a rational signals TIME-NOT-RATIONAL. This is
-the source of every random value in the library.
+(defun rand-at (seed pass time salt &optional (context-salt 0))
+  "Return a double-float in [0, 1), a pure hash of the integers SEED, PASS,
+SALT, optional CONTEXT-SALT (default 0), and the rational TIME. A nonzero
+CONTEXT-SALT is mixed as an independent step so (context-salt 1, salt 0) differs
+from (context-salt 0, salt 1), while 0 leaves the hash unchanged. A negative
+integer counts as its two's complement. A TIME that is not a rational signals
+TIME-NOT-RATIONAL. This is the source of every random value in the library.
 
 Examples:
 (rand-at 0 0 0 0)
@@ -51,6 +53,8 @@ Examples:
     (setf h (hash-step h pass))
     (setf h (hash-step h (numerator time)))
     (setf h (hash-step h (denominator time)))
+    (unless (zerop context-salt)
+      (setf h (hash-step h context-salt)))
     (* (ash h -11) (scale-float 1d0 -53))))
 
 ;;; Continuous patterns
@@ -132,7 +136,8 @@ Examples:
 => (0.8331490949579212d0)"
   (maybe-repeat
    (continuous (lambda (ctx time)
-                 (rand-at (context-seed ctx) (context-pass ctx) time salt)))
+                 (rand-at (context-seed ctx) (context-pass ctx) time salt
+                          (context-salt ctx))))
    repeat-each-pass))
 
 (defun irand (n &key (salt 0) repeat-each-pass)
@@ -184,8 +189,9 @@ Examples:
       (multiple-value-bind (n x) (cycle-position ctx time)
         (let* ((seed (context-seed ctx))
                (pass (context-pass ctx))
-               (a (rand-at seed pass (cycle-start ctx n) salt))
-               (b (rand-at seed pass (cycle-start ctx (1+ n)) salt)))
+               (csalt (context-salt ctx))
+               (a (rand-at seed pass (cycle-start ctx n) salt csalt))
+               (b (rand-at seed pass (cycle-start ctx (1+ n)) salt csalt)))
           (+ a (* (smoothstep (coerce x 'double-float)) (- b a)))))))
    repeat-each-pass))
 
@@ -235,12 +241,13 @@ midpoint of the event's whole (its part, if continuous)."
      (%make-pattern
       (lambda (start end ctx emit)
         (let ((seed (context-seed ctx))
-              (pass (context-pass ctx)))
+              (pass (context-pass ctx))
+              (csalt (context-salt ctx)))
           (%query p start end ctx
                   (lambda (ws we ps pe v)
                     (when (funcall keep-p
                                    (rand-at seed pass (/ (+ (or ws ps) (or we pe)) 2)
-                                            salt))
+                                            salt csalt))
                       (funcall emit ws we ps pe v))))))
       (length-meta (pattern-length p)) (pattern-ordered p))
      repeat-each-pass)))
@@ -340,12 +347,11 @@ Examples:
 => (101 102 103 104)")
 
 (defun some-cycles-by (x fn p &key (salt 0) repeat-each-pass)
-  "Return P with FN applied to whole cycles: cycle n plays (FN P) when
-(rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P (a phrase without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
-length. With
-REPEAT-EACH-PASS every pass chooses as pass 0 does.
+  "Return P with FN applied to whole cycles: cycle n (numbered from 0) plays
+(FN P) when (rand-at seed pass t SALT) at its start t is below X, and P
+otherwise. FN is called once, with P (a phrase without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps
+its length. With REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
 (mapcar #'event-value
@@ -358,10 +364,11 @@ Examples:
       (%make-pattern
        (lambda (start end ctx emit)
          (let ((seed (context-seed ctx))
-               (pass (context-pass ctx)))
+               (pass (context-pass ctx))
+               (csalt (context-salt ctx)))
            (map-cycles
             (lambda (n s e)
-              (%query (if (< (rand-at seed pass (cycle-start ctx n) salt) x) q p)
+              (%query (if (< (rand-at seed pass (cycle-start ctx n) salt csalt) x) q p)
                       s e ctx emit))
             ctx start end)))
        nil (and (pattern-ordered p) (pattern-ordered q)))

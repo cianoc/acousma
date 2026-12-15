@@ -489,6 +489,37 @@ Examples:
 => (1 2 3 4)
 ```
 
+### anga-at
+
+`(tl pos)`
+
+Return (values ANGA-INDEX BEAT-IN-ANGA ANGA-KIND) at POS on TL.
+
+Examples:
+
+```lisp
+(multiple-value-list (anga-at (make-timeline :meter :adi) (bar 1 5)))
+=> (2 1 :DRUTAM)
+```
+
+### apply-groove
+
+`(tl-or-groove p)`
+
+Apply a GROOVE template (from TL-OR-GROOVE, either a GROOVE or a TIMELINE
+whose :GROOVE lane is read at each event's onset) to pattern P, shifting wholes
+and parts by the step offset and scaling :VELOCITY on fields maps. Widens the
+query window and clips shifted parts to [START, END) for split consistency.
+A phrase keeps its length.
+
+Examples:
+
+```lisp
+(event-whole-start
+ (third (query (apply-groove (make-groove 1/2 '(0 1/16)) (seq :a :b)) 0 1 (make-context :cycle 1))))
+=> 9/16
+```
+
 ### as-field
 
 `(key p)`
@@ -504,6 +535,134 @@ Examples:
 => (#<FIELDS :NOTE 60> #<FIELDS :NOTE 62>)
 (phrase-length (as-field :note (phrase (seq 60 62) 4)))
 => 4
+```
+
+### bar
+
+`(n &optional (beat 1))`
+
+Return a 1-based bar position for bar N (integer >= 1) and 1-based BEAT
+within the bar (exact rational >= 1, default 1). For example, (bar 5 1) is the
+downbeat of bar 5, and (bar 5 3/2) is "the and of 1".
+
+Examples:
+
+```lisp
+(bar-pos-bar (bar 5 1))
+=> 5
+(bar-pos-beat (bar 5 3/2))
+=> 3/2
+```
+
+### bar->beat
+
+`(tl pos)`
+
+Convert POS (a BAR-POS from BAR, or an exact rational beat) to an exact
+rational beat position on TL. (bar 1 1) is beat 0.
+
+Examples:
+
+```lisp
+(bar->beat (make-timeline) (bar 5 3/2))
+=> 33/2
+```
+
+### bar-at
+
+`(tl pos)`
+
+Return the 1-based integer bar number containing POS (beat or BAR-POS) on TL.
+For negative beats before bar 1, returns 0, -1, ... (for example (bar-at tl -1) => 0).
+
+Examples:
+
+```lisp
+(bar-at (make-timeline) 16)
+=> 5
+(bar-at (make-timeline) -1)
+=> 0
+```
+
+### bar-fraction
+
+`(tl pos)`
+
+Return the exact rational fraction in [0, 1) of POS within its bar on TL.
+
+Examples:
+
+```lisp
+(bar-fraction (make-timeline) 17)
+=> 1/4
+```
+
+### bar-pos-bar
+
+`(instance)`
+
+The 1-based bar number of BAR-POS.
+
+Examples:
+
+```lisp
+(bar-pos-bar (bar 5 3/2))
+=> 5
+```
+
+### bar-pos-beat
+
+`(instance)`
+
+The 1-based beat within the bar of BAR-POS, an exact rational.
+
+Examples:
+
+```lisp
+(bar-pos-beat (bar 5 3/2))
+=> 3/2
+```
+
+### bar-pos-p
+
+`(object)`
+
+Return T when OBJECT is a BAR-POS created by BAR, else NIL.
+
+Examples:
+
+```lisp
+(bar-pos-p (bar 5))
+=> T
+```
+
+### beat-in-bar
+
+`(tl pos)`
+
+Return the 1-based exact rational beat within the bar for POS on TL.
+
+Examples:
+
+```lisp
+(beat-in-bar (make-timeline) 33/2)
+=> 3/2
+```
+
+### beats
+
+`(n)`
+
+Validate and return N as an exact rational number of beats. A float signals
+TIME-NOT-RATIONAL.
+
+Examples:
+
+```lisp
+(beats 5)
+=> 5
+(beats 3/2)
+=> 3/2
 ```
 
 ### bind
@@ -540,9 +699,9 @@ Examples:
 `(&rest ps)`
 
 Return the patterns PS one per cycle, in turn (Tidal's slowcat). In cycle
-n, child i = n mod k plays its cycle m = floor((n - i) / k), shifted so that
-its cycle m lands on cycle n. With no arguments the result is silence; with
-one, that pattern.
+n (numbered from 0), child i = n mod k plays its cycle m = floor((n - i) / k),
+shifted so that its cycle m lands on cycle n. With no arguments the result is
+silence; with one, that pattern.
 
 Examples:
 
@@ -589,13 +748,17 @@ Examples:
 
 ### chunk
 
-`(n fn p)`
+`(n fn p &key over)`
 
-Return P with FN applied, in cycle c, to the (mod c N)-th of N equal parts
-of the cycle, from 0, chosen by whole start. N must be a positive integer,
-else PATTERN-ERROR is signalled. FN is called once, with P (a phrase without
-its length, so FN works cycle by cycle), and its result is made a pattern by
-TO-PATTERN; a phrase keeps its length.
+Return P with FN applied, in cycle c (numbered from 0), to the (mod c N)-th
+of N equal parts of the cycle, chosen by whole start. N must be a positive
+integer, else PATTERN-ERROR is signalled. FN is called once, with P (a phrase
+without its length, so FN works cycle by cycle), and its result is made a
+pattern by TO-PATTERN. With OVER, a positive rational number of beats, each
+OVER-beat span j from beat 0 applies FN to its (mod j N)-th part instead. On a
+phrase of length L without OVER, the phrase plays once per step, yielding a
+phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
+place and keeps length L.
 
 Examples:
 
@@ -636,7 +799,7 @@ Examples:
 
 `(instance)`
 
-The context's cycle length in beats (a positive rational), or :free.
+The context's cycle length in beats (a positive rational), :bar, or :free.
 
 Examples:
 
@@ -678,6 +841,21 @@ Examples:
 => 2
 ```
 
+### context-salt
+
+`(instance)`
+
+The context's integer salt (for example a player's :salt); 0 by default.
+
+Examples:
+
+```lisp
+(context-salt (make-context))
+=> 0
+(context-salt (make-context :salt 3))
+=> 3
+```
+
 ### context-seed
 
 `(instance)`
@@ -693,9 +871,24 @@ Examples:
 => 7
 ```
 
+### context-timeline
+
+`(instance)`
+
+The immutable TIMELINE-SNAPSHOT bound to CTX, or NIL.
+
+Examples:
+
+```lisp
+(context-timeline (make-context))
+=> NIL
+(timeline-snapshot-p (context-timeline (make-context :timeline (make-timeline))))
+=> T
+```
+
 ### context-with
 
-`(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)))`
+`(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)) (salt (context-salt ctx)) (timeline (context-timeline ctx)))`
 
 Return a copy of CTX with the given slots changed. Slots not given keep
 their value in CTX; the new values are checked as by MAKE-CONTEXT.
@@ -707,6 +900,23 @@ Examples:
 => 2
 (context-seed (context-with (make-context :seed 5) :cycle 2))
 => 5
+```
+
+### convert-position
+
+`(from-tl to-tl pos)`
+
+Convert POS (a BAR-POS or exact rational beat) on FROM-TL to the exact
+corresponding beat on TO-TL. Derived timelines sharing an ancestor convert by
+exact rational ratio; independent timelines convert via seconds.
+
+Examples:
+
+```lisp
+(let ((a (make-timeline :tempo 120))
+      (b (make-timeline :tempo 60)))
+  (convert-position a b 4))
+=> 2
 ```
 
 ### counter
@@ -735,11 +945,93 @@ Examples:
 => (0 1)
 ```
 
+### cue-action
+
+`(instance)`
+
+The pure-data action descriptor of CUE.
+
+Examples:
+
+```lisp
+(cue-action (make-cue :intro :start))
+=> :START
+```
+
+### cue-at
+
+`(tl pos &key (pass 0) (default nil))`
+
+Return the CUE at POS on TL, or DEFAULT (nil) when unset. Never executes
+any action.
+
+Examples:
+
+```lisp
+(cue-at (make-timeline) (bar 1))
+=> NIL
+```
+
+### cue-data
+
+`(instance)`
+
+The pure-data payload of CUE, or NIL.
+
+Examples:
+
+```lisp
+(cue-data (make-cue :intro :start :data '(:bar 1)))
+=> (:BAR 1)
+```
+
+### cue-name
+
+`(instance)`
+
+The name of CUE.
+
+Examples:
+
+```lisp
+(cue-name (make-cue :intro :start))
+=> :INTRO
+```
+
+### cue-p
+
+`(object)`
+
+Return T when OBJECT is a CUE, else NIL.
+
+Examples:
+
+```lisp
+(cue-p (make-cue :intro :start))
+=> T
+```
+
+### cues-in
+
+`(tl start end)`
+
+Return a list of (BEAT . CUE) pairs for all :CUE entries on TL whose beat
+lies in [START, END). Never executes any action.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :cue 4 (make-cue :a :go))
+  (length (cues-in tl 0 8)))
+=> 1
+```
+
 ### cycle-end
 
 `(ctx n)`
 
-Return the end, in beats, of cycle N, an integer, in CTX.
+Return the end, in beats, of cycle N, an integer (numbered from 0), in CTX.
 
 Examples:
 
@@ -753,7 +1045,7 @@ Examples:
 `nil`
 
 Return a pattern with one event per cycle whose value is the cycle's
-integer number, and whose whole is the cycle.
+integer number (numbered from 0), and whose whole is the cycle.
 
 Examples:
 
@@ -767,7 +1059,7 @@ Examples:
 `(ctx time)`
 
 Return the integer index of the cycle of CTX containing TIME, a rational.
-Signal NO-CYCLE when the cycle of CTX is :free.
+Cycles are numbered from 0. Signal NO-CYCLE when the cycle of CTX is :free.
 
 Examples:
 
@@ -782,7 +1074,7 @@ Examples:
 
 `(ctx n)`
 
-Return the start, in beats, of cycle N, an integer, in CTX.
+Return the start, in beats, of cycle N, an integer (numbered from 0), in CTX.
 
 Examples:
 
@@ -815,6 +1107,56 @@ Examples:
         (query (degrade-by 1/2 (seq 1 2 3 4 5 6 7 8) :repeat-each-pass t)
                0 4 (make-context :pass 1)))
 => (1 2 4 6 8)
+```
+
+### density-at
+
+`(tl pos &key (pass 0) (default nil default-p))`
+
+Return the density value at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :density (bar 1) 1/2)
+  (density-at tl (bar 1)))
+=> 1/2
+```
+
+### derive-timeline
+
+`(parent &key name (ratio 1) (meter nil meter-p) (tempo nil tempo-p) (beat-unit nil beat-unit-p))`
+
+Create a new TIMELINE derived from PARENT with speed RATIO (exact positive
+rational; child-beat = parent-beat * RATIO). Unset lanes (including :METER,
+:TEMPO, and :BEAT-UNIT unless explicitly passed) inherit from PARENT.
+
+Examples:
+
+```lisp
+(let* ((p (make-timeline :name :main))
+       (c (derive-timeline p :name :poly :ratio 3/2)))
+  (convert-position p c 2))
+=> 3
+```
+
+### elapsed->position
+
+`(tl elapsed)`
+
+Convert monotonic ELAPSED beats on TL to (values POSITION-BEAT PASS).
+When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEAT into
+[LS, LE) and increments PASS from 0; otherwise returns (values ELAPSED 0).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (multiple-value-list (elapsed->position tl 20)))
+=> (4 1)
 ```
 
 ### euclid
@@ -935,11 +1277,11 @@ Examples:
 
 `(n fn p &key (offset 0))`
 
-Return P with FN applied to it in the cycles c where (mod (- c OFFSET) N)
-is 0. FN is called once, with P (a phrase without its length, so FN works
-cycle by cycle), and its result is made a pattern by TO-PATTERN; a phrase
-keeps its length. N must be a positive integer and OFFSET an integer, else
-PATTERN-ERROR is signalled.
+Return P with FN applied to it in the cycles c (numbered from 0) where
+(mod (- c OFFSET) N) is 0. FN is called once, with P (a phrase without its
+length, so FN works cycle by cycle), and its result is made a pattern by
+TO-PATTERN; a phrase keeps its length. N must be a positive integer and OFFSET
+an integer, else PATTERN-ERROR is signalled.
 
 Examples:
 
@@ -1083,6 +1425,102 @@ Examples:
 => (2 (0 1))
 ```
 
+### groove-at
+
+`(tl pos &key (pass 0) (default nil))`
+
+Return the GROOVE template at POS on TL, or DEFAULT (nil) when unset.
+
+Examples:
+
+```lisp
+(groove-at (make-timeline) (bar 1))
+=> NIL
+```
+
+### groove-offsets
+
+`(instance)`
+
+The simple-vector of rational microtiming offsets in beats for GROOVE.
+
+Examples:
+
+```lisp
+(groove-offsets (make-groove 1/2 '(0 1/16)))
+=> #(0 1/16)
+```
+
+### groove-p
+
+`(object)`
+
+Return T when OBJECT is a GROOVE template, else NIL.
+
+Examples:
+
+```lisp
+(groove-p (make-groove 1/2 '(0 1/16)))
+=> T
+```
+
+### groove-subdivision
+
+`(instance)`
+
+The subdivision duration in beats of GROOVE.
+
+Examples:
+
+```lisp
+(groove-subdivision (make-groove 1/2 '(0 1/16)))
+=> 1/2
+```
+
+### groove-velocities
+
+`(instance)`
+
+The simple-vector of velocity multipliers for GROOVE, or NIL.
+
+Examples:
+
+```lisp
+(groove-velocities (make-groove 1/2 '(0 1/16) '(1 3/4)))
+=> #(1 3/4)
+```
+
+### harmony-at
+
+`(tl pos &key (pass 0))`
+
+Return the harmony value at POS on TL. Signals TIMELINE-ERROR if unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :harmony (bar 1) :cmaj)
+  (harmony-at tl (bar 1)))
+=> :CMAJ
+```
+
+### intensity-at
+
+`(tl pos &key (pass 0) (default nil default-p))`
+
+Return the intensity value at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :intensity 0 1/2)
+  (intensity-at tl 0))
+=> 1/2
+```
+
 ### irand
 
 `(n &key (salt 0) repeat-each-pass)`
@@ -1102,14 +1540,15 @@ Examples:
 
 ### iter
 
-`(n p)`
+`(n p &key over)`
 
-Return P with cycle c starting (mod c N)/N of a cycle later in the
-pattern. N must be a positive integer, else PATTERN-ERROR is signalled. Cycle
-c plays source cycle c, shifted: it shows the source from (mod c N)/N of a
-cycle into cycle c, and so on into cycle c+1. For a pattern that varies by
-cycle this differs from Tidal's slowcat-based code, which steps through source
-cycles N times more slowly; it matches Tidal's documentation of iter.
+Return P with cycle c (numbered from 0) starting (mod c N)/N of a cycle
+later in the pattern. N must be a positive integer, else PATTERN-ERROR is
+signalled. With OVER, a positive rational number of beats, each OVER-beat span
+j from beat 0 shifts by (mod j N)/N of OVER instead. On a phrase of length L
+without OVER, the phrase plays once per step with wrapping rotation, yielding
+a phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
+place and keeps length L.
 
 Examples:
 
@@ -1120,10 +1559,10 @@ Examples:
 
 ### iter-back
 
-`(n p)`
+`(n p &key over)`
 
-Return P like ITER, but with cycle c starting (mod c N)/N of a cycle
-earlier. N is as for ITER.
+Return P like ITER, but with cycle c (numbered from 0) starting (mod c N)/N
+earlier. N and OVER are as for ITER.
 
 Examples:
 
@@ -1146,14 +1585,71 @@ Examples:
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
 ```
 
+### key-signature-at
+
+`(tl pos &key (pass 0))`
+
+Return the key signature (signed number of sharps/flats) at POS on TL from
+the :KEY-SIGNATURE lane if set, else derived from a 7-note diatonic 12-EDO
+mode on :MODE or :SCALE, else NIL.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :mode (bar 1) (nami-scales:mode :major :g4))
+  (key-signature-at tl (bar 1)))
+=> 1
+```
+
+### lane
+
+`(name &key (default nil default-p))`
+
+Return a continuous pattern reading lane NAME from the query context's
+timeline at each sample time. Signals TIMELINE-ERROR when queried without a
+timeline, or when NAME is unset and no DEFAULT is given.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :intensity 0 0 :kind :ramp :curve :linear)
+  (timeline-set tl :intensity 4 1)
+  (mapcar #'event-value (query (with-timeline tl (segment 2 (lane :intensity))) 0 4)))
+=> (1/4 3/4)
+```
+
+### lane-at
+
+`(tl lane pos &key (pass 0) (default nil default-p))`
+
+Read LANE at POS (BAR-POS or exact rational beat) on TL (a TIMELINE or
+TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). Walks derived
+parents if unset locally. If still unset, returns DEFAULT when provided, else
+signals TIMELINE-ERROR naming timeline, lane, bar and beat.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :verse)
+  (lane-at tl :section (bar 1)))
+=> :VERSE
+```
+
 ### linger
 
-`(fraction p)`
+`(fraction p &key over)`
 
 Return P with the first FRACTION of each cycle repeated to fill it; a
 negative FRACTION takes the last |FRACTION| of the cycle instead. FRACTION is
-a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. A whole
-that reaches past the repeated part keeps its extent.
+a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. With OVER,
+a positive rational number of beats, each OVER-beat span from beat 0 is
+lingered instead. On a phrase of length L without OVER, [0, L) is lingered
+whole keeping length L; with OVER (a divisor of L), each OVER-beat span is
+lingered in place keeping length L. A whole that reaches past the repeated part
+keeps its extent.
 
 Examples:
 
@@ -1184,21 +1680,38 @@ Examples:
 
 ### make-context
 
-`(&key (cycle 4) (seed 0) (pass 0) loop)`
+`(&key (cycle 4 cycle-p) (seed 0) (pass 0) loop (salt 0) timeline)`
 
-Return a query context. CYCLE is a positive rational number of beats or
-:free, SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
-(start . end) with start < end. The defaults are a 4-beat cycle, seed 0,
-pass 0 and no loop. A bad argument signals BAD-SPAN or PATTERN-ERROR; a float
-cycle signals TIME-NOT-RATIONAL.
+Return a query context. CYCLE is a positive rational number of beats, :BAR
+(default when TIMELINE is given), or :FREE; SEED an integer; PASS an integer
+>= 0; LOOP nil or a cons of rationals (start . end) with start < end; SALT an
+integer (default 0); and TIMELINE a TIMELINE or TIMELINE-SNAPSHOT (captured as
+an immutable snapshot). Defaults without TIMELINE are a 4-beat cycle, seed 0,
+pass 0, no loop, salt 0, and no timeline.
 
 Examples:
 
 ```lisp
 (context-cycle (make-context :cycle 2))
 => 2
+(context-cycle (make-context :timeline (make-timeline)))
+=> :BAR
 (handler-case (make-context :cycle 0) (bad-span () :signalled))
 => :SIGNALLED
+```
+
+### make-cue
+
+`(name action &key data)`
+
+Create a pure-data CUE with NAME, ACTION, and optional DATA. Functions are
+rejected via CHECK-VALUE so timeline queries stay pure.
+
+Examples:
+
+```lisp
+(cue-name (make-cue :drop :scene :data :b))
+=> :DROP
 ```
 
 ### make-event
@@ -1216,6 +1729,39 @@ Examples:
 => #<EVENT :A whole [0, 1) part [0, 1/2)>
 (make-event :part-start 0 :part-end 1 :value 0.5)
 => #<EVENT 0.5 continuous part [0, 1)>
+```
+
+### make-groove
+
+`(subdivision offsets &optional velocities)`
+
+Create a GROOVE template with SUBDIVISION (positive rational beats),
+OFFSETS (non-empty sequence of rational beat offsets), and optional VELOCITIES
+(sequence of real multipliers matching OFFSETS in length).
+
+Examples:
+
+```lisp
+(groove-subdivision (make-groove 1/4 '(0 1/32)))
+=> 1/4
+```
+
+### make-meter
+
+`(numerator denominator &key grouping angas name (beat-unit 1/4))`
+
+Return a METER for NUMERATOR/DENOMINATOR (positive integers). GROUPING is a
+list of positive integers summing to NUMERATOR (defaulting to compound threes
+for compound meters like 6/8, else ones). ANGAS is a list of anga kinds
+(:LAGHU, :DRUTAM, :ANUDRUTAM, :GROUP) matching GROUPING in length. NAME is an
+optional name (symbol, string, or list). BEAT-UNIT is the rational note-value
+of one beat (default 1/4).
+
+Examples:
+
+```lisp
+(meter-bar-length (make-meter 7 8 :grouping '(2 2 3)))
+=> 7/2
 ```
 
 ### make-pattern
@@ -1240,13 +1786,31 @@ Examples:
 => (#<EVENT :HIT whole [0, 1) part [0, 1/2)>)
 ```
 
+### make-timeline
+
+`(&key name (meter (quote (4 4)) meter-p) (tempo 120 tempo-p) (beat-unit 1/4 beat-unit-p) parent (ratio 1))`
+
+Return a new TIMELINE with optional NAME. Defaults: METER 4/4, TEMPO 120 bpm,
+BEAT-UNIT 1/4 (quarter note), no parent (RATIO 1), no swing, no loop, and no
+default :HARMONY or :SCALE. When PARENT is given, :METER, :TEMPO, and :BEAT-UNIT
+inherit from PARENT unless explicitly provided.
+
+Examples:
+
+```lisp
+(tempo-at (make-timeline) 0)
+=> 120
+(meter-bar-length (meter-at (make-timeline :meter '(7 8)) 0))
+=> 7/2
+```
+
 ### map-cycles
 
 `(fn ctx start end)`
 
 Call (FN n s e) for each cycle piece of [START, END) in CTX, in order. N is
-the cycle's index; S and E are the piece's bounds, the part of the cycle
-inside the span. START and END must be rationals. Return nil.
+the cycle's index (numbered from 0); S and E are the piece's bounds, the part
+of the cycle inside the span. START and END must be rationals. Return nil.
 
 Examples:
 
@@ -1336,6 +1900,223 @@ Examples:
 => NIL
 ```
 
+### meter
+
+`(spec &key grouping beat-unit)`
+
+Coerce SPEC to a METER. SPEC may be an existing METER, a (NUMERATOR
+DENOMINATOR) list, or a named tala keyword (:ADI, :RUPAKA, :MISRA-CHAPU, etc.).
+Optional GROUPING and BEAT-UNIT override the meter's defaults.
+
+Examples:
+
+```lisp
+(meter-bar-length (meter '(7 8) :grouping '(2 2 3)))
+=> 7/2
+(meter-grouping (meter :adi))
+=> (4 2 2)
+```
+
+### meter-anga-at
+
+`(meter beat-in-bar)`
+
+Return (values ANGA-INDEX BEAT-IN-ANGA ANGA-KIND) for 1-based BEAT-IN-BAR
+within METER. ANGA-INDEX is 1-based, BEAT-IN-ANGA is a 1-based rational within
+that anga, and ANGA-KIND is :LAGHU, :DRUTAM, :ANUDRUTAM, or :GROUP.
+
+Examples:
+
+```lisp
+(multiple-value-list (meter-anga-at (tala :adi) 5))
+=> (2 1 :DRUTAM)
+(multiple-value-list (meter-anga-at (tala :adi) 11/2))
+=> (2 3/2 :DRUTAM)
+```
+
+### meter-angas
+
+`(instance)`
+
+The list of anga kinds (:LAGHU, :DRUTAM, :ANUDRUTAM, or :GROUP) for each
+group in METER.
+
+Examples:
+
+```lisp
+(meter-angas (tala :adi))
+=> (:LAGHU :DRUTAM :DRUTAM)
+```
+
+### meter-at
+
+`(tl pos)`
+
+Return the METER active at POS on TL.
+
+Examples:
+
+```lisp
+(meter-bar-length (meter-at (make-timeline) (bar 1)))
+=> 4
+```
+
+### meter-bar-length
+
+`(meter)`
+
+Return the length of one bar of METER in beats, an exact rational:
+NUMERATOR * ((1 / DENOMINATOR) / BEAT-UNIT).
+
+Examples:
+
+```lisp
+(meter-bar-length (make-meter 6 8))
+=> 3
+(meter-bar-length (make-meter 7 8 :grouping '(2 2 3)))
+=> 7/2
+```
+
+### meter-beat-unit
+
+`(instance)`
+
+The note-value of one beat for METER as a positive rational (default 1/4,
+a quarter note).
+
+Examples:
+
+```lisp
+(meter-beat-unit (make-meter 4 4))
+=> 1/4
+```
+
+### meter-denominator
+
+`(instance)`
+
+The denominator of METER, a positive integer.
+
+Examples:
+
+```lisp
+(meter-denominator (make-meter 7 8))
+=> 8
+```
+
+### meter-grouping
+
+`(instance)`
+
+The additive grouping of METER as a list of positive integers summing to
+its numerator.
+
+Examples:
+
+```lisp
+(meter-grouping (make-meter 7 8 :grouping '(2 2 3)))
+=> (2 2 3)
+```
+
+### meter-metric-weight
+
+`(meter beat-in-bar)`
+
+Return the default metric weight (exact rational in [0, 1]) for 1-based
+BEAT-IN-BAR in METER, derived from its additive grouping: 1 on beat 1 (downbeat),
+3/4 on group starts, 1/2 on other pulse beats, and 1/4 on subdivisions.
+
+Examples:
+
+```lisp
+(mapcar (lambda (b) (meter-metric-weight (tala :adi) b)) '(1 2 5 3/2))
+=> (1 1/2 3/4 1/4)
+```
+
+### meter-name
+
+`(instance)`
+
+The optional name of METER (a symbol, string, list, or NIL).
+
+Examples:
+
+```lisp
+(meter-name (tala :adi))
+=> :ADI
+```
+
+### meter-numerator
+
+`(instance)`
+
+The numerator of METER, a positive integer.
+
+Examples:
+
+```lisp
+(meter-numerator (make-meter 7 8))
+=> 7
+```
+
+### meter-p
+
+`(object)`
+
+Return T when OBJECT is a METER, else NIL.
+
+Examples:
+
+```lisp
+(meter-p (make-meter 4 4))
+=> T
+```
+
+### metric-weight-at
+
+`(tl pos &key (pass 0))`
+
+Return the metric weight at POS on TL: the :METRIC-WEIGHT lane entry when
+set, else derived from the active meter's grouping via METER-METRIC-WEIGHT.
+
+Examples:
+
+```lisp
+(metric-weight-at (make-timeline) (bar 1 1))
+=> 1
+```
+
+### nadai-at
+
+`(tl pos &key (pass 0) (default 4))`
+
+Return the integer nadai (gati) subdivision at POS on TL (default 4).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :nadai (bar 1) :tisra)
+  (nadai-at tl (bar 1)))
+=> 3
+```
+
+### nadai-subdivision
+
+`(spec)`
+
+Return the integer beat subdivision for nadai (gati) SPEC: :TISRA (3),
+:CHATUSRA (4), :KHANDA (5), :MISRA (7), :SANKEERNA (9), or a positive integer.
+
+Examples:
+
+```lisp
+(nadai-subdivision :tisra)
+=> 3
+(nadai-subdivision 5)
+=> 5
+```
+
 ### nudge
 
 `(amount p)`
@@ -1393,14 +2174,15 @@ Examples:
 
 ### palindrome
 
-`(p)`
+`(p &key over)`
 
 Return the phrase P followed by (rev P), the whole phrase backwards, as a
-phrase of twice the length. An endless P plays P in even cycles and (rev P)
-in odd ones. Cycle c plays source cycle c, so a pattern that varies by cycle
-plays its own cycles in order. For such patterns this differs from Tidal's
-slowcat-based code, which plays source cycle (floor c 2) in both; it matches
-Tidal's documentation of palindrome and Strudel's palindrome.
+phrase of twice the length; with OVER (a divisor of the phrase's length), even
+OVER-beat spans play P and odd ones reverse in place, keeping the phrase's
+length. An endless P plays P in even cycles (numbered from 0) and (rev P) in
+odd ones, or alternates per OVER-beat span from beat 0 when OVER is given.
+Cycle c plays source cycle c, so a pattern that varies by cycle plays its own
+cycles in order.
 
 Examples:
 
@@ -1571,6 +2353,23 @@ Examples:
 => :NOT-A-PHRASE
 ```
 
+### pitch-env-at
+
+`(tl pos &key (pass 0))`
+
+Build a NAMI-SCALES:PITCH-ENV from TL's :SCALE, :MODE (falling back to
+:SCALE when :SCALE holds a NAMI-SCALES:MODE), :HARMONY, and :TRANSPOSE lanes at
+POS. Musical lanes have no silent default.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :scale (bar 1) (nami-scales:mode :major :c4))
+  (nami-scales:pitch-env-p (pitch-env-at tl (bar 1))))
+=> T
+```
+
 ### ply
 
 `(n p)`
@@ -1637,6 +2436,23 @@ Examples:
 => (1 3)
 ```
 
+### position->next-elapsed
+
+`(tl target from)`
+
+Return the smallest elapsed beat >= FROM on TL that lands at TARGET
+(a BAR-POS or exact rational beat), or NIL if TARGET is unreachable (past FROM
+with no loop wrapping it).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (position->next-elapsed tl 4 10))
+=> 20
+```
+
 ### pure
 
 `(value)`
@@ -1699,12 +2515,14 @@ Examples:
 
 ### rand-at
 
-`(seed pass time salt)`
+`(seed pass time salt &optional (context-salt 0))`
 
-Return a double-float in [0, 1), a pure hash of the integers SEED, PASS and
-SALT and the rational TIME. A negative integer counts as its two's
-complement. A TIME that is not a rational signals TIME-NOT-RATIONAL. This is
-the source of every random value in the library.
+Return a double-float in [0, 1), a pure hash of the integers SEED, PASS,
+SALT, optional CONTEXT-SALT (default 0), and the rational TIME. A nonzero
+CONTEXT-SALT is mixed as an independent step so (context-salt 1, salt 0) differs
+from (context-salt 0, salt 1), while 0 leaves the hash unchanged. A negative
+integer counts as its two's complement. A TIME that is not a rational signals
+TIME-NOT-RATIONAL. This is the source of every random value in the library.
 
 Examples:
 
@@ -1757,6 +2575,22 @@ Examples:
 => (101 2 3 4)
 ```
 
+### register-at
+
+`(tl pos &key part (pass 0) (default nil default-p))`
+
+Return the register range at POS on TL (for PART if given and the lane holds
+a plist). Signals TIMELINE-ERROR unless DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :register (bar 1) '(:bass (36 60)))
+  (register-at tl (bar 1) :part :bass))
+=> (36 60)
+```
+
 ### repeat-each-pass
 
 `(p)`
@@ -1774,17 +2608,50 @@ Examples:
 => (0 0)
 ```
 
+### resolve-pitch-at
+
+`(tl pos pitch &key (pass 0))`
+
+Resolve symbolic PITCH (Hz, MIDI, note keyword, DEGREE, CHORD-TONE, etc.)
+against TL at POS via PITCH-ENV-AT. Signals NAMI-SCALES:PITCH-ERROR when a
+required :MODE or :HARMONY is missing.
+
+Examples:
+
+```lisp
+(resolve-pitch-at (make-timeline) (bar 1) :a4)
+=> 440.0d0
+```
+
+### resolve-swing
+
+`(tl pos &key part pattern-swing player-swing (pass 0))`
+
+Resolve swing across the 4-level hierarchy at POS on TL:
+1. PATTERN-SWING, 2. PLAYER-SWING, 3. timeline PART entry, 4. timeline overall.
+Any level may be a rational amount, (:AMOUNT s :EVERY sub), or (:SCALE factor)
+scaling the level below it. Returns (values AMOUNT EVERY).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 1/2))
+  (multiple-value-list (resolve-swing tl 0 :player-swing '(:scale 1/2))))
+=> (1/6 1/2)
+```
+
 ### rev
 
 `(p &key over)`
 
-Return P played backwards. A phrase is reversed whole: its wholes and parts
-are mirrored about the middle of the phrase, and it keeps its length. An
-endless pattern has each cycle reversed, mirrored about the middle of the
-cycle; with OVER, a positive rational number of beats, each OVER-beat span
-from beat 0 is reversed instead. The result of an endless pattern is endless.
-OVER with a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a
-float OVER TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
+Return P played backwards. A phrase is reversed whole and keeps its length;
+with OVER, a positive rational number of beats dividing the phrase's length,
+each OVER-beat span from beat 0 is reversed in place instead. An endless
+pattern has each cycle reversed, mirrored about the middle of the cycle; with
+OVER, each OVER-beat span from beat 0 is reversed instead. A non-divisor OVER on
+a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a float OVER
+TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
 Examples:
 
@@ -1800,7 +2667,9 @@ Examples:
 => (2 1 4 3)
 (mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4)) :over 8) 0 8))
 => (4 3 2 1)
-(handler-case (rev (phrase (seq 1 2) 4) :over 2)
+(mapcar #'event-value (query (rev (phrase (seq 1 2 3 4) 4) :over 2) 0 4))
+=> (2 1 4 3)
+(handler-case (rev (phrase (seq 1 2) 4) :over 3)
   (pattern-error () :signalled))
 => :SIGNALLED
 ```
@@ -1851,6 +2720,37 @@ Examples:
 => NIL
 ```
 
+### scale-at
+
+`(tl pos &key (pass 0))`
+
+Return the scale (or mode) value at POS on TL. Signals TIMELINE-ERROR if unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :scale (bar 1) :ionian)
+  (scale-at tl (bar 1)))
+=> :IONIAN
+```
+
+### section-at
+
+`(tl pos &key (pass 0) (default nil default-p))`
+
+Return the section label at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :intro)
+  (section-at tl (bar 1)))
+=> :INTRO
+```
+
 ### segment
 
 `(n p)`
@@ -1887,6 +2787,27 @@ Examples:
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
 (mapcar #'event-part-start (query (seq :a :b :c) 0 4))
 => (0 4/3 8/3)
+```
+
+### set-loop
+
+`(tl start &optional (end nil end-p))`
+
+Set the loop region on TL and return TL. Loop bounds are stored in beats
+resolved at set time, so a later meter change moves (bar n) bounds (storing
+entries as written is planned for P2c).
+- (set-loop tl nil): clear the loop.
+- (set-loop tl n): loop bars 1 through N (i.e. [bar 1, bar N+1)).
+- (set-loop tl start end): loop [START, END) where START and END are BAR-POS
+  or exact rational beats with START < END.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (timeline-loop tl))
+=> (0 . 16)
 ```
 
 ### shift
@@ -1935,12 +2856,11 @@ Examples:
 
 `(x fn p &key (salt 0) repeat-each-pass)`
 
-Return P with FN applied to whole cycles: cycle n plays (FN P) when
-(rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P (a phrase without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
-length. With
-REPEAT-EACH-PASS every pass chooses as pass 0 does.
+Return P with FN applied to whole cycles: cycle n (numbered from 0) plays
+(FN P) when (rand-at seed pass t SALT) at its start t is below X, and P
+otherwise. FN is called once, with P (a phrase without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps
+its length. With REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
 
@@ -2062,26 +2982,111 @@ Examples:
 => (1 11 2 12)
 ```
 
-### swing-by
+### swing-at
 
-`(amount n p)`
+`(tl pos &key part (pass 0))`
 
-Return P with the events in the second half of each of N equal slices of
-the cycle moved later by AMOUNT, a fraction of a slice (a rational or a
-pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
-an Nth of the context's cycle, whatever its length. N must be a positive
-integer. A moved event can start in the next slice, and the moved copy of the
-last event of the previous cycle can appear at the start of the span. A
-phrase keeps its length, an event moved past its end cut there, unless
-AMOUNT is a pattern: then the result is endless.
+Return (values AMOUNT EVERY) from TL's :SWING lane at POS (for PART when
+given), or (values 0 NIL) when unset.
 
 Examples:
 
 ```lisp
-(mapcar #'event-whole-start
-        (remove-if-not #'event-onset-p
-                       (query (swing-by 1/3 4 (seq 1 2 3 4 5 6 7 8)) 0 4)))
-=> (0 5/6 1 11/6 2 17/6 3 23/6)
+(let ((tl (make-timeline)))
+  (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 1/2))
+  (multiple-value-list (swing-at tl 0)))
+=> (1/3 1/2)
+```
+
+### swing-by
+
+`(amount n p)`
+
+Return P with time warped within each of N equal subdivisions of the cycle
+using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
+(sampled at each subdivision start): 0 is straight, 1/3 puts the offbeat at
+2/3 of the subdivision (triplet feel), and 1/2 puts it at 3/4. Both start and
+end of every event's whole and part pass through the warp, so swung notes keep
+no gaps and no overlaps. With a patterned AMOUNT, each end of an event's whole
+is warped using the amount of the subdivision that end falls in, keeping parts
+inside wholes and leaving no gaps. N must be a positive integer. A phrase keeps
+its length unless AMOUNT is a pattern, in which case the result is endless.
+
+Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
+subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision
+slot (twice Tidal's unit).
+
+Examples:
+
+```lisp
+(query (swing-by 1/3 4 (fast 2 (seq 60 62 64 67))) 0 2)
+=> (#<EVENT 60 whole [0, 2/3) part [0, 2/3)> #<EVENT 62 whole [2/3, 1) part [2/3, 1)> #<EVENT 64 whole [1, 5/3) part [1, 5/3)> #<EVENT 67 whole [5/3, 2) part [5/3, 2)>)
+```
+
+### swing-unwarp
+
+`(amount subdivision time)`
+
+Return the unwarped time corresponding to warped TIME under SWING-WARP with
+swing AMOUNT (in [0, 1)) and SUBDIVISION.
+
+Examples:
+
+```lisp
+(swing-unwarp 1/3 1 2/3)
+=> 1/2
+(swing-unwarp 1/2 1 3/4)
+=> 1/2
+```
+
+### swing-warp
+
+`(amount subdivision time)`
+
+Warp TIME within each SUBDIVISION-beat grid starting at 0 by swing AMOUNT
+(an exact rational in [0, 1)). The first half of each subdivision is stretched
+and the second half compressed so the midpoint moves to (1 + AMOUNT)/2 of
+SUBDIVISION, while subdivision boundaries stay fixed.
+
+Examples:
+
+```lisp
+(swing-warp 1/3 1 1/2)
+=> 2/3
+(swing-warp 1/2 1 1/2)
+=> 3/4
+```
+
+### tala
+
+`(family &optional jati)`
+
+Return a METER for a Carnatic tala. FAMILY is one of the 7 Suladi Sapta
+Talas (:DHRUVA, :MATYA, :RUPAKA, :JHAMPA, :TRIPUTA, :ATA, :EKA) paired with
+JATI (:TISRA, :CHATUSRA, :KHANDA, :MISRA, :SANKEERNA; default :CHATUSRA), or a
+named shortcut (:ADI, :RUPAKA, :MISRA-CHAPU, :KHANDA-CHAPU, :TISRA-CHAPU,
+:SANKEERNA-CHAPU) when JATI is omitted.
+
+Examples:
+
+```lisp
+(meter-grouping (tala :adi))
+=> (4 2 2)
+(meter-bar-length (tala :dhruva :misra))
+=> 23
+```
+
+### tempo-at
+
+`(tl pos)`
+
+Return the tempo in BPM at POS on TL.
+
+Examples:
+
+```lisp
+(tempo-at (make-timeline :tempo 96) 0)
+=> 96
 ```
 
 ### then
@@ -2121,6 +3126,195 @@ Examples:
 => (:A :B)
 ```
 
+### timeline-beat-unit
+
+`(tl)`
+
+Return the beat unit (note value of 1 beat, default 1/4) of TL.
+
+Examples:
+
+```lisp
+(timeline-beat-unit (make-timeline))
+=> 1/4
+```
+
+### timeline-clear
+
+`(tl lane)`
+
+Remove all entries in LANE on TL (keeping the bar 1 / beat 0 anchor for
+:METER and :TEMPO) and return TL.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :a)
+  (timeline-clear tl :section)
+  (lane-at tl :section (bar 1) :default :none))
+=> :NONE
+```
+
+### timeline-loop
+
+`(tl)`
+
+Return the loop region of TL (a TIMELINE or TIMELINE-SNAPSHOT) as
+(START-BEAT . END-BEAT), or NIL when no loop is active.
+
+Examples:
+
+```lisp
+(timeline-loop (make-timeline))
+=> NIL
+```
+
+### timeline-name
+
+`(tl)`
+
+Return the name of TL (a TIMELINE or TIMELINE-SNAPSHOT), or NIL.
+
+Examples:
+
+```lisp
+(timeline-name (make-timeline :name :main))
+=> :MAIN
+```
+
+### timeline-p
+
+`(object)`
+
+Return T when OBJECT is a TIMELINE, else NIL.
+
+Examples:
+
+```lisp
+(timeline-p (make-timeline))
+=> T
+```
+
+### timeline-parent
+
+`(tl)`
+
+Return the parent TIMELINE of TL, or NIL if TL is independent.
+
+Examples:
+
+```lisp
+(timeline-parent (make-timeline))
+=> NIL
+```
+
+### timeline-ratio
+
+`(tl)`
+
+Return the speed ratio of TL relative to its parent (1 if independent).
+
+Examples:
+
+```lisp
+(timeline-ratio (make-timeline))
+=> 1
+```
+
+### timeline-remove
+
+`(tl lane pos)`
+
+Remove the entry at POS in LANE on TL and return TL. Removing the anchor
+entry at bar 1 of :METER or beat 0 of :TEMPO signals PATTERN-ERROR.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :a)
+  (timeline-set tl :section (bar 2) :b)
+  (timeline-remove tl :section (bar 2))
+  (lane-at tl :section (bar 2)))
+=> :A
+```
+
+### timeline-set
+
+`(tl lane pos value &key (kind :held) (curve :linear))`
+
+Set LANE on TL at POS (a BAR-POS or exact rational beat) to VALUE and
+return TL. KIND is :HELD (default), :RAMP (numeric; CURVE is :LINEAR, :EXP,
+:SINE, :SMOOTHSTEP, or a positive real exponent), :COMPUTED (pure function
+(lambda (snap beat pass) ...)), or :PATTERN (a pattern queried at beat).
+Non-:METER entries and loops are stored in beats resolved at set time, so a
+later meter change moves (bar n) positions (storing entries as written is
+planned for P2c).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :intro)
+  (lane-at tl :section 0))
+=> :INTRO
+```
+
+### timeline-snapshot
+
+`(tl-or-snap)`
+
+Return an immutable TIMELINE-SNAPSHOT for TL-OR-SNAP. If TL-OR-SNAP is
+already a snapshot, return it directly; if it is a TIMELINE, capture its
+current snapshot (along with its parent's snapshot, if derived).
+
+Examples:
+
+```lisp
+(timeline-snapshot-p (timeline-snapshot (make-timeline)))
+=> T
+```
+
+### timeline-snapshot-p
+
+`(object)`
+
+Return T when OBJECT is an immutable TIMELINE-SNAPSHOT, else NIL.
+
+Examples:
+
+```lisp
+(timeline-snapshot-p (timeline-snapshot (make-timeline)))
+=> T
+```
+
+### timeline-snapshot-version
+
+`(instance)`
+
+The monotonic integer version of TIMELINE-SNAPSHOT.
+
+Examples:
+
+```lisp
+(integerp (timeline-snapshot-version (timeline-snapshot (make-timeline))))
+=> T
+```
+
+### timeline-version
+
+`(tl)`
+
+Return the monotonic version integer of TL.
+
+Examples:
+
+```lisp
+(integerp (timeline-version (make-timeline)))
+=> T
+```
+
 ### to-pattern
 
 `(x)`
@@ -2148,6 +3342,19 @@ Examples:
 => 3
 (event-value (first (query (to-pattern #(400 800)) 0 4)))
 => #(400 800)
+```
+
+### transpose-at
+
+`(tl pos &key (pass 0) (default 0))`
+
+Return the global transposition at POS on TL (default 0).
+
+Examples:
+
+```lisp
+(transpose-at (make-timeline) (bar 1))
+=> 0
 ```
 
 ### tuple
@@ -2387,10 +3594,10 @@ Examples:
 
 `(pred fn p)`
 
-Return P with FN applied to it in the cycles c where (PRED c) is true. PRED
-takes the cycle number, an integer. FN is called once, with P (a phrase
-without its length, so FN works cycle by cycle), and its result is made a
-pattern by TO-PATTERN; a phrase keeps its length.
+Return P with FN applied to it in the cycles c (numbered from 0) where
+(PRED c) is true. PRED takes the cycle number, an integer. FN is called once,
+with P (a phrase without its length, so FN works cycle by cycle), and its
+result is made a pattern by TO-PATTERN; a phrase keeps its length.
 
 Examples:
 
@@ -2403,11 +3610,11 @@ Examples:
 
 `(a b fn p)`
 
-Return P with FN applied to it in the cycles c where (mod c A) >= B. A
-must be a positive integer and B an integer, else PATTERN-ERROR is signalled.
-FN is called once, with P (a phrase without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
-length.
+Return P with FN applied to it in the cycles c (numbered from 0) where
+(mod c A) >= B. A must be a positive integer and B an integer, else
+PATTERN-ERROR is signalled. FN is called once, with P (a phrase without its
+length, so FN works cycle by cycle), and its result is made a pattern by
+TO-PATTERN; a phrase keeps its length.
 
 Examples:
 
@@ -2421,8 +3628,9 @@ Examples:
 `(p cycle)`
 
 Return P queried with the context's cycle replaced by CYCLE, a positive
-rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN. A phrase keeps its length.
+rational number of beats, :bar (following the context's timeline), or :free.
+P is made a pattern by TO-PATTERN. A bad CYCLE signals BAD-SPAN. A phrase
+keeps its length.
 
 Examples:
 
@@ -2431,6 +3639,39 @@ Examples:
 => (0 1)
 (mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
 => (0 1 2 3)
+```
+
+### with-swing
+
+`(swing-spec p &key part)`
+
+Apply swing SWING-SPEC (resolved against the context's timeline when
+present, for optional PART) to P using SWING-WARP/SWING-UNWARP. A phrase keeps
+its length.
+
+Examples:
+
+```lisp
+(mapcar #'event-whole-end
+        (query (with-swing '(:amount 1/3 :every 1) (seq :a :b)) 0 1 (make-context :cycle 1)))
+=> (2/3 1)
+```
+
+### with-timeline
+
+`(tl p &key (cycle :bar))`
+
+Return P queried with TL's immutable TIMELINE-SNAPSHOT bound in the query
+context. Each query captures a fresh snapshot at query start. CYCLE defaults
+to :BAR (unless the outer context already has :FREE). A phrase keeps its length.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :meter (bar 2) (meter '(7 8)))
+  (mapcar #'event-whole-end (query (with-timeline tl (pure :x)) 0 15/2)))
+=> (4 15/2)
 ```
 
 ### within
@@ -2476,6 +3717,20 @@ Examples:
 ```
 
 ## Generic functions
+
+### beat->seconds
+
+`(object beat)`
+
+Convert BEAT (an exact rational) to seconds on OBJECT (a
+TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+
+Examples:
+
+```lisp
+(beat->seconds (make-timeline :tempo 120) 2)
+=> 1
+```
 
 ### error-position
 
@@ -2592,6 +3847,76 @@ Examples:
 => 2
 (handler-case (check-time 0.5) (pattern-error (c) (pattern-error-start c)))
 => NIL
+```
+
+### seconds->beat
+
+`(object seconds)`
+
+Convert SECONDS (an exact rational or real) to beats on
+OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+
+Examples:
+
+```lisp
+(seconds->beat (make-timeline :tempo 120) 1)
+=> 2
+```
+
+### timeline-error-bar
+
+`(condition)`
+
+The 1-based bar number associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :bar 3)
+  (timeline-error (c) (timeline-error-bar c)))
+=> 3
+```
+
+### timeline-error-beat
+
+`(condition)`
+
+The 1-based beat-in-bar associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :beat 3/2)
+  (timeline-error (c) (timeline-error-beat c)))
+=> 3/2
+```
+
+### timeline-error-lane
+
+`(condition)`
+
+The lane keyword associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :lane :harmony)
+  (timeline-error (c) (timeline-error-lane c)))
+=> :HARMONY
+```
+
+### timeline-error-timeline
+
+`(condition)`
+
+The timeline (or its name) associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing" :timeline :main)
+  (timeline-error (c) (timeline-error-timeline c)))
+=> :MAIN
 ```
 
 ## Variables and symbol macros
@@ -2795,6 +4120,20 @@ Examples:
 => 0.5
 ```
 
+### timeline-error
+
+A timeline query failed, for example a missing :harmony or
+:scale entry or an unset user lane without a :default. Readers give the
+timeline, lane, 1-based bar and 1-based beat-in-bar.
+
+Examples:
+
+```lisp
+(handler-case (error 'timeline-error :detail "missing harmony" :lane :harmony :bar 1 :beat 1)
+  (timeline-error (c) (timeline-error-lane c)))
+=> :HARMONY
+```
+
 ## Classes and types
 
 ### fields
@@ -2809,6 +4148,28 @@ Examples:
 => T
 (typep (list :note 60) 'fields)
 => NIL
+```
+
+### meter
+
+A musical meter (time signature, additive grouping, or Carnatic tala).
+
+Examples:
+
+```lisp
+(meter-p (make-meter 4 4))
+=> T
+```
+
+### timeline-snapshot
+
+An immutable snapshot of a TIMELINE at a specific version.
+
+Examples:
+
+```lisp
+(timeline-snapshot-p (timeline-snapshot (make-timeline)))
+=> T
 ```
 
 ### tuple

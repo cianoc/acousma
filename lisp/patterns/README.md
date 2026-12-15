@@ -141,6 +141,7 @@ From the repository root:
 
 - [Getting started](../../docs/guides/getting-started.md): play a pattern, change it while it plays, stop it, play a phrase once and render it to a file.
 - [Scales and pitch](../../docs/guides/scales-and-pitch.md): write a tune by scale degree and hear it in three tunings.
+- [Timelines, meters, swing and lanes](../../docs/guides/timelines.md): meters, Suladi Sapta Talas, tempo ramps, 4-level swing, lanes, derived timelines, loops, and pitch resolution.
 - [nami-scales reference](../../docs/reference/nami-scales.md)
 - [nami-patterns reference](../../docs/reference/nami-patterns.md)
 - [nami-play reference](../../docs/reference/nami-play.md)
