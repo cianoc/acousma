@@ -69,7 +69,10 @@
     (is eql 3 (meter-bar-length tc))
     (is equal '(2 2 2 3) (meter-grouping sc))
     (is eql 9 (meter-bar-length sc))
-    (is equal '(4 2 2) (meter-grouping (meter :adi))))
+    (is equal '(4 2 2) (meter-grouping (meter :adi)))
+    (is eq :adi (meter-name adi))
+    (is equal '(:dhruva :chatusra) (meter-name (tala :dhruva)))
+    (is eql 14 (meter-bar-length (tala :dhruva))))
   (fail (tala :unknown) 'pattern-error)
   (fail (tala :dhruva :unknown) 'pattern-error))
 

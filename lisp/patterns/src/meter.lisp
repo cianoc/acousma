@@ -50,7 +50,7 @@ Examples:
 (meter-angas (tala :adi))
 => (:LAGHU :DRUTAM :DRUTAM)"
       (documentation 'meter-name 'function)
-      "The optional name of METER (a symbol or string), or NIL.
+      "The optional name of METER (a symbol, string, list, or NIL).
 
 Examples:
 (meter-name (tala :adi))
@@ -72,8 +72,9 @@ Examples:
   "Return a METER for NUMERATOR/DENOMINATOR (positive integers). GROUPING is a
 list of positive integers summing to NUMERATOR (defaulting to compound threes
 for compound meters like 6/8, else ones). ANGAS is a list of anga kinds
-(:LAGHU, :DRUTAM, :ANUDRUTAM, :GROUP) matching GROUPING in length. BEAT-UNIT is
-the rational note-value of one beat (default 1/4).
+(:LAGHU, :DRUTAM, :ANUDRUTAM, :GROUP) matching GROUPING in length. NAME is an
+optional name (symbol, string, or list). BEAT-UNIT is the rational note-value
+of one beat (default 1/4).
 
 Examples:
 (meter-bar-length (make-meter 7 8 :grouping '(2 2 3)))
