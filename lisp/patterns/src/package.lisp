@@ -35,6 +35,13 @@
    ;; loops and 4-level swing resolution
    #:set-loop #:timeline-loop #:elapsed->position #:position->next-elapsed
    #:swing-at #:resolve-swing #:with-swing
+   ;; standard lanes and timeline pitch resolution
+   #:section-at #:intensity-at #:metric-weight-at #:density-at
+   #:transpose-at #:register-at #:key-signature-at
+   #:make-groove #:groove-p #:groove-subdivision #:groove-offsets
+   #:groove-velocities #:groove-at #:apply-groove
+   #:make-cue #:cue-p #:cue-name #:cue-action #:cue-data #:cue-at #:cues-in
+   #:pitch-env-at #:resolve-pitch-at
    ;; values
    #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
    #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values

@@ -397,13 +397,16 @@ Examples:
          (target-beat (snap-bar->beat snap target))
          (from-beat (snap-bar->beat snap from))
          (lp (timeline-snapshot-loop snap)))
-    (if (and lp (<= (car lp) target-beat) (< target-beat (cdr lp)))
-        (if (<= from-beat target-beat)
-            target-beat
-            (let ((len (- (cdr lp) (car lp))))
-              (+ target-beat (* (ceiling (- from-beat target-beat) len) len))))
-        (when (>= target-beat from-beat)
-          target-beat))))
+    (cond
+      ((and lp (>= target-beat (cdr lp))) nil)
+      ((and lp (<= (car lp) target-beat) (< target-beat (cdr lp)))
+       (if (<= from-beat target-beat)
+           target-beat
+           (let ((len (- (cdr lp) (car lp))))
+             (+ target-beat (* (ceiling (- from-beat target-beat) len) len)))))
+      (t
+       (when (>= target-beat from-beat)
+         target-beat)))))
 
 ;;; 4-level swing resolution
 
@@ -500,14 +503,358 @@ Examples:
               (resolve-swing tl start :part part :pattern-swing swing-spec
                                         :pass (context-pass ctx))
             (let ((sub (or every 1)))
-              (if (zerop amt)
-                  (%query p start end ctx emit)
-                  (if (= start end)
-                      (swing-subdivision p amt sub 0 start end ctx emit)
-                      (each-over-piece
-                       (lambda (j from to s e)
-                         (declare (ignore j from to))
-                         (swing-subdivision p amt sub 0 s e ctx emit))
-                       sub start end)))))))
+              (if (= start end)
+                  (if (zerop amt)
+                      (%query p start end ctx emit)
+                      (swing-subdivision p amt sub 0 start end ctx emit))
+                  (each-over-piece
+                   (lambda (j from to s e)
+                     (declare (ignore j to))
+                     (multiple-value-bind (s-amt s-every)
+                         (if tl
+                             (resolve-swing tl from :part part :pattern-swing swing-spec
+                                                    :pass (context-pass ctx))
+                             (values amt every))
+                       (let ((s-sub (or s-every sub)))
+                         (if (zerop s-amt)
+                             (%query p s e ctx emit)
+                             (swing-subdivision p s-amt s-sub 0 s e ctx emit)))))
+                   sub start end))))))
       nil nil)
      p)))
+
+;;; Suggested standard lanes
+
+(defun section-at (tl pos &key (pass 0) (default nil default-p))
+  "Return the section label at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :intro)
+  (section-at tl (bar 1)))
+=> :INTRO"
+  (if default-p
+      (lane-at tl :section pos :pass pass :default default)
+      (lane-at tl :section pos :pass pass)))
+
+(defun intensity-at (tl pos &key (pass 0) (default nil default-p))
+  "Return the intensity value at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :intensity 0 1/2)
+  (intensity-at tl 0))
+=> 1/2"
+  (if default-p
+      (lane-at tl :intensity pos :pass pass :default default)
+      (lane-at tl :intensity pos :pass pass)))
+
+(defun metric-weight-at (tl pos &key (pass 0))
+  "Return the metric weight at POS on TL: the :METRIC-WEIGHT lane entry when
+set, else derived from the active meter's grouping via METER-METRIC-WEIGHT.
+
+Examples:
+(metric-weight-at (make-timeline) (bar 1 1))
+=> 1"
+  (let* ((snap (timeline-snapshot tl))
+         (beat (snap-bar->beat snap pos)))
+    (multiple-value-bind (val found-p)
+        (snap-lane-at snap :metric-weight beat pass)
+      (if found-p
+          val
+          (multiple-value-bind (b bin blen m)
+              (snap-beat->bar-info snap beat)
+            (declare (ignore b blen))
+            (meter-metric-weight m bin))))))
+
+(defun density-at (tl pos &key (pass 0) (default nil default-p))
+  "Return the density value at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :density (bar 1) 1/2)
+  (density-at tl (bar 1)))
+=> 1/2"
+  (if default-p
+      (lane-at tl :density pos :pass pass :default default)
+      (lane-at tl :density pos :pass pass)))
+
+(defun transpose-at (tl pos &key (pass 0) (default 0))
+  "Return the global transposition at POS on TL (default 0).
+
+Examples:
+(transpose-at (make-timeline) (bar 1))
+=> 0"
+  (lane-at tl :transpose pos :pass pass :default default))
+
+(defun register-at (tl pos &key part (pass 0) (default nil default-p))
+  "Return the register range at POS on TL (for PART if given and the lane holds
+a plist). Signals TIMELINE-ERROR unless DEFAULT is given when unset.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :register (bar 1) '(:bass (36 60)))
+  (register-at tl (bar 1) :part :bass))
+=> (36 60)"
+  (let ((val (if default-p
+                 (lane-at tl :register pos :pass pass :default default)
+                 (lane-at tl :register pos :pass pass))))
+    (if (and part (consp val) (keywordp (first val)))
+        (getf val part (if default-p default nil))
+        val)))
+
+(defun derive-diatonic-key-signature (mode)
+  "Return signed fifths (-7..7) for a 7-note diatonic mode on 12-EDO, or NIL."
+  (when (nami-scales:mode-p mode)
+    (let* ((scale (nami-scales:mode-scale mode))
+           (edo (nami-scales:tuning-edo (nami-scales:scale-tuning scale))))
+      (when (and (eql edo 12) (= (nami-scales:mode-size mode) 7))
+        (let* ((root (nami-scales:mode-root-step mode))
+               (degs (nami-scales:mode-degrees mode))
+               (pcs (sort (loop for i below 7
+                                collect (mod (+ root (svref degs i)) 12))
+                          #'<))
+               (cmaj '(0 2 4 5 7 9 11)))
+          (dolist (k '(0 1 -1 2 -2 3 -3 4 -4 5 -5 6 -6 7 -7))
+            (let ((target (sort (mapcar (lambda (p) (mod (+ p (* 7 k)) 12)) cmaj) #'<)))
+              (when (equal pcs target)
+                (return-from derive-diatonic-key-signature k)))))))))
+
+(defun key-signature-at (tl pos &key (pass 0))
+  "Return the key signature (signed number of sharps/flats) at POS on TL from
+the :KEY-SIGNATURE lane if set, else derived from a 7-note diatonic 12-EDO
+mode on :MODE or :SCALE, else NIL.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :mode (bar 1) (nami-scales:mode :major :g4))
+  (key-signature-at tl (bar 1)))
+=> 1"
+  (let* ((snap (timeline-snapshot tl))
+         (beat (snap-bar->beat snap pos)))
+    (multiple-value-bind (explicit found-p)
+        (snap-lane-at snap :key-signature beat pass)
+      (if found-p
+          explicit
+          (let ((m (or (lane-at snap :mode beat :pass pass :default nil)
+                       (let ((s (lane-at snap :scale beat :pass pass :default nil)))
+                         (and (nami-scales:mode-p s) s)))))
+            (and m (derive-diatonic-key-signature m)))))))
+
+;;; Groove
+
+(defstruct (groove (:constructor %make-groove (subdivision offsets velocities))
+                   (:copier nil))
+  (subdivision 1/2 :type rational :read-only t)
+  (offsets #() :type simple-vector :read-only t)
+  (velocities nil :read-only t))
+
+(setf (documentation 'groove-p 'function)
+      "Return T when OBJECT is a GROOVE template, else NIL.
+
+Examples:
+(groove-p (make-groove 1/2 '(0 1/16)))
+=> T"
+      (documentation 'groove-subdivision 'function)
+      "The subdivision duration in beats of GROOVE.
+
+Examples:
+(groove-subdivision (make-groove 1/2 '(0 1/16)))
+=> 1/2"
+      (documentation 'groove-offsets 'function)
+      "The simple-vector of rational microtiming offsets in beats for GROOVE.
+
+Examples:
+(groove-offsets (make-groove 1/2 '(0 1/16)))
+=> #(0 1/16)"
+      (documentation 'groove-velocities 'function)
+      "The simple-vector of velocity multipliers for GROOVE, or NIL.
+
+Examples:
+(groove-velocities (make-groove 1/2 '(0 1/16) '(1 3/4)))
+=> #(1 3/4)")
+
+(defun make-groove (subdivision offsets &optional velocities)
+  "Create a GROOVE template with SUBDIVISION (positive rational beats),
+OFFSETS (non-empty sequence of rational beat offsets), and optional VELOCITIES
+(sequence of real multipliers matching OFFSETS in length).
+
+Examples:
+(groove-subdivision (make-groove 1/4 '(0 1/32)))
+=> 1/4"
+  (check-swing-subdivision subdivision)
+  (let ((offs (coerce offsets 'simple-vector)))
+    (when (zerop (length offs))
+      (error 'pattern-error :value offsets :detail "groove offsets must not be empty"))
+    (dotimes (i (length offs))
+      (check-time (svref offs i)))
+    (let ((vels (when velocities
+                  (let ((vv (coerce velocities 'simple-vector)))
+                    (unless (= (length vv) (length offs))
+                      (error 'pattern-error :value velocities
+                                            :detail "groove velocities must match offsets length"))
+                    (dotimes (i (length vv))
+                      (unless (realp (svref vv i))
+                        (error 'pattern-error :value (svref vv i)
+                                              :detail "groove velocity must be a real number")))
+                    vv))))
+      (%make-groove subdivision offs vels))))
+
+(defun groove-at (tl pos &key (pass 0) (default nil))
+  "Return the GROOVE template at POS on TL, or DEFAULT (nil) when unset.
+
+Examples:
+(groove-at (make-timeline) (bar 1))
+=> NIL"
+  (lane-at tl :groove pos :pass pass :default default))
+
+(defun apply-groove (tl-or-groove p)
+  "Apply a GROOVE template (from TL-OR-GROOVE, either a GROOVE or a TIMELINE
+whose :GROOVE lane is read at each event's onset) to pattern P, shifting wholes
+and parts by the step offset and scaling :VELOCITY on fields maps. A phrase
+keeps its length.
+
+Examples:
+(event-whole-start
+ (second (query (apply-groove (make-groove 1/2 '(0 1/16)) (seq :a :b)) 0 1 (make-context :cycle 1))))
+=> 9/16"
+  (let ((p (to-pattern p)))
+    (keep-length
+     (%make-pattern
+      (lambda (start end ctx emit)
+        (%query p start end ctx
+                (lambda (ws we ps pe v)
+                  (let* ((t0 (or ws ps))
+                         (gr (if (groove-p tl-or-groove)
+                                 tl-or-groove
+                                 (groove-at tl-or-groove t0 :pass (context-pass ctx)))))
+                    (if (null gr)
+                        (funcall emit ws we ps pe v)
+                        (let* ((sub (groove-subdivision gr))
+                               (offs (groove-offsets gr))
+                               (vels (groove-velocities gr))
+                               (idx (mod (floor t0 sub) (length offs)))
+                               (dt (svref offs idx))
+                               (vscale (and vels (svref vels idx)))
+                               (nv (if (and vscale (fields-p v))
+                                       (let ((cur (field v :velocity 1)))
+                                         (merge-fields v (fields :velocity (* cur vscale))))
+                                       v)))
+                          (funcall emit
+                                   (and ws (+ ws dt))
+                                   (and we (+ we dt))
+                                   (+ ps dt)
+                                   (+ pe dt)
+                                   nv)))))))
+      nil nil)
+     p)))
+
+;;; Cues (pure data only)
+
+(defstruct (cue (:constructor %make-cue (name action data))
+                (:copier nil))
+  (name nil :read-only t)
+  (action nil :read-only t)
+  (data nil :read-only t))
+
+(setf (documentation 'cue-p 'function)
+      "Return T when OBJECT is a CUE, else NIL.
+
+Examples:
+(cue-p (make-cue :intro :start))
+=> T"
+      (documentation 'cue-name 'function)
+      "The name of CUE.
+
+Examples:
+(cue-name (make-cue :intro :start))
+=> :INTRO"
+      (documentation 'cue-action 'function)
+      "The pure-data action descriptor of CUE.
+
+Examples:
+(cue-action (make-cue :intro :start))
+=> :START"
+      (documentation 'cue-data 'function)
+      "The pure-data payload of CUE, or NIL.
+
+Examples:
+(cue-data (make-cue :intro :start :data '(:bar 1)))
+=> (:BAR 1)")
+
+(defun make-cue (name action &key data)
+  "Create a pure-data CUE with NAME, ACTION, and optional DATA. Functions are
+rejected via CHECK-VALUE so timeline queries stay pure.
+
+Examples:
+(cue-name (make-cue :drop :scene :data :b))
+=> :DROP"
+  (check-value name)
+  (check-value action)
+  (check-value data)
+  (%make-cue name action data))
+
+(defun cue-at (tl pos &key (pass 0) (default nil))
+  "Return the CUE at POS on TL, or DEFAULT (nil) when unset. Never executes
+any action.
+
+Examples:
+(cue-at (make-timeline) (bar 1))
+=> NIL"
+  (lane-at tl :cue pos :pass pass :default default))
+
+(defun cues-in (tl start end)
+  "Return a list of (BEAT . CUE) pairs for all :CUE entries on TL whose beat
+lies in [START, END). Never executes any action.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :cue 4 (make-cue :a :go))
+  (length (cues-in tl 0 8)))
+=> 1"
+  (let* ((snap (timeline-snapshot tl))
+         (s (snap-bar->beat snap start))
+         (e (snap-bar->beat snap end))
+         (entries (cdr (assoc :cue (timeline-snapshot-lanes snap)))))
+    (loop for entry in entries
+          for b = (lane-entry-pos entry)
+          when (and (<= s b) (< b e))
+            collect (cons b (lane-entry-value entry)))))
+
+;;; Timeline pitch resolution
+
+(defun pitch-env-at (tl pos &key (pass 0))
+  "Build a NAMI-SCALES:PITCH-ENV from TL's :SCALE, :MODE (falling back to
+:SCALE when :SCALE holds a NAMI-SCALES:MODE), :HARMONY, and :TRANSPOSE lanes at
+POS. Musical lanes have no silent default.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :scale (bar 1) (nami-scales:mode :major :c4))
+  (nami-scales:pitch-env-p (pitch-env-at tl (bar 1))))
+=> T"
+  (let* ((snap (timeline-snapshot tl))
+         (beat (snap-bar->beat snap pos))
+         (scale-or-mode (lane-at snap :scale beat :pass pass :default nil))
+         (explicit-mode (lane-at snap :mode beat :pass pass :default nil))
+         (mode (or explicit-mode (and (nami-scales:mode-p scale-or-mode) scale-or-mode)))
+         (scale (cond
+                  ((nami-scales:scale-p scale-or-mode) scale-or-mode)
+                  ((nami-scales:mode-p scale-or-mode) (nami-scales:mode-scale scale-or-mode))
+                  (t nil)))
+         (harmony (lane-at snap :harmony beat :pass pass :default nil))
+         (transpose (lane-at snap :transpose beat :pass pass :default 0)))
+    (nami-scales:make-pitch-env :scale scale :mode mode :harmony harmony :transpose transpose)))
+
+(defun resolve-pitch-at (tl pos pitch &key (pass 0))
+  "Resolve symbolic PITCH (Hz, MIDI, note keyword, DEGREE, CHORD-TONE, etc.)
+against TL at POS via PITCH-ENV-AT. Signals NAMI-SCALES:PITCH-ERROR when a
+required :MODE or :HARMONY is missing.
+
+Examples:
+(resolve-pitch-at (make-timeline) (bar 1) :a4)
+=> 440.0d0"
+  (nami-scales:resolve-pitch pitch (pitch-env-at tl pos :pass pass)))
