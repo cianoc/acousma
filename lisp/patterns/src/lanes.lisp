@@ -440,7 +440,11 @@ KIND is :AMOUNT, :SCALE, or NIL."
        (values :scale factor every)))
     ((and (consp spec) (keywordp (first spec)))
      (let ((amt (getf spec :amount))
+           (scale (getf spec :scale))
            (every (getf spec :every)))
+       (when (and amt scale)
+         (error 'pattern-error :value spec
+                               :detail "swing spec cannot specify both :amount and :scale"))
        (when amt (check-swing-amount amt))
        (when every (check-swing-subdivision every))
        (values (if amt :amount nil) amt every)))
@@ -872,7 +876,9 @@ Examples:
         (loop for entry in entries
               for b = (lane-entry-pos entry)
               when (and (<= s b) (< b e))
-                collect (cons b (lane-entry-value entry)))
+                collect (cons b (if (eq (lane-entry-kind entry) :computed)
+                                    (funcall (lane-entry-value entry) snap b 0)
+                                    (lane-entry-value entry))))
         (let ((psnap (timeline-snapshot-parent-snapshot snap))
               (ratio (timeline-snapshot-ratio snap)))
           (when psnap

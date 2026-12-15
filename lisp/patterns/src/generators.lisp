@@ -125,8 +125,8 @@ end of the nearest pass before it whose start is in PASSES."
 (defstruct (unfolding (:constructor make-unfolding
                           (structure init step salt region-start repeat)))
   "What an unfold pattern closes over: its arguments, its cache and the mutex
-guarding the cache. RUNS maps (seed cycle loop) to an unfold-run; LAST-RUN
-is the run used most recently, checked first. DEPTH counts the queries of
+guarding the cache. RUNS maps (seed cycle loop salt timeline) to an unfold-run;
+LAST-RUN is the run used most recently, checked first. DEPTH counts the queries of
 this unfolding running in this thread (a nested query re-enters the lock);
 passes are trimmed only at depth 1, so no outer query loses its pass."
   (structure nil :read-only t)

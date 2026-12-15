@@ -173,12 +173,13 @@
                      (linger -1/4 saw) (ply 2 saw) (every-n 2 #'rev saw)
                      (palindrome saw) (within 0 1/2 #'rev saw)
                      (chunk 2 #'rev saw) (superimpose #'rev saw)))
-      (let ((n 0))
+      (let ((vals '()))
         (nami-patterns::%query p 1/3 1/3 ctx
-                               (lambda (&rest args)
-                                 (declare (ignore args))
-                                 (incf n)))
-        (true (plusp n))))))
+                               (lambda (ws we ps pe v)
+                                 (declare (ignore ws we ps pe))
+                                 (push v vals)))
+        (true (plusp (length vals)))
+        (true (every (lambda (v) (and (realp v) (<= 0 v 1))) vals))))))
 
 (define-test unordered-transforms-sort
   :parent nami-patterns/tests
@@ -346,12 +347,13 @@
                      (iter-back 2 saw :over 2)
                      (chunk 2 #'rev saw :over 2)
                      (palindrome saw :over 2)))
-      (let ((n 0))
+      (let ((vals '()))
         (nami-patterns::%query p 1/3 1/3 ctx
-                               (lambda (&rest args)
-                                 (declare (ignore args))
-                                 (incf n)))
-        (true (plusp n))))))
+                               (lambda (ws we ps pe v)
+                                 (declare (ignore ws we ps pe))
+                                 (push v vals)))
+        (true (plusp (length vals)))
+        (true (every (lambda (v) (and (realp v) (<= 0 v 1))) vals))))))
 
 (define-test swing-by-patterned-whole-consistency
   :parent nami-patterns/tests

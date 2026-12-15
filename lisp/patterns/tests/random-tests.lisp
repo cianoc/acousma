@@ -184,6 +184,8 @@
   (fail (make-context :salt :bad) 'pattern-error)
   ;; salt = 0 matches omitting context-salt.
   (is eql (rand-at 0 0 1/2 0) (rand-at 0 0 1/2 0 0))
+  (is equal (mapcar #'event-value (query (choose '(:a :b :c :d)) 0 4 (make-context :seed 1)))
+      (mapcar #'event-value (query (choose '(:a :b :c :d)) 0 4 (make-context :seed 1 :salt 0))))
   ;; (player-salt 1, fn-salt 0) differs from (player-salt 0, fn-salt 1) across all random fns.
   (let ((c0 (make-context :salt 0))
         (c1 (make-context :salt 1)))

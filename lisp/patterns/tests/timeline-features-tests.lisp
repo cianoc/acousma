@@ -213,6 +213,14 @@
     (timeline-set tl :mode 0 (nami-scales:mode :major :b4))
     (is eql 5 (key-signature-at tl 0))))
 
+(define-test swing-spec-and-computed-cue-nits
+  :parent nami-patterns/tests
+  (fail (resolve-swing nil 0 :pattern-swing '(:amount 1/3 :scale 2)) 'pattern-error)
+  (let ((tl (make-timeline))
+        (c1 (make-cue :drop :start)))
+    (timeline-set tl :cue 4 (lambda (s b p) (declare (ignore s b p)) c1) :kind :computed)
+    (is equal (list (cons 4 c1)) (cues-in tl 0 8))))
+
 (define-test timeline-pitch-resolution
   :parent nami-patterns/tests
   (let ((tl (make-timeline :name :pitched)))

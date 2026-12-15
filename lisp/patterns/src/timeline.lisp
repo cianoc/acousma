@@ -506,10 +506,13 @@ Examples:
 
 (defun bar-at (tl pos)
   "Return the 1-based integer bar number containing POS (beat or BAR-POS) on TL.
+For negative beats before bar 1, returns 0, -1, ... (for example (bar-at tl -1) => 0).
 
 Examples:
 (bar-at (make-timeline) 16)
-=> 5"
+=> 5
+(bar-at (make-timeline) -1)
+=> 0"
   (let ((snap (timeline-snapshot tl)))
     (values (snap-beat->bar-info snap (snap-bar->beat snap pos)))))
 

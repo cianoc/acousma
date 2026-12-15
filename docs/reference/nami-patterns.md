@@ -508,8 +508,9 @@ Examples:
 
 Apply a GROOVE template (from TL-OR-GROOVE, either a GROOVE or a TIMELINE
 whose :GROOVE lane is read at each event's onset) to pattern P, shifting wholes
-and parts by the step offset and scaling :VELOCITY on fields maps. A phrase
-keeps its length.
+and parts by the step offset and scaling :VELOCITY on fields maps. Widens the
+query window and clips shifted parts to [START, END) for split consistency.
+A phrase keeps its length.
 
 Examples:
 
@@ -572,12 +573,15 @@ Examples:
 `(tl pos)`
 
 Return the 1-based integer bar number containing POS (beat or BAR-POS) on TL.
+For negative beats before bar 1, returns 0, -1, ... (for example (bar-at tl -1) => 0).
 
 Examples:
 
 ```lisp
 (bar-at (make-timeline) 16)
 => 5
+(bar-at (make-timeline) -1)
+=> 0
 ```
 
 ### bar-fraction
@@ -1123,10 +1127,11 @@ Examples:
 
 ### derive-timeline
 
-`(parent &key name (ratio 1) (meter (quote (4 4))) (tempo 120) (beat-unit 1/4))`
+`(parent &key name (ratio 1) (meter nil meter-p) (tempo nil tempo-p) (beat-unit nil beat-unit-p))`
 
 Create a new TIMELINE derived from PARENT with speed RATIO (exact positive
-rational; child-beat = parent-beat * RATIO). Unset lanes inherit from PARENT.
+rational; child-beat = parent-beat * RATIO). Unset lanes (including :METER,
+:TEMPO, and :BEAT-UNIT unless explicitly passed) inherit from PARENT.
 
 Examples:
 
@@ -1783,11 +1788,12 @@ Examples:
 
 ### make-timeline
 
-`(&key name (meter (quote (4 4))) (tempo 120) (beat-unit 1/4) parent (ratio 1))`
+`(&key name (meter (quote (4 4)) meter-p) (tempo 120 tempo-p) (beat-unit 1/4 beat-unit-p) parent (ratio 1))`
 
 Return a new TIMELINE with optional NAME. Defaults: METER 4/4, TEMPO 120 bpm,
 BEAT-UNIT 1/4 (quarter note), no parent (RATIO 1), no swing, no loop, and no
-default :HARMONY or :SCALE.
+default :HARMONY or :SCALE. When PARENT is given, :METER, :TEMPO, and :BEAT-UNIT
+inherit from PARENT unless explicitly provided.
 
 Examples:
 
@@ -2787,7 +2793,9 @@ Examples:
 
 `(tl start &optional (end nil end-p))`
 
-Set the loop region on TL and return TL.
+Set the loop region on TL and return TL. Loop bounds are stored in beats
+resolved at set time, so a later meter change moves (bar n) bounds (storing
+entries as written is planned for P2c).
 - (set-loop tl nil): clear the loop.
 - (set-loop tl n): loop bars 1 through N (i.e. [bar 1, bar N+1)).
 - (set-loop tl start end): loop [START, END) where START and END are BAR-POS
@@ -2999,8 +3007,10 @@ using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
 (sampled at each subdivision start): 0 is straight, 1/3 puts the offbeat at
 2/3 of the subdivision (triplet feel), and 1/2 puts it at 3/4. Both start and
 end of every event's whole and part pass through the warp, so swung notes keep
-no gaps and no overlaps. N must be a positive integer. A phrase keeps its
-length unless AMOUNT is a pattern, in which case the result is endless.
+no gaps and no overlaps. With a patterned AMOUNT, each event's whole is warped
+using the amount at the whole's start, so events crossing subdivisions keep a
+consistent whole. N must be a positive integer. A phrase keeps its length unless
+AMOUNT is a pattern, in which case the result is endless.
 
 Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
 subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision
@@ -3238,6 +3248,9 @@ Set LANE on TL at POS (a BAR-POS or exact rational beat) to VALUE and
 return TL. KIND is :HELD (default), :RAMP (numeric; CURVE is :LINEAR, :EXP,
 :SINE, :SMOOTHSTEP, or a positive real exponent), :COMPUTED (pure function
 (lambda (snap beat pass) ...)), or :PATTERN (a pattern queried at beat).
+Non-:METER entries and loops are stored in beats resolved at set time, so a
+later meter change moves (bar n) positions (storing entries as written is
+planned for P2c).
 
 Examples:
 
