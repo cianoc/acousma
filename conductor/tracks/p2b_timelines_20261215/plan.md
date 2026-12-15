@@ -136,4 +136,4 @@
   - [x] Commit (`docs(patterns): timelines guide and regenerated reference docs`).
   - [x] Run Linux check (`tools/linux-check.sh` + `lisp/patterns/test.sh` + `lisp/patterns/test.sh engine` in OrbStack `nami-linux`) and push `patterns-p2b-timelines` for CI + Claude whole-branch review.
 
-- [ ] Task: Phase 3 Verification & Final Gate (macOS + Linux + CI + Claude whole-branch review).
+- [x] Task: Phase 3 Verification & Final Gate (macOS + Linux + CI + Claude whole-branch review).
