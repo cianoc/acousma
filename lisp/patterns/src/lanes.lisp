@@ -8,6 +8,7 @@
                                          (meter-segs (timeline-snapshot-meter-segments snap))
                                          (tempo-segs (timeline-snapshot-tempo-segments snap)))
   (%make-timeline-snapshot
+   (timeline-snapshot-id snap)
    (timeline-snapshot-name snap)
    (timeline-snapshot-beat-unit snap)
    (timeline-snapshot-ratio snap)
@@ -34,6 +35,12 @@ Examples:
   (when (and (eq kind :computed) (not (functionp value)))
     (error 'pattern-error :value value
                           :detail "computed lane entry requires a function"))
+  (when (and (eq kind :ramp)
+             (not (or (null curve)
+                      (member curve '(:linear :exp :sine :smoothstep) :test #'eq)
+                      (and (realp curve) (plusp curve)))))
+    (error 'pattern-error :value curve
+                          :detail (format nil "unknown or non-positive ramp curve ~S" curve)))
   (%timeline-set tl lane pos value :kind kind :curve curve))
 
 (defun timeline-remove (tl lane pos)
@@ -108,7 +115,8 @@ Examples:
              (setf (cdr cell) entries
                    meter-segs (build-meter-segments entries))))
           ((eq lane :tempo)
-           (let ((entries (list (first (cdr cell)))))
+           (let ((entries (list (or (find 0 (cdr cell) :key #'lane-entry-pos :test #'eql)
+                                    (first (cdr cell))))))
              (setf (cdr cell) entries
                    tempo-segs (build-tempo-segments entries))))
           (t
@@ -254,19 +262,12 @@ Examples:
                  :parent parent :ratio ratio))
 
 (defun timeline-root-and-ratio (tl)
-  (if (timeline-p tl)
-      (loop with cur = tl
-            with acc = 1
-            while (timeline-parent cur)
-            do (setf acc (* acc (timeline-ratio cur))
-                     cur (timeline-parent cur))
-            finally (return (values cur acc)))
-      (loop with cur = (timeline-snapshot tl)
-            with acc = 1
-            while (timeline-snapshot-parent-snapshot cur)
-            do (setf acc (* acc (timeline-snapshot-ratio cur))
-                     cur (timeline-snapshot-parent-snapshot cur))
-            finally (return (values cur acc)))))
+  (loop with cur = (timeline-snapshot tl)
+        with acc = 1
+        while (timeline-snapshot-parent-snapshot cur)
+        do (setf acc (* acc (timeline-snapshot-ratio cur))
+                 cur (timeline-snapshot-parent-snapshot cur))
+        finally (return (values (timeline-snapshot-id cur) acc))))
 
 (defun convert-position (from-tl to-tl pos)
   "Convert POS (a BAR-POS or exact rational beat) on FROM-TL to the exact

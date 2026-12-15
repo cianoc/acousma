@@ -66,6 +66,7 @@
     (timeline-clear tl :kick-sample)
     (fail (lane-at tl :kick-sample (bar 1)) 'timeline-error)
     ;; Built-in helpers: harmony-at, scale-at, nadai-at
+    (is eql 4 (nadai-at tl (bar 1)))
     (let ((cmaj (nami-scales:find-scale :12-edo-a440))
           (ch (nami-scales:chord :cmaj)))
       (timeline-set tl :harmony (bar 1) ch)
@@ -116,9 +117,11 @@
     (let ((csnap (timeline-snapshot child)))
       (timeline-set parent :section 0 :mutated-a)
       (is eq :a (lane-at csnap :section 0)))
-    ;; convert-position across derived timelines (exact rational)
+    ;; convert-position across derived timelines (exact rational), including snapshot-to-timeline
     (is eql 3 (convert-position parent child 2))
     (is eql 2 (convert-position child parent 3))
+    (is eql 3 (convert-position (timeline-snapshot parent) child 2))
+    (is eql 2 (convert-position (timeline-snapshot child) parent 3))
     ;; convert-position across independent timelines (via beat->seconds / seconds->beat)
     (let ((t1 (make-timeline :tempo 120))
           (t2 (make-timeline :tempo 60)))

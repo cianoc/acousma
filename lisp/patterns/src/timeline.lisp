@@ -72,9 +72,10 @@ Examples:
 
 (defstruct (timeline-snapshot
             (:constructor %make-timeline-snapshot
-                (name beat-unit ratio parent-snapshot version lanes loop
-                      meter-segments tempo-segments))
+                (id name beat-unit ratio parent-snapshot version lanes loop
+                    meter-segments tempo-segments))
             (:copier nil))
+  (id nil :read-only t)
   (name nil :read-only t)
   (beat-unit 1/4 :type rational :read-only t)
   (ratio 1 :type rational :read-only t)
@@ -137,6 +138,7 @@ Examples:
              (if (eq psnap (timeline-snapshot-parent-snapshot snap))
                  snap
                  (%make-timeline-snapshot
+                  (timeline-snapshot-id snap)
                   (timeline-snapshot-name snap)
                   (timeline-snapshot-beat-unit snap)
                   (timeline-snapshot-ratio snap)
@@ -366,7 +368,7 @@ Examples:
          (lanes (list (cons :meter meter-entries)
                       (cons :tempo tempo-entries)))
          (snap (%make-timeline-snapshot
-                name beat-unit ratio
+                (list name) name beat-unit ratio
                 (and parent (timeline-snapshot parent))
                 0 lanes nil
                 (build-meter-segments meter-entries)
@@ -585,6 +587,7 @@ Examples:
                (push (cons lane entries) lanes)))))
       (setf (%timeline-snapshot tl)
             (%make-timeline-snapshot
+             (timeline-snapshot-id snap)
              (timeline-snapshot-name snap)
              (timeline-snapshot-beat-unit snap)
              (timeline-snapshot-ratio snap)
