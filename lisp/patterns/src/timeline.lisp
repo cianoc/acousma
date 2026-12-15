@@ -551,7 +551,7 @@ Examples:
 (defun insert-lane-entry (entries pos value kind curve)
   (let* ((new (make-lane-entry pos value kind curve))
          (filtered (remove-if (lambda (e) (eql (lane-entry-pos e) pos)) entries)))
-    (sort (cons new filtered) #'< :key #'lane-entry-pos)))
+    (sort (cons new (copy-list filtered)) #'< :key #'lane-entry-pos)))
 
 (defun %timeline-set (tl lane pos value &key (kind :held) (curve :linear))
   (unless (keywordp lane)

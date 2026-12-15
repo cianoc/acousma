@@ -144,3 +144,25 @@
   (let ((tl (make-timeline :meter '(7 8) :beat-unit 1/8)))
     (is eql 7 (meter-bar-length (meter-at tl 0)))
     (is eql 7 (bar->beat tl (bar 2 1)))))
+
+(define-test snapshot-immutability-on-lane-edit
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :tempo 120)))
+    (timeline-set tl :section (bar 1) :a)
+    (timeline-set tl :section (bar 3) :c)
+    (let ((s0 (timeline-snapshot tl)))
+      (is eq :a (lane-at s0 :section 0))
+      (is eq :c (lane-at s0 :section 8))
+      (is eql 120 (tempo-at s0 4))
+      (is eql 2 (beat->seconds s0 4))
+      ;; Edit lanes and :tempo after capturing s0 (including replacing beat 0 / adding earlier & later entries)
+      (timeline-set tl :section (bar 2) :b)
+      (timeline-set tl :section (bar 1) :x)
+      (timeline-set tl :tempo 4 60)
+      (timeline-set tl :tempo 0 90)
+      ;; s0 must remain unchanged
+      (is eq :a (lane-at s0 :section 0))
+      (is eq :a (lane-at s0 :section 4))
+      (is eq :c (lane-at s0 :section 8))
+      (is eql 120 (tempo-at s0 4))
+      (is eql 2 (beat->seconds s0 4)))))
