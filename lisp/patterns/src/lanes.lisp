@@ -168,6 +168,24 @@ Examples:
                   (setf found v hit t)))))
     found))
 
+(defun check-computed-value (v)
+  "Validate a :COMPUTED lane or cue result: reject functions and improper lists
+with FIELDS-ERROR, while keeping proper lists as lists."
+  (cond
+    ((functionp v)
+     (error 'fields-error :value v :detail "events never contain functions"))
+    ((consp v)
+     (loop for tail on v
+           do (check-computed-value (car tail))
+              (when (and (cdr tail) (not (consp (cdr tail))))
+                (error 'fields-error :value v
+                                     :detail (format nil "computed lane values must be proper lists, got ~S" v))))
+     v)
+    ((and (vectorp v) (not (stringp v)))
+     (loop for x across v do (check-computed-value x))
+     v)
+    (t v)))
+
 (defun eval-lane-entries (snap lane entries beat pass)
   "Evaluate ENTRIES of LANE at BEAT on SNAP. Returns (values val found-p)."
   (declare (ignore lane))
@@ -196,7 +214,7 @@ Examples:
                                     (lane-entry-curve active))
                    t)))
       (:computed
-       (values (funcall (lane-entry-value active) snap beat pass) t))
+       (values (check-computed-value (funcall (lane-entry-value active) snap beat pass)) t))
       (:pattern
        (values (sample-pattern-at snap (lane-entry-value active) beat pass) t)))))
 
@@ -877,7 +895,7 @@ Examples:
               for b = (lane-entry-pos entry)
               when (and (<= s b) (< b e))
                 collect (cons b (if (eq (lane-entry-kind entry) :computed)
-                                    (funcall (lane-entry-value entry) snap b 0)
+                                    (check-computed-value (funcall (lane-entry-value entry) snap b 0))
                                     (lane-entry-value entry))))
         (let ((psnap (timeline-snapshot-parent-snapshot snap))
               (ratio (timeline-snapshot-ratio snap)))

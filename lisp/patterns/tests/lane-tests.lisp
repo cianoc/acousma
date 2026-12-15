@@ -35,6 +35,7 @@
                                  (declare (ignore snap beat pass))
                                  (lambda (x) x))
                   :kind :computed)
+    (fail (lane-at tl :bad-fn 0) 'fields-error)
     (fail (query (with-timeline tl (segment 1 (lane :bad-fn))) 0 4) 'fields-error)
     ;; :pattern (queried at beat with pass)
     (timeline-set tl :accent 0 (seq 10 20 30 40) :kind :pattern)
@@ -163,4 +164,8 @@
   :parent nami-patterns/tests
   (let ((tl (make-timeline)))
     (timeline-set tl :register 0 (lambda (s b p) (declare (ignore s b p)) '(:bass (36 60))) :kind :computed)
-    (is equal '(36 60) (register-at tl 0 :part :bass))))
+    (is equal '(36 60) (register-at tl 0 :part :bass))
+    (timeline-set tl :improper 0 (lambda (s b p) (declare (ignore s b p)) '(1 . 2)) :kind :computed)
+    (timeline-set tl :nested-fn 0 (lambda (s b p) (declare (ignore s b p)) (list 1 #'car)) :kind :computed)
+    (fail (lane-at tl :improper 0) 'fields-error)
+    (fail (lane-at tl :nested-fn 0) 'fields-error)))

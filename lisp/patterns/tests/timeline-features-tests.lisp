@@ -220,7 +220,9 @@
   (let ((tl (make-timeline))
         (c1 (make-cue :drop :start)))
     (timeline-set tl :cue 4 (lambda (s b p) (declare (ignore s b p)) c1) :kind :computed)
-    (is equal (list (cons 4 c1)) (cues-in tl 0 8))))
+    (is equal (list (cons 4 c1)) (cues-in tl 0 8))
+    (timeline-set tl :cue 8 (lambda (s b p) (declare (ignore s b p)) #'car) :kind :computed)
+    (fail (cues-in tl 0 12) 'fields-error)))
 
 (define-test timeline-pitch-resolution
   :parent nami-patterns/tests
