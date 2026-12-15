@@ -35,7 +35,7 @@
                                  (declare (ignore snap beat pass))
                                  (lambda (x) x))
                   :kind :computed)
-    (fail (lane-at tl :bad-fn 0) 'fields-error)
+    (fail (query (with-timeline tl (segment 1 (lane :bad-fn))) 0 4) 'fields-error)
     ;; :pattern (queried at beat with pass)
     (timeline-set tl :accent 0 (seq 10 20 30 40) :kind :pattern)
     (is eql 10 (lane-at tl :accent 0))

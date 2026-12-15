@@ -758,7 +758,7 @@ A phrase keeps its length.
 
 Examples:
 (event-whole-start
- (second (query (apply-groove (make-groove 1/2 '(0 1/16)) (seq :a :b)) 0 1 (make-context :cycle 1))))
+ (third (query (apply-groove (make-groove 1/2 '(0 1/16)) (seq :a :b)) 0 1 (make-context :cycle 1))))
 => 9/16"
   (let ((p (to-pattern p)))
     (keep-length

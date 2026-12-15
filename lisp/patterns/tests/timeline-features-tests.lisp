@@ -148,6 +148,7 @@
     (let* ((p (apply-groove tl (seq (fields :note 60 :velocity 1)
                                     (fields :note 62 :velocity 1))))
            (es (query p 0 1 (make-context :cycle 1))))
+      ;; :groove is set at bar 1 (beat 0), so no pre-0 groove shifts into [0, 1)
       (is eql 0 (event-whole-start (first es)))
       (is eql 1/2 (event-whole-end (first es)))
       (is eql 1 (field (event-value (first es)) :velocity))
@@ -155,7 +156,7 @@
       (is eql 17/16 (event-whole-end (second es)))
       (is eql 3/4 (field (event-value (second es)) :velocity)))
     ;; Direct groove object & validation errors
-    (is eql 9/16 (event-whole-start (second (query (apply-groove gr (seq :a :b)) 0 1 (make-context :cycle 1)))))
+    (is eql 9/16 (event-whole-start (third (query (apply-groove gr (seq :a :b)) 0 1 (make-context :cycle 1)))))
     (fail (make-groove 1/2 '()) 'pattern-error)
     (fail (make-groove 1/2 '(0 0.5)) 'time-not-rational)
     (fail (make-groove 1/2 '(0 1/4) '(1)) 'pattern-error))
