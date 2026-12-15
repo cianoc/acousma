@@ -18,7 +18,7 @@
 
 All twelve recommendations were approved, with the additions noted under D1 and D2. Building starts when the user says P2a has merged.
 
-- **D1. Split (approved).** Part A (Tasks 1–9) is plan 3b with its own branch and PR. Part B (Tasks 10–16) is plan **3b2**, built on its own branch after 3b merges, with its own PR. Both roadmaps already show the split (committed with this plan).
+- **D1. Split (approved).** Part A (Tasks 1–9, plus Task 9a, the writing-ugens guide, added 2026-12-15) is plan 3b with its own branch and PR. Part B (Tasks 10–16) is plan **3b2**, built on its own branch after 3b merges, with its own PR. Both roadmaps already show the split (committed with this plan).
 - **D2. Integer semantics (spec change, Task 3).** Odin's integer division traps on zero, and float-to-int casts of NaN or of out-of-range values are undefined in LLVM. Neither may happen on the RT thread. Proposed spec wording, appended to "Numeric types":
   > Integer arithmetic wraps on overflow. Division, `mod` and `rem` by zero give 0. For every signed width, the most negative value divided by −1 wraps to itself, and its `mod` or `rem` by −1 gives 0 (both trap in hardware on x86). `(ash x n)` shifts left for positive n and right for negative n (arithmetic for signed types, logical for unsigned); a shift of the type's width or more gives 0, or −1 for a negative signed value shifted right. Converting a float to an integer type truncates toward zero and saturates at the type's limits; NaN gives 0. An integer literal takes the type of the integer operand it meets, and is a compile error if it does not fit. An integer and a float combine as floats. Two different integer types combine only through an explicit conversion such as `(i32 x)`. Any value reaching an f64 context (`out`, a ugen input) is converted to f64.
 
@@ -36,7 +36,7 @@ All twelve recommendations were approved, with the additions noted under D1 and 
 
 ## Scope
 
-In this plan, Part A (Tasks 1–9): docs of the existing API, README and guide; numeric types; typed parameters and `defparam-type`; arrays and array parameters with the array rule; range analysis; `loop` with `:max` and SIMD across iterations; delay lines; `local-feedback`.
+In this plan, Part A (Tasks 1–9 and 9a): docs of the existing API, README and guide; numeric types; typed parameters and `defparam-type`; arrays and array parameters with the array rule; range analysis; `loop` with `:max` and SIMD across iterations; delay lines; `local-feedback`.
 
 Part B (Tasks 10–16): time values; seeded random ugens; stability checks; vectors, matrices and `solve-newton`; band-limited `saw` and `pulse` with alias energy over a sweep; intermodulation and zipper-noise measurements.
 
@@ -83,6 +83,7 @@ Not in this plan: `node-elapsed` in beats and bars, `beat-position` and other cl
 lisp/tools/nami-doc-tools.asd, doc-tools.lisp, reference.lisp   # shared docs tooling (Task 1)
 lisp/README.md                                    # engine-client README (Task 2)
 docs/guides/engine-getting-started.md             # tutorial (Task 2)
+docs/guides/writing-ugens.md                      # guide (Task 9a; extended in Tasks 11, 14–16)
 docs/reference/nami-engine.md, nami-engine-measure.md   # generated (Task 1 onward)
 lisp/src/compiler/types.lisp       # numeric types, conversions, integer ops (Task 3)
 lisp/src/compiler/params.lisp      # defparam-type, typed parameters (Tasks 4, 5)
@@ -265,6 +266,34 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
 - [ ] **Step 1: Write failing tests:** `local-feedback-delay`: a comb `(local-feedback (y :delay 37) (+ x (* 0.5 y)))` matches its Lisp reference bit for bit at block sizes 64, 16 and 1, and at width 2 with SIMD; `d = 1` equals the same body written with `fb`. `local-feedback-block`: at block size 64 the delay is 64 samples, at 32 it is 32. `local-feedback-errors`: d = 0, a non-literal d, and `:delay` with `:block` are compile errors.
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement.** **Step 4: Run** `make test`. Expected: PASS. **Step 5: Commit** `feat(compiler): local-feedback with a delay of d samples or one block`.
 
+### Task 9a: Guide: writing ugens
+
+Added 2026-12-15 at the user's request, as Part A's last task. It is numbered 9a so that Part B keeps its task numbers, which other notes cite.
+
+**Files:**
+- Create: `docs/guides/writing-ugens.md`
+- Modify: `lisp/tests/docs-tests.lisp`, `lisp/README.md` and `docs/guides/engine-getting-started.md` (each links to the new guide)
+
+**Interfaces:**
+- Consumes: `defugen` with typed inputs and ranges (Tasks 4, 6), `:reference` and `:output-range`, `delay-l` (Task 8), `local-feedback` (Task 9), `define-contract-tests`/`deftest-ugen`, and from `nami-engine/measure`: `measure-response`, `magnitude-at`, `phase-at`, `thd`, `alias-energy`, `cost-ns-per-sample`, `measure-cost`.
+- Produces: the guide, which 3b2 extends (Tasks 11, 14, 15 and 16).
+
+- [ ] **Step 1: Write the failing test** `writing-ugens-guide-examples`: `(run-guide-examples "docs/guides/writing-ugens.md" :engine t :system "nami-engine" :package "NAMI")` returns no failures. Run `make test-lisp`. Expected: FAIL (no file).
+- [ ] **Step 2: Write the guide** with the cl-tutorial skill: one realistic task, done at the REPL, with every example run. In order:
+  1. A one-pole lowpass as a `defugen` with typed, ranged inputs (`freq` with a range; IN as audio).
+  2. Its Lisp reference (`:reference`), and why it exists: the contract tests compare the compiled ugen with it bit for bit.
+  3. The contract tests (`define-contract-tests`), with one sentence on what each check proves: reference equality, block-size independence, SIMD against scalar, rates, special values (NaN, infinities, denormals), the declared output range and latency. The wording comes from `lisp/measure/contracts.lisp`, not from memory.
+  4. Measuring the lowpass with `nami-engine/measure`, and how to read each result:
+     - Frequency response: `measure-response`, then `magnitude-at` at a frequency off the bin centres (e.g. 1234.5 Hz), against the filter's known formula.
+     - THD, and why a linear filter sits at the measurement floor.
+     - Aliasing: `alias-energy`, shown on a variant that adds a nonlinear stage (e.g. `tanh` drive), so the number means something.
+     - Cost: `cost-ns-per-sample`.
+  5. A comb filter built on 3b's delay lines: `delay-l` with a ranged delay time inside feedback, and the fixed-length form with `local-feedback (y :delay d)`. Then its response: peaks at multiples of 1/T, of height 1/(1−g), read with `magnitude-at` at peaks that fall off the bin centres.
+  6. Where to keep your own ugens: in your own ASDF system that depends on `nami-engine`, with a test system that calls `define-contract-tests`. The guide says that packaging of third-party ugen sets is still an open question in the spec (Risks: "Ugen library packaging"), and promises nothing more.
+- Every block is tagged `lisp` and runs on the `:null` driver or in the harness. Where a result varies by machine or platform, the guide shows a comparison that does not, not the raw number: cost as `(< ns 1000)` ⇒ T, and dB values rounded to 0.1 dB (only where arm64 and amd64 agree to that precision). Each such place says in prose what a typical number looks like.
+- [ ] **Step 3: Run** `make test`, `make docs` and `make check-docs`. Expected: PASS and exit 0.
+- [ ] **Step 4: Commit** `docs(engine): writing-ugens guide`.
+
 **End of plan 3b.** Whole-branch review on Opus; macOS `make test` and `make check-docs`; the Linux check on nami-linux from a fresh clone; push; green CI; PR; report to the user and stop. Plan 3b2 (Part B) starts on its own branch after the merge.
 
 ---
@@ -297,6 +326,7 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
 
 - [ ] **Step 1: Write failing tests:** `white-noise-known-answer`: in the harness with node seed s and one call (k = 0), `(white-noise)` equals `(nami-engine/measure:white-noise 48000 :seed s)` bit for bit, and a second call equals `:seed (+ s 1)`. `random-reproducible`: two offline renders of one score are bit-identical; changing the global seed changes them; `:seed` overrides it; adding a second random call to a synth leaves the first call's stream unchanged. `server-seed`: 0 after a plain boot, n after `(boot :seed n)`, and m after `(set-random-seed m)`. `dust-density`: over 10 s at density 50, the count is within 4σ of 500 (Poisson: 500 ± 90). `random-simd`: widths 2 and 3 equal scalar bit for bit.
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement**; add D8 to the spec. **Step 4: Run** `make test`. Expected: PASS. **Step 5: Commit** `feat: random ugens seeded from a global seed and the node ID`.
+- [ ] **Step 6: Extend `docs/guides/writing-ugens.md`:** a ugen that uses noise (e.g. a noise-excited comb from the guide's comb filter), how its seed makes runs repeatable, and how its contract tests compare a seeded reference. The guide test still passes.
 
 ### Task 12: Load-phase stability checks
 
@@ -330,6 +360,7 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
 - Produces: `(solve-newton (lambda (x) expr) x0 &key (max-iterations 8) (tolerance 1d-9) derivative)`: X is a scalar or a vector (then EXPR is a vector of the same length, and the Jacobian is used). MAX-ITERATIONS is a literal of at most 64. Each iteration computes `x ← x − f(x)/f'(x)` (`solve` with the Jacobian for vectors); a lane whose step magnitude is below TOLERANCE keeps its x from then on. Returns x after MAX-ITERATIONS. The derivative comes from forward-mode rules for every expression op (`floor` and the comparisons have derivative 0; `if` differentiates the chosen branch); `:derivative` (a lambda of x) overrides it. An op without a rule, such as integer ops, is a compile error naming it.
 - [ ] **Step 1: Write failing tests:** `newton-diode`: a diode clipper `(solve-newton (lambda (v) (+ (- v x) (* r is (- (exp (/ v vt)) 1)))) 0d0)` matches a Lisp reference with the same iteration and freezing bit for bit, for a sine input at 0.1–10 V; `newton-derivative`: with `:derivative` the result is bit-equal to the automatic one for that function; `newton-vector`: a 2-D system with a known root converges to within 1e−12; `newton-simd`: width 3 equals scalar.
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement.** **Step 4: Run.** Expected: PASS. **Step 5: Commit** `feat(compiler): solve-newton with derivatives by forward-mode differentiation`.
+- [ ] **Step 6: Extend `docs/guides/writing-ugens.md`:** a nonlinear ugen solved with `solve-newton` (the diode clipper), with its reference, and its THD and alias energy read as in the guide. The guide test still passes.
 
 ### Task 15: Band-limited `saw` and `pulse`; alias energy over a sweep
 
@@ -354,6 +385,7 @@ lisp/tests/types-tests.lisp, params-tests.lisp, ranges-tests.lisp, loops-tests.l
 - Produces: `(zipper-noise ugen-spec &key param from to (at 4800) (frames 48000) (cutoff 4000) (sample-rate *sample-rate*))` → dB: the ugen is run twice with a 1 kHz sine input, once with PARAM stepped from FROM to TO at sample AT and once ramped linearly over 4800 samples starting at AT. The result is the power above CUTOFF of the difference between the two runs in the 4800 samples after AT, relative to the input's power.
 - [ ] **Step 1: Write failing tests:** `imd-known-answer`: tones at 1013.7 and 1187.3 Hz of amplitude 0.5 each, plus products at f2 − f1 and 2f1 − f2 of amplitudes 0.005 and 0.002, give `10 log10((0.005² + 0.002²) / (2 × 0.5²))` ± 0.1 dB; with no products, at most −140 dB. `zipper-known-answer`: for a test ugen `(* in gain)`, the step's residual is computed by a Lisp reference from the same definition, and the measurement equals it ± 0.1 dB; a ugen that smooths its gain over 4800 samples gives at most −140 dB.
 - [ ] **Step 2: Run.** Expected: FAIL. **Step 3: Implement.** **Step 4: Run** `make test`. Expected: PASS. **Step 5: Commit** `feat(measure): intermodulation and zipper noise`.
+- [ ] **Step 6: Extend `docs/guides/writing-ugens.md`** with the new measurements, run on the guide's own ugens: `sweep-alias-energy` (Task 15), `intermodulation`, and `zipper-noise` on the lowpass's `freq`, each with how to read it. The guide test still passes.
 
 ### End of plan 3b2: roadmap, review and PR
 
