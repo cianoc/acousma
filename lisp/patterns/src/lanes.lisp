@@ -151,8 +151,8 @@ Examples:
        (+ (coerce v0 'double-float)
           (* (- (coerce v1 'double-float) (coerce v0 'double-float)) w))))))
 
-(defun sample-pattern-at (pattern beat pass)
-  (let ((ctx (make-context :pass pass))
+(defun sample-pattern-at (snap pattern beat pass)
+  (let ((ctx (make-context :timeline snap :cycle :bar :pass pass))
         (found nil)
         (hit nil))
     (%query pattern beat beat ctx
@@ -196,10 +196,9 @@ Examples:
                                     (lane-entry-curve active))
                    t)))
       (:computed
-       (let ((res (funcall (lane-entry-value active) snap beat pass)))
-         (values (check-value res) t)))
+       (values (funcall (lane-entry-value active) snap beat pass) t))
       (:pattern
-       (values (sample-pattern-at (lane-entry-value active) beat pass) t)))))
+       (values (sample-pattern-at snap (lane-entry-value active) beat pass) t)))))
 
 (defun snap-lane-at (snap lane beat pass)
   "Search SNAP and its parent chain (scaling BEAT by ratio) for LANE."
@@ -252,17 +251,20 @@ Examples:
 
 ;;; Derived timelines & position conversion
 
-(defun derive-timeline (parent &key name (ratio 1) (meter '(4 4)) (tempo 120) (beat-unit 1/4))
+(defun derive-timeline (parent &key name (ratio 1) (meter nil meter-p) (tempo nil tempo-p) (beat-unit nil beat-unit-p))
   "Create a new TIMELINE derived from PARENT with speed RATIO (exact positive
-rational; child-beat = parent-beat * RATIO). Unset lanes inherit from PARENT.
+rational; child-beat = parent-beat * RATIO). Unset lanes (including :METER,
+:TEMPO, and :BEAT-UNIT unless explicitly passed) inherit from PARENT.
 
 Examples:
 (let* ((p (make-timeline :name :main))
        (c (derive-timeline p :name :poly :ratio 3/2)))
   (convert-position p c 2))
 => 3"
-  (make-timeline :name name :meter meter :tempo tempo :beat-unit beat-unit
-                 :parent parent :ratio ratio))
+  (apply #'make-timeline :name name :parent parent :ratio ratio
+         (append (when meter-p (list :meter meter))
+                 (when tempo-p (list :tempo tempo))
+                 (when beat-unit-p (list :beat-unit beat-unit)))))
 
 (defun timeline-root-and-ratio (tl)
   (loop with cur = (timeline-snapshot tl)
@@ -622,11 +624,19 @@ Examples:
                (pcs (sort (loop for i below 7
                                 collect (mod (+ root (svref degs i)) 12))
                           #'<))
-               (cmaj '(0 2 4 5 7 9 11)))
-          (dolist (k '(0 1 -1 2 -2 3 -3 4 -4 5 -5 6 -6 7 -7))
-            (let ((target (sort (mapcar (lambda (p) (mod (+ p (* 7 k)) 12)) cmaj) #'<)))
-              (when (equal pcs target)
-                (return-from derive-diatonic-key-signature k)))))))))
+               (cmaj '(0 2 4 5 7 9 11))
+               (matches (loop for k in '(0 1 -1 2 -2 3 -3 4 -4 5 -5 6 -6 7 -7)
+                              for target = (sort (mapcar (lambda (p) (mod (+ p (* 7 k)) 12)) cmaj) #'<)
+                              when (equal pcs target) collect k)))
+          (cond
+            ((null matches) nil)
+            ((null (rest matches)) (first matches))
+            (t (let* ((rnote (nami-scales::mode-root-note mode))
+                      (rname (and (keywordp rnote) (symbol-name rnote))))
+                 (cond
+                   ((and rname (find #\+ rname)) (or (find-if #'plusp matches) (first matches)))
+                   ((and rname (find #\- rname)) (or (find-if #'minusp matches) (first matches)))
+                   (t (first matches)))))))))))
 
 (defun key-signature-at (tl pos &key (pass 0))
   "Return the key signature (signed number of sharps/flats) at POS on TL from
@@ -750,9 +760,11 @@ Examples:
     (keep-length
      (%make-pattern
       (lambda (start end ctx emit)
-        (let ((src (if (groove-p tl-or-groove)
-                       tl-or-groove
-                       (query-timeline-snapshot tl-or-groove ctx))))
+        (let* ((src (if (groove-p tl-or-groove)
+                        tl-or-groove
+                        (query-timeline-snapshot tl-or-groove ctx)))
+               (tl-snap (or (context-timeline ctx)
+                            (and (timeline-snapshot-p src) src))))
           (multiple-value-bind (min-off max-off) (groove-offset-bounds src)
             (let* ((qstart (- start max-off))
                    (qend (- end min-off))
@@ -775,7 +787,10 @@ Examples:
                               (let* ((sub (groove-subdivision gr))
                                      (offs (groove-offsets gr))
                                      (vels (groove-velocities gr))
-                                     (idx (mod (floor t0 sub) (length offs)))
+                                     (pos-in-bar (if tl-snap
+                                                     (1- (nth-value 1 (snap-beat->bar-info tl-snap t0)))
+                                                     t0))
+                                     (idx (mod (floor pos-in-bar sub) (length offs)))
                                      (dt (svref offs idx))
                                      (vscale (and vels (svref vels idx)))
                                      (nv (if (and vscale (fields-p v))

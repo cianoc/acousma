@@ -128,3 +128,39 @@
       ;; beat 4 at 120 bpm = 2s = beat 2 at 60 bpm
       (is eql 2 (convert-position t1 t2 4))
       (is eql 4 (convert-position t2 t1 2)))))
+
+(define-test pattern-lane-uses-snapshot-and-bar-cycle
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :meter '(7 8))))
+    (timeline-set tl :p 0 (seq 1 2 3 4 5 6 7) :kind :pattern)
+    ;; 7/8 bar = 7/2 beats: beat 7/2 wraps back to 1; beat 1/2 is step 2
+    (is eql 1 (lane-at tl :p 7/2))
+    (is eql 2 (lane-at tl :p 1/2))
+    ;; :pattern lane reading (lane :x) sees the same timeline snapshot
+    (timeline-set tl :x 0 5)
+    (timeline-set tl :q 0 (segment 1 (lane :x)) :kind :pattern)
+    (is eql 5 (lane-at tl :q 0))))
+
+(define-test derived-timeline-inherits-meter-and-tempo
+  :parent nami-patterns/tests
+  (let* ((p (make-timeline :name :p :tempo 120))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    ;; Inherited meter from parent
+    (timeline-set p :meter (bar 1) (meter '(7 8)))
+    (is eql 7/2 (meter-bar-length (meter-at c 0)))
+    ;; Inherited tempo scaled by ratio, and beat->seconds agrees with convert-position
+    (is eql 180 (tempo-at c 0))
+    (is eql (beat->seconds p 2) (beat->seconds c 3))
+    (is eql 3 (seconds->beat c (beat->seconds p 2)))
+    ;; Local override stops inheriting that lane
+    (timeline-set c :tempo 0 90)
+    (is eql 90 (tempo-at c 0))
+    (is eql 2 (beat->seconds c 3))
+    ;; Parent meter still inherited
+    (is eql 7/2 (meter-bar-length (meter-at c 0)))))
+
+(define-test computed-lane-preserves-lists
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline)))
+    (timeline-set tl :register 0 (lambda (s b p) (declare (ignore s b p)) '(:bass (36 60))) :kind :computed)
+    (is equal '(36 60) (register-at tl 0 :part :bass))))

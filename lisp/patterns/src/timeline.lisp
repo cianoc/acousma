@@ -393,10 +393,11 @@ anchored so beat 0 falls at 0 seconds."
 
 (defvar *timeline-id-counter* (cons 0 nil))
 
-(defun make-timeline (&key name (meter '(4 4)) (tempo 120) (beat-unit 1/4) parent (ratio 1))
+(defun make-timeline (&key name (meter '(4 4) meter-p) (tempo 120 tempo-p) (beat-unit 1/4 beat-unit-p) parent (ratio 1))
   "Return a new TIMELINE with optional NAME. Defaults: METER 4/4, TEMPO 120 bpm,
 BEAT-UNIT 1/4 (quarter note), no parent (RATIO 1), no swing, no loop, and no
-default :HARMONY or :SCALE.
+default :HARMONY or :SCALE. When PARENT is given, :METER, :TEMPO, and :BEAT-UNIT
+inherit from PARENT unless explicitly provided.
 
 Examples:
 (tempo-at (make-timeline) 0)
@@ -411,23 +412,46 @@ Examples:
     (error 'bad-span :value ratio :detail "timeline ratio must be positive"))
   (when (and parent (not (timeline-p parent)))
     (error 'pattern-error :value parent :detail "timeline parent must be a timeline or nil"))
-  (let* ((m (meter meter :beat-unit beat-unit))
-         (bpm (check-bpm-val tempo))
-         (meter-entries (list (make-lane-entry 1 m :held nil)))
-         (tempo-entries (list (make-lane-entry 0 bpm :held nil)))
-         (lanes (list (cons :meter meter-entries)
-                      (cons :tempo tempo-entries)))
-         (snap (%make-timeline-snapshot
-                (sb-ext:atomic-incf (car *timeline-id-counter*))
-                name beat-unit ratio
-                (and parent (timeline-snapshot parent))
-                0 lanes nil
-                (build-meter-segments meter-entries)
-                (build-tempo-segments tempo-entries))))
-    (%make-timeline (sb-thread:make-mutex :name (if name (format nil "timeline ~A" name) "timeline"))
-                    parent snap)))
+  (let* ((psnap (and parent (timeline-snapshot parent)))
+         (eff-beat-unit (if (and parent (not beat-unit-p))
+                            (timeline-snapshot-beat-unit psnap)
+                            beat-unit))
+         (local-meter-p (or (null parent) meter-p))
+         (local-tempo-p (or (null parent) tempo-p))
+         (lanes '())
+         (meter-segs nil)
+         (tempo-segs nil))
+    (when local-tempo-p
+      (let* ((bpm (check-bpm-val tempo))
+             (tempo-entries (list (make-lane-entry 0 bpm :held nil))))
+        (push (cons :tempo tempo-entries) lanes)
+        (setf tempo-segs (build-tempo-segments tempo-entries))))
+    (when local-meter-p
+      (let* ((m (meter meter :beat-unit eff-beat-unit))
+             (meter-entries (list (make-lane-entry 1 m :held nil))))
+        (push (cons :meter meter-entries) lanes)
+        (setf meter-segs (build-meter-segments meter-entries))))
+    (let ((snap (%make-timeline-snapshot
+                 (sb-ext:atomic-incf (car *timeline-id-counter*))
+                 name eff-beat-unit ratio
+                 psnap
+                 0 lanes nil
+                 meter-segs
+                 tempo-segs)))
+      (%make-timeline (sb-thread:make-mutex :name (if name (format nil "timeline ~A" name) "timeline"))
+                      parent snap))))
 
 ;;; Position & meter queries
+
+(defun effective-meter-segments (snap)
+  "Return SNAP's meter segments, or its parent's segments scaled by ratio."
+  (or (timeline-snapshot-meter-segments snap)
+      (let ((psnap (timeline-snapshot-parent-snapshot snap))
+            (r (timeline-snapshot-ratio snap)))
+        (mapcar (lambda (seg)
+                  (destructuring-bind (sbar sbeat blen m) seg
+                    (list sbar (* sbeat r) (* blen r) m)))
+                (effective-meter-segments psnap)))))
 
 (defun snap-bar->beat (snap pos)
   "Convert POS (a BAR-POS or exact rational beat) to an exact rational beat on SNAP."
@@ -435,7 +459,7 @@ Examples:
     ((bar-pos-p pos)
      (let* ((bar-num (bar-pos-bar pos))
             (beat-in (bar-pos-beat pos))
-            (segs (timeline-snapshot-meter-segments snap))
+            (segs (effective-meter-segments snap))
             (chosen (first segs)))
        (dolist (seg segs)
          (when (<= (first seg) bar-num)
@@ -466,7 +490,7 @@ Examples:
 (defun snap-beat->bar-info (snap beat)
   "Return (values bar-num beat-in-bar bar-length meter) for BEAT on SNAP."
   (check-time beat)
-  (let ((seg (segment-for-meter-beat (timeline-snapshot-meter-segments snap) beat)))
+  (let ((seg (segment-for-meter-beat (effective-meter-segments snap) beat)))
     (destructuring-bind (sbar sbeat blen m) seg
       (multiple-value-bind (q rem) (floor (- beat sbeat) blen)
         (values (+ sbar q) (+ 1 rem) blen m)))))
@@ -539,13 +563,17 @@ Examples:
 => 96"
   (let* ((snap (timeline-snapshot tl))
          (beat (snap-bar->beat snap pos))
-         (segs (timeline-snapshot-tempo-segments snap))
-         (seg (segment-for-tempo-beat segs beat)))
-    (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
-      (declare (ignore s0 s1))
-      (if (< beat b0)
-          bpm0
-          (eval-tempo-segment b0 b1 bpm0 bpm1 kind curve beat)))))
+         (segs (timeline-snapshot-tempo-segments snap)))
+    (if segs
+        (let ((seg (segment-for-tempo-beat segs beat)))
+          (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
+            (declare (ignore s0 s1))
+            (if (< beat b0)
+                bpm0
+                (eval-tempo-segment b0 b1 bpm0 bpm1 kind curve beat))))
+        (let ((psnap (timeline-snapshot-parent-snapshot snap))
+              (r (timeline-snapshot-ratio snap)))
+          (* (tempo-at psnap (/ beat r)) r)))))
 
 ;;; Generic beat <-> seconds
 
@@ -567,13 +595,16 @@ Examples:
 
 (defmethod beat->seconds ((snap timeline-snapshot) beat)
   (check-time beat)
-  (let* ((segs (timeline-snapshot-tempo-segments snap))
-         (seg (segment-for-tempo-beat segs beat)))
-    (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
-      (declare (ignore s1))
-      (if (< beat b0)
-          (+ s0 (* (- beat b0) (/ 60 bpm0)))
-          (+ s0 (segment-dt b0 b1 bpm0 bpm1 kind curve beat))))))
+  (let ((segs (timeline-snapshot-tempo-segments snap)))
+    (if segs
+        (let ((seg (segment-for-tempo-beat segs beat)))
+          (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
+            (declare (ignore s1))
+            (if (< beat b0)
+                (+ s0 (* (- beat b0) (/ 60 bpm0)))
+                (+ s0 (segment-dt b0 b1 bpm0 bpm1 kind curve beat)))))
+        (beat->seconds (timeline-snapshot-parent-snapshot snap)
+                       (/ beat (timeline-snapshot-ratio snap))))))
 
 (defmethod beat->seconds ((tl timeline) beat)
   (beat->seconds (timeline-snapshot tl) beat))
@@ -581,16 +612,19 @@ Examples:
 (defmethod seconds->beat ((snap timeline-snapshot) seconds)
   (unless (realp seconds)
     (check-time seconds))
-  (let* ((segs (timeline-snapshot-tempo-segments snap))
-         (chosen (first segs)))
-    (dolist (seg segs)
-      (when (<= (third seg) seconds)
-        (setf chosen seg)))
-    (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) chosen
-      (declare (ignore s1))
-      (if (< seconds s0)
-          (+ b0 (* (- seconds s0) (/ bpm0 60)))
-          (+ b0 (segment-db b0 b1 bpm0 bpm1 kind curve (- seconds s0)))))))
+  (let ((segs (timeline-snapshot-tempo-segments snap)))
+    (if segs
+        (let ((chosen (first segs)))
+          (dolist (seg segs)
+            (when (<= (third seg) seconds)
+              (setf chosen seg)))
+          (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) chosen
+            (declare (ignore s1))
+            (if (< seconds s0)
+                (+ b0 (* (- seconds s0) (/ bpm0 60)))
+                (+ b0 (segment-db b0 b1 bpm0 bpm1 kind curve (- seconds s0))))))
+        (* (seconds->beat (timeline-snapshot-parent-snapshot snap) seconds)
+           (timeline-snapshot-ratio snap)))))
 
 (defmethod seconds->beat ((tl timeline) seconds)
   (seconds->beat (timeline-snapshot tl) seconds))
@@ -619,15 +653,25 @@ Examples:
                                  :detail "meter changes must occur on a bar boundary (bar n 1)"))
          (let* ((bar-num (bar-pos-bar pos))
                 (m (meter value :beat-unit (timeline-snapshot-beat-unit snap)))
-                (entries (insert-lane-entry (cdr (assoc :meter lanes)) bar-num m :held nil)))
-           (setf (cdr (assoc :meter lanes)) entries
-                 meter-segs (build-meter-segments entries))))
+                (cell (assoc :meter lanes))
+                (base (or (cdr cell)
+                          (list (make-lane-entry 1 (nth-value 3 (snap-beat->bar-info snap 0)) :held nil))))
+                (entries (insert-lane-entry base bar-num m :held nil)))
+           (if cell
+               (setf (cdr cell) entries)
+               (push (cons :meter entries) lanes))
+           (setf meter-segs (build-meter-segments entries))))
         ((eq lane :tempo)
          (let* ((beat (snap-bar->beat snap pos))
                 (bpm (check-bpm-val value))
-                (entries (insert-lane-entry (cdr (assoc :tempo lanes)) beat bpm kind curve)))
-           (setf (cdr (assoc :tempo lanes)) entries
-                 tempo-segs (build-tempo-segments entries))))
+                (cell (assoc :tempo lanes))
+                (base (or (cdr cell)
+                          (list (make-lane-entry 0 (tempo-at snap 0) :held nil))))
+                (entries (insert-lane-entry base beat bpm kind curve)))
+           (if cell
+               (setf (cdr cell) entries)
+               (push (cons :tempo entries) lanes))
+           (setf tempo-segs (build-tempo-segments entries))))
         (t
          (let* ((beat (snap-bar->beat snap pos))
                 (cell (assoc lane lanes))

@@ -150,12 +150,10 @@ Examples:
                        :detail "this context has a free cycle (:free): there is no cycle to measure"))
     c))
 
-(declaim (notinline timeline-snapshot-meter-segments))
-
 (defun bar-index->beat (snap bar-num)
   "Convert any integer BAR-NUM (1-based, including <= 0 for negative cycles)
 to its start beat on SNAP."
-  (let* ((segs (timeline-snapshot-meter-segments snap))
+  (let* ((segs (effective-meter-segments snap))
          (chosen (first segs)))
     (when (> bar-num 1)
       (dolist (seg segs)

@@ -189,6 +189,30 @@
             (true (<= s (event-part-start ev)))
             (true (<= (event-part-end ev) e))))))))
 
+(define-test groove-index-counts-from-bar-start
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :meter '(7 8))))
+    (timeline-set tl :groove 0 (make-groove 1/2 '(0 1/16)))
+    ;; Bar 2 starts at beat 7/2; downbeat of bar 2 must get offset 0, so whole-start = 7/2
+    (let ((ev (first (query (with-timeline tl (apply-groove tl (seq 1 2 3 4 5 6 7))) 7/2 7))))
+      (is eql 7/2 (event-whole-start ev)))))
+
+(define-test key-signature-from-root-spelling
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline)))
+    (timeline-set tl :mode 0 (nami-scales:mode :major :g-4))
+    (is eql -6 (key-signature-at tl 0))
+    (timeline-set tl :mode 0 (nami-scales:mode :major :f+4))
+    (is eql 6 (key-signature-at tl 0))
+    (timeline-set tl :mode 0 (nami-scales:mode :major :c+4))
+    (is eql 7 (key-signature-at tl 0))
+    (timeline-set tl :mode 0 (nami-scales:mode :major :d-4))
+    (is eql -5 (key-signature-at tl 0))
+    (timeline-set tl :mode 0 (nami-scales:mode :major :c-4))
+    (is eql -7 (key-signature-at tl 0))
+    (timeline-set tl :mode 0 (nami-scales:mode :major :b4))
+    (is eql 5 (key-signature-at tl 0))))
+
 (define-test timeline-pitch-resolution
   :parent nami-patterns/tests
   (let ((tl (make-timeline :name :pitched)))
