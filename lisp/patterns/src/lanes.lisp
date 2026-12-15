@@ -24,6 +24,9 @@
 return TL. KIND is :HELD (default), :RAMP (numeric; CURVE is :LINEAR, :EXP,
 :SINE, :SMOOTHSTEP, or a positive real exponent), :COMPUTED (pure function
 (lambda (snap beat pass) ...)), or :PATTERN (a pattern queried at beat).
+Non-:METER entries and loops are stored in beats resolved at set time, so a
+later meter change moves (bar n) positions (storing entries as written is
+planned for P2c).
 
 Examples:
 (let ((tl (make-timeline)))
@@ -321,7 +324,9 @@ Examples:
 ;;; Loops
 
 (defun set-loop (tl start &optional (end nil end-p))
-  "Set the loop region on TL and return TL.
+  "Set the loop region on TL and return TL. Loop bounds are stored in beats
+resolved at set time, so a later meter change moves (bar n) bounds (storing
+entries as written is planned for P2c).
 - (set-loop tl nil): clear the loop.
 - (set-loop tl n): loop bars 1 through N (i.e. [bar 1, bar N+1)).
 - (set-loop tl start end): loop [START, END) where START and END are BAR-POS

@@ -209,10 +209,9 @@ The `music-scales` model is ported into `nami-scales` and extended: *(Spec note,
   - `meter-at`, `tempo-at`, `harmony-at`, `scale-at`;
   - beats ↔ bars ↔ seconds conversion.
 
-  Bars are numbered from 1, as in the engine spec (see "Numbering" under *Beats, bars and cycles*). Queries capture a single immutable timeline snapshot so a query is a pure function of `(pattern, span, context)` even if the timeline is edited mid-query.
+  Bars are numbered from 1, as in the engine spec (see "Numbering" under *Beats, bars and cycles*). Queries capture a single immutable timeline snapshot so a query is a pure function of `(pattern, span, context)` even if the timeline is edited mid-query. In P2b, lane entries and loops are stored in beats resolved when set, so a later meter change moves `(bar n)` positions; storing entries as written is planned for P2c.
 - **Loops:** a region `[bar a, bar b)` that repeats.
   - Creating a loop of n bars with no position means bars 1 to n.
-  - `(locate tl (bar 9))` and similar set the position explicitly.
   - Entries inside the region repeat each pass.
   - Two counts exist, as in the engine change below: **elapsed beats** (monotonic) and **position** (bar and beat, wrapping).
 - **Swing** is a time warp, defined in `docs/spec.md` under "Swing". The warp is the same function the engine's `beat-trig :swing` uses, so engine-side triggers and patterns agree. In `nami-patterns`, swing amounts are exact rationals `0 <= s < 1`, so warped beat positions remain exact rationals.

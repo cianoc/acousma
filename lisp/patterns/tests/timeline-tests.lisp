@@ -166,3 +166,33 @@
       (is eq :c (lane-at s0 :section 8))
       (is eql 120 (tempo-at s0 4))
       (is eql 2 (beat->seconds s0 4)))))
+
+(define-test tempo-before-beat-zero-anchors-zero
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :tempo 120)))
+    (timeline-set tl :tempo -4 60)
+    (is eql 0 (beat->seconds tl 0))
+    (is eql -4 (beat->seconds tl -4))
+    (is eql 0 (seconds->beat tl 0))
+    (is eql -4 (seconds->beat tl -4))
+    (is eql 1 (beat->seconds tl 2))))
+
+(define-test bar-beat-past-end-signals-bad-span
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :meter '(4 4))))
+    (timeline-set tl :meter (bar 2) (meter '(7 8)))
+    (fail (bar->beat tl (bar 1 9)) 'bad-span)
+    (fail (bar->beat tl (bar 1 5)) 'bad-span)
+    (fail (bar->beat tl (bar 2 9/2)) 'bad-span)
+    ;; Boundary inside bar still works
+    (is eql 3 (bar->beat tl (bar 1 4)))
+    (is eql 13/2 (bar->beat tl (bar 2 7/2)))))
+
+(define-test derived-snapshot-identity-stable
+  :parent nami-patterns/tests
+  (let* ((p (make-timeline :name :p))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    (timeline-set p :section 0 :a)
+    (let ((s1 (timeline-snapshot c))
+          (s2 (timeline-snapshot c)))
+      (true (eq s1 s2)))))

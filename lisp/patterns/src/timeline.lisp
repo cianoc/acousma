@@ -137,17 +137,23 @@ Examples:
            (let ((psnap (timeline-snapshot parent)))
              (if (eq psnap (timeline-snapshot-parent-snapshot snap))
                  snap
-                 (%make-timeline-snapshot
-                  (timeline-snapshot-id snap)
-                  (timeline-snapshot-name snap)
-                  (timeline-snapshot-beat-unit snap)
-                  (timeline-snapshot-ratio snap)
-                  psnap
-                  (timeline-snapshot-version snap)
-                  (timeline-snapshot-lanes snap)
-                  (timeline-snapshot-loop snap)
-                  (timeline-snapshot-meter-segments snap)
-                  (timeline-snapshot-tempo-segments snap))))
+                 (sb-thread:with-mutex ((%timeline-lock tl-or-snap))
+                   (let ((cur (%timeline-snapshot tl-or-snap)))
+                     (if (eq psnap (timeline-snapshot-parent-snapshot cur))
+                         cur
+                         (let ((rebuilt (%make-timeline-snapshot
+                                         (timeline-snapshot-id cur)
+                                         (timeline-snapshot-name cur)
+                                         (timeline-snapshot-beat-unit cur)
+                                         (timeline-snapshot-ratio cur)
+                                         psnap
+                                         (timeline-snapshot-version cur)
+                                         (timeline-snapshot-lanes cur)
+                                         (timeline-snapshot-loop cur)
+                                         (timeline-snapshot-meter-segments cur)
+                                         (timeline-snapshot-tempo-segments cur))))
+                           (setf (%timeline-snapshot tl-or-snap) rebuilt)
+                           rebuilt))))))
            snap)))
     (t (error 'pattern-error :value tl-or-snap
                              :detail (format nil "expected a timeline or timeline-snapshot, got ~S" tl-or-snap)))))
@@ -339,7 +345,8 @@ Examples:
        (- (* 0.5d0 (+ lo hi)) (coerce b0 'double-float))))))
 
 (defun build-tempo-segments (entries)
-  "Build a list of (b0 b1 s0 s1 bpm0 bpm1 kind curve) from sorted :tempo entries."
+  "Build a list of (b0 b1 s0 s1 bpm0 bpm1 kind curve) from sorted :tempo entries,
+anchored so beat 0 falls at 0 seconds."
   (let ((segs '())
         (s0 0))
     (loop for tail on entries
@@ -356,7 +363,24 @@ Examples:
                    (push (list b0 b1 s0 s1 bpm0 bpm1 kind curve) segs)
                    (setf s0 s1))
                  (push (list b0 nil s0 nil bpm0 bpm0 :held nil) segs)))
-    (nreverse segs)))
+    (setf segs (nreverse segs))
+    ;; Anchor beat 0 at 0 seconds.
+    (let* ((zero-seg (let ((chosen (first segs)))
+                       (dolist (seg segs chosen)
+                         (when (<= (first seg) 0)
+                           (setf chosen seg)))))
+           (offset (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) zero-seg
+                     (declare (ignore s1))
+                     (if (< 0 b0)
+                         (+ s0 (* (- 0 b0) (/ 60 bpm0)))
+                         (+ s0 (segment-dt b0 b1 bpm0 bpm1 kind curve 0))))))
+      (if (zerop offset)
+          segs
+          (mapcar (lambda (seg)
+                    (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
+                      (list b0 b1 (- s0 offset) (and s1 (- s1 offset))
+                            bpm0 bpm1 kind curve)))
+                  segs)))))
 
 ;;; Timeline construction
 
@@ -418,6 +442,10 @@ Examples:
            (setf chosen seg)))
        (destructuring-bind (sbar sbeat blen m) chosen
          (declare (ignore m))
+         (when (>= (- beat-in 1) blen)
+           (error 'bad-span :value pos
+                            :detail (format nil "beat ~A is past end of bar ~A (length ~A)"
+                                            beat-in bar-num blen)))
          (+ sbeat (* (- bar-num sbar) blen) (- beat-in 1)))))
     (t (check-time pos))))
 
@@ -430,12 +458,10 @@ Examples:
             (setf chosen seg))))))
 
 (defun segment-for-tempo-beat (segs beat)
-  (if (< beat 0)
-      (first segs)
-      (let ((chosen (first segs)))
-        (dolist (seg segs chosen)
-          (when (<= (first seg) beat)
-            (setf chosen seg))))))
+  (let ((chosen (first segs)))
+    (dolist (seg segs chosen)
+      (when (<= (first seg) beat)
+        (setf chosen seg)))))
 
 (defun snap-beat->bar-info (snap beat)
   "Return (values bar-num beat-in-bar bar-length meter) for BEAT on SNAP."
@@ -557,10 +583,9 @@ Examples:
     (check-time seconds))
   (let* ((segs (timeline-snapshot-tempo-segments snap))
          (chosen (first segs)))
-    (when (>= seconds 0)
-      (dolist (seg segs)
-        (when (<= (third seg) seconds)
-          (setf chosen seg))))
+    (dolist (seg segs)
+      (when (<= (third seg) seconds)
+        (setf chosen seg)))
     (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) chosen
       (declare (ignore s1))
       (if (< seconds s0)
