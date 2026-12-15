@@ -125,3 +125,36 @@
         (is eql 3/4 (field (event-value (second es)) :amp))))
     ;; Error when queried without a timeline
     (fail (query (lane :intensity) 0 4 (make-context)) 'timeline-error)))
+
+(define-test with-timeline-freezes-across-cat-and-stack
+  :parent nami-patterns/tests
+  ;; (cat x x) where x edits tl mid-query
+  (let ((tl (make-timeline)))
+    (timeline-set tl :x 0 10)
+    (let* ((x (with-timeline tl
+                (pmap (lambda (v)
+                        (timeline-set tl :x 0 999)
+                        v)
+                      (segment 1 (lane :x)))))
+           (p (cat x x)))
+      (is equal '(10 10) (mapcar #'event-value (query p 0 8)))))
+  ;; (stack x y) where x edits tl mid-query
+  (let ((tl (make-timeline)))
+    (timeline-set tl :x 0 10)
+    (let ((p (stack (with-timeline tl
+                      (pmap (lambda (v)
+                              (timeline-set tl :x 0 999)
+                              v)
+                            (segment 1 (lane :x))))
+                    (with-timeline tl (segment 1 (lane :x))))))
+      (is equal '(10 10) (mapcar #'event-value (query p 0 4)))))
+  ;; apply-groove across (cat g g) where first branch mutates tl's :groove lane
+  (let ((tl (make-timeline)))
+    (timeline-set tl :groove 0 (make-groove 2 '(0 1/16)))
+    (let* ((g (apply-groove tl
+                            (pmap (lambda (v)
+                                    (timeline-set tl :groove 0 (make-groove 2 '(0 1/4)))
+                                    v)
+                                  (fast 2 (fields :a 1)))))
+           (p (cat g g)))
+      (is equal '(0 33/16 4 97/16) (mapcar #'event-part-start (query p 0 8))))))

@@ -436,7 +436,8 @@ Examples:
     (let ((events '())
           (sorted t)
           (last-ps nil)
-          (last-ws nil))
+          (last-ws nil)
+          (*query-snapshots* (or *query-snapshots* (list nil))))
       (with-wrapped-errors (pattern start end ctx)
         (%query pattern start end ctx
                 (lambda (ws we ps pe v)
@@ -492,7 +493,8 @@ visible before another thread can take it (arm64 reorders stores)."
 event struct passed to FN is reused."
   (let ((pattern (to-pattern pattern))
         (ctx (or ctx (make-context)))
-        (in-body nil))
+        (in-body nil)
+        (*query-snapshots* (or *query-snapshots* (list nil))))
     (check-span start end)
     (if (pattern-ordered pattern)
         (let ((ev (make-event)))

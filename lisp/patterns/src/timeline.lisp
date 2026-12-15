@@ -152,6 +152,30 @@ Examples:
     (t (error 'pattern-error :value tl-or-snap
                              :detail (format nil "expected a timeline or timeline-snapshot, got ~S" tl-or-snap)))))
 
+(defvar *query-snapshots* nil
+  "Per-query alist cell (NIL . ((id . snapshot) ...)) freezing timeline snapshots across subqueries.")
+
+(defun query-timeline-snapshot (tl-or-snap ctx)
+  "Return the frozen TIMELINE-SNAPSHOT for TL-OR-SNAP within the current query,
+reusing CTX's snapshot when it is for the same timeline or the per-query cache."
+  (cond
+    ((timeline-snapshot-p tl-or-snap) tl-or-snap)
+    ((timeline-p tl-or-snap)
+     (let* ((ctx-snap (and ctx (context-timeline ctx)))
+            (id (timeline-snapshot-id
+                 (sb-thread:with-mutex ((%timeline-lock tl-or-snap))
+                   (%timeline-snapshot tl-or-snap)))))
+       (cond
+         ((and ctx-snap (eql (timeline-snapshot-id ctx-snap) id))
+          ctx-snap)
+         (*query-snapshots*
+          (or (cdr (assoc id (cdr *query-snapshots*) :test #'eql))
+              (let ((snap (timeline-snapshot tl-or-snap)))
+                (push (cons id snap) (cdr *query-snapshots*))
+                snap)))
+         (t (timeline-snapshot tl-or-snap)))))
+    (t (timeline-snapshot tl-or-snap))))
+
 (defun timeline-parent (tl)
   "Return the parent TIMELINE of TL, or NIL if TL is independent.
 

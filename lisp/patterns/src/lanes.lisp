@@ -727,7 +727,7 @@ Examples:
       (lambda (start end ctx emit)
         (let ((src (if (groove-p tl-or-groove)
                        tl-or-groove
-                       (timeline-snapshot tl-or-groove))))
+                       (query-timeline-snapshot tl-or-groove ctx))))
           (%query p start end ctx
                   (lambda (ws we ps pe v)
                     (let* ((t0 (or ws ps))
@@ -885,7 +885,7 @@ Examples:
   (let ((p (to-pattern p)))
     (%make-pattern
      (lambda (start end ctx emit)
-       (let* ((snap (timeline-snapshot tl))
+       (let* ((snap (query-timeline-snapshot tl ctx))
               (c (if (eq (context-cycle ctx) :free) :free cycle))
               (nctx (context-with ctx :timeline snap :cycle c)))
          (%query p start end nctx emit)))
