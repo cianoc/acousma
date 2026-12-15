@@ -342,9 +342,9 @@ Examples:
   bpm)
 
 (defun make-timeline (&key name (meter '(4 4)) (tempo 120) (beat-unit 1/4) parent (ratio 1))
-  "Return a new TIMELINE. Defaults: METER 4/4, TEMPO 120 bpm, BEAT-UNIT 1/4
-(quarter note), no parent (RATIO 1), no swing, no loop, and no default
-:HARMONY or :SCALE.
+  "Return a new TIMELINE with optional NAME. Defaults: METER 4/4, TEMPO 120 bpm,
+BEAT-UNIT 1/4 (quarter note), no parent (RATIO 1), no swing, no loop, and no
+default :HARMONY or :SCALE.
 
 Examples:
 (tempo-at (make-timeline) 0)
@@ -516,7 +516,9 @@ Examples:
          (seg (segment-for-tempo-beat segs beat)))
     (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
       (declare (ignore s1))
-      (+ s0 (segment-dt b0 b1 bpm0 bpm1 kind curve beat)))))
+      (if (< beat b0)
+          (+ s0 (* (- beat b0) (/ 60 bpm0)))
+          (+ s0 (segment-dt b0 b1 bpm0 bpm1 kind curve beat))))))
 
 (defmethod beat->seconds ((tl timeline) beat)
   (beat->seconds (timeline-snapshot tl) beat))
@@ -532,7 +534,9 @@ Examples:
           (setf chosen seg))))
     (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) chosen
       (declare (ignore s1))
-      (+ b0 (segment-db b0 b1 bpm0 bpm1 kind curve (- seconds s0))))))
+      (if (< seconds s0)
+          (+ b0 (* (- seconds s0) (/ bpm0 60)))
+          (+ b0 (segment-db b0 b1 bpm0 bpm1 kind curve (- seconds s0)))))))
 
 (defmethod seconds->beat ((tl timeline) seconds)
   (seconds->beat (timeline-snapshot tl) seconds))
@@ -556,10 +560,7 @@ Examples:
            (tempo-segs (timeline-snapshot-tempo-segments snap)))
       (cond
         ((eq lane :meter)
-         (unless (or (and (bar-pos-p pos) (= (bar-pos-beat pos) 1))
-                     (and (integerp pos) (plusp pos)
-                          ;; Also check beat is on a bar boundary? No: integer beat 2 is mid-bar!
-                          nil))
+         (unless (and (bar-pos-p pos) (= (bar-pos-beat pos) 1))
            (error 'pattern-error :value pos
                                  :detail "meter changes must occur on a bar boundary (bar n 1)"))
          (let* ((bar-num (bar-pos-bar pos))
