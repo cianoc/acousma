@@ -134,6 +134,6 @@
   - [x] Regenerate `docs/reference/nami-patterns.md` and `docs/reference/nami-play.md` with `lisp/patterns/test.sh docs` and verify zero subsequent diff.
   - [x] Run full checks on macOS: `lisp/patterns/test.sh`, `make engine client && lisp/patterns/test.sh engine`, `lisp/patterns/test.sh docs`, `lisp/patterns/test.sh bench`.
   - [x] Commit (`docs(patterns): timelines guide and regenerated reference docs`).
-  - [ ] Run Linux check (`tools/linux-check.sh` / Linux environment) and push `patterns-p2b-timelines` for CI + Claude whole-branch review.
+  - [x] Run Linux check (`tools/linux-check.sh` + `lisp/patterns/test.sh` + `lisp/patterns/test.sh engine` in OrbStack `nami-linux`) and push `patterns-p2b-timelines` for CI + Claude whole-branch review.
 
 - [ ] Task: Phase 3 Verification & Final Gate (macOS + Linux + CI + Claude whole-branch review).
