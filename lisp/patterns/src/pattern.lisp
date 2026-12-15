@@ -343,8 +343,9 @@ when no length remains the result is silence."
 
 (defun with-cycle (p cycle)
   "Return P queried with the context's cycle replaced by CYCLE, a positive
-rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN. A phrase keeps its length.
+rational number of beats, :bar (following the context's timeline), or :free.
+P is made a pattern by TO-PATTERN. A bad CYCLE signals BAD-SPAN. A phrase
+keeps its length.
 
 Examples:
 (mapcar #'event-value (query (cycle-number) 0 8))
@@ -352,11 +353,11 @@ Examples:
 (mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
 => (0 1 2 3)"
   (let ((p (to-pattern p)))
-    (unless (eq cycle :free)
+    (unless (or (eq cycle :free) (eq cycle :bar))
       (check-time cycle)
       (unless (plusp cycle)
         (error 'bad-span :value cycle
-                         :detail "cycle length must be a positive rational or :free")))
+                         :detail "cycle length must be a positive rational, :bar, or :free")))
     (%make-pattern
      (lambda (start end ctx emit)
        (%query p start end (context-with ctx :cycle cycle) emit))

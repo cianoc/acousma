@@ -725,12 +725,15 @@ Examples:
     (keep-length
      (%make-pattern
       (lambda (start end ctx emit)
-        (%query p start end ctx
-                (lambda (ws we ps pe v)
-                  (let* ((t0 (or ws ps))
-                         (gr (if (groove-p tl-or-groove)
-                                 tl-or-groove
-                                 (groove-at tl-or-groove t0 :pass (context-pass ctx)))))
+        (let ((src (if (groove-p tl-or-groove)
+                       tl-or-groove
+                       (timeline-snapshot tl-or-groove))))
+          (%query p start end ctx
+                  (lambda (ws we ps pe v)
+                    (let* ((t0 (or ws ps))
+                           (gr (if (groove-p src)
+                                   src
+                                   (groove-at src t0 :pass (context-pass ctx)))))
                     (if (null gr)
                         (funcall emit ws we ps pe v)
                         (let* ((sub (groove-subdivision gr))
@@ -748,7 +751,7 @@ Examples:
                                    (and we (+ we dt))
                                    (+ ps dt)
                                    (+ pe dt)
-                                   nv)))))))
+                                   nv))))))))
       nil nil)
      p)))
 
@@ -806,6 +809,19 @@ Examples:
 => NIL"
   (lane-at tl :cue pos :pass pass :default default))
 
+(defun snap-cues-in (snap s e)
+  (let ((entries (cdr (assoc :cue (timeline-snapshot-lanes snap)))))
+    (if entries
+        (loop for entry in entries
+              for b = (lane-entry-pos entry)
+              when (and (<= s b) (< b e))
+                collect (cons b (lane-entry-value entry)))
+        (let ((psnap (timeline-snapshot-parent-snapshot snap))
+              (ratio (timeline-snapshot-ratio snap)))
+          (when psnap
+            (mapcar (lambda (pair) (cons (* (car pair) ratio) (cdr pair)))
+                    (snap-cues-in psnap (/ s ratio) (/ e ratio))))))))
+
 (defun cues-in (tl start end)
   "Return a list of (BEAT . CUE) pairs for all :CUE entries on TL whose beat
 lies in [START, END). Never executes any action.
@@ -817,12 +833,8 @@ Examples:
 => 1"
   (let* ((snap (timeline-snapshot tl))
          (s (snap-bar->beat snap start))
-         (e (snap-bar->beat snap end))
-         (entries (cdr (assoc :cue (timeline-snapshot-lanes snap)))))
-    (loop for entry in entries
-          for b = (lane-entry-pos entry)
-          when (and (<= s b) (< b e))
-            collect (cons b (lane-entry-value entry)))))
+         (e (snap-bar->beat snap end)))
+    (snap-cues-in snap s e)))
 
 ;;; Timeline pitch resolution
 
@@ -841,10 +853,9 @@ Examples:
          (scale-or-mode (lane-at snap :scale beat :pass pass :default nil))
          (explicit-mode (lane-at snap :mode beat :pass pass :default nil))
          (mode (or explicit-mode (and (nami-scales:mode-p scale-or-mode) scale-or-mode)))
-         (scale (cond
-                  ((nami-scales:scale-p scale-or-mode) scale-or-mode)
-                  ((nami-scales:mode-p scale-or-mode) (nami-scales:mode-scale scale-or-mode))
-                  (t nil)))
+         (scale (if (nami-scales:mode-p scale-or-mode)
+                    (nami-scales:mode-scale scale-or-mode)
+                    scale-or-mode))
          (harmony (lane-at snap :harmony beat :pass pass :default nil))
          (transpose (lane-at snap :transpose beat :pass pass :default 0)))
     (nami-scales:make-pitch-env :scale scale :mode mode :harmony harmony :transpose transpose)))
@@ -858,3 +869,49 @@ Examples:
 (resolve-pitch-at (make-timeline) (bar 1) :a4)
 => 440.0d0"
   (nami-scales:resolve-pitch pitch (pitch-env-at tl pos :pass pass)))
+
+;;; Context integration: with-timeline & lane
+
+(defun with-timeline (tl p &key (cycle :bar))
+  "Return P queried with TL's immutable TIMELINE-SNAPSHOT bound in the query
+context. Each query captures a fresh snapshot at query start. CYCLE defaults
+to :BAR (unless the outer context already has :FREE). A phrase keeps its length.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :meter (bar 2) (meter '(7 8)))
+  (mapcar #'event-whole-end (query (with-timeline tl (pure :x)) 0 15/2)))
+=> (4 15/2)"
+  (let ((p (to-pattern p)))
+    (%make-pattern
+     (lambda (start end ctx emit)
+       (let* ((snap (timeline-snapshot tl))
+              (c (if (eq (context-cycle ctx) :free) :free cycle))
+              (nctx (context-with ctx :timeline snap :cycle c)))
+         (%query p start end nctx emit)))
+     (length-meta (pattern-length p)) (pattern-ordered p))))
+
+(defun lane (name &key (default nil default-p))
+  "Return a continuous pattern reading lane NAME from the query context's
+timeline at each sample time. Signals TIMELINE-ERROR when queried without a
+timeline, or when NAME is unset and no DEFAULT is given.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :intensity 0 0 :kind :ramp :curve :linear)
+  (timeline-set tl :intensity 4 1)
+  (mapcar #'event-value (query (with-timeline tl (segment 2 (lane :intensity))) 0 4)))
+=> (1/4 3/4)"
+  (unless (keywordp name)
+    (error 'pattern-error :value name :detail (format nil "lane name must be a keyword, got ~S" name)))
+  (continuous
+   (lambda (ctx time)
+     (let ((tl (context-timeline ctx)))
+       (unless tl
+         (error 'timeline-error
+                :timeline nil
+                :lane name
+                :detail (format nil "lane ~S queried with no timeline in context" name)))
+       (if default-p
+           (lane-at tl name time :pass (context-pass ctx) :default default)
+           (lane-at tl name time :pass (context-pass ctx)))))))

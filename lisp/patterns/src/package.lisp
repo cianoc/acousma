@@ -13,7 +13,7 @@
    ;; time and context
    #:check-time
    #:make-context #:context-cycle #:context-seed #:context-pass #:context-loop
-   #:context-salt #:context-with
+   #:context-salt #:context-timeline #:context-with
    #:cycle-of #:cycle-start #:cycle-end #:map-cycles
    ;; meters, talas and nadai
    #:make-meter #:meter #:meter-p #:meter-numerator #:meter-denominator
@@ -42,6 +42,7 @@
    #:groove-velocities #:groove-at #:apply-groove
    #:make-cue #:cue-p #:cue-name #:cue-action #:cue-data #:cue-at #:cues-in
    #:pitch-env-at #:resolve-pitch-at
+   #:with-timeline #:lane
    ;; values
    #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
    #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values

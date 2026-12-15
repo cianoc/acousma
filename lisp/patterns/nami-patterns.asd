@@ -48,6 +48,7 @@
                (:file "timeline-tests")
                (:file "lane-tests")
                (:file "timeline-features-tests")
+               (:file "context-timeline-tests")
                (:file "values-tests")
                (:file "pattern-tests")
                (:file "join-tests")

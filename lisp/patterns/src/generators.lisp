@@ -188,25 +188,42 @@ checkpoints of each full pass, and the start state of each trimmed pass."
 
 ;;; Runs and passes
 
+(defun same-timeline-p (a b)
+  (cond
+    ((and (null a) (null b)) t)
+    ((or (null a) (null b)) nil)
+    (t (and (eq (timeline-snapshot-id a) (timeline-snapshot-id b))
+            (eql (timeline-snapshot-version a) (timeline-snapshot-version b))
+            (same-timeline-p (timeline-snapshot-parent-snapshot a)
+                             (timeline-snapshot-parent-snapshot b))))))
+
+(defun timeline-key (snap)
+  (when snap
+    (list* (timeline-snapshot-id snap)
+           (timeline-snapshot-version snap)
+           (timeline-key (timeline-snapshot-parent-snapshot snap)))))
+
 (defun same-run-p (run ctx)
   (let ((rc (unfold-run-ctx run))
         (loop (context-loop ctx)))
     (and (eql (context-seed rc) (context-seed ctx))
          (eql (context-cycle rc) (context-cycle ctx))
          (eql (context-salt rc) (context-salt ctx))
+         (same-timeline-p (context-timeline rc) (context-timeline ctx))
          (let ((rl (context-loop rc)))
            (if rl
                (and loop (eql (car rl) (car loop)) (eql (cdr rl) (cdr loop)))
                (null loop))))))
 
 (defun find-run (u ctx)
-  "The run for CTX's seed, cycle, loop and salt. The last run is checked slot
-by slot first, so a warm query conses no key."
+  "The run for CTX's seed, cycle, loop, salt and timeline. The last run is
+checked slot by slot first, so a warm query conses no key."
   (let ((last (unfolding-last-run u)))
     (if (and last (same-run-p last ctx))
         last
         (let* ((key (list (context-seed ctx) (context-cycle ctx)
-                          (context-loop ctx) (context-salt ctx)))
+                          (context-loop ctx) (context-salt ctx)
+                          (timeline-key (context-timeline ctx))))
                (run (or (gethash key (unfolding-runs u))
                         (setf (gethash key (unfolding-runs u)) (new-run u ctx)))))
           (setf (unfolding-last-run u) run)))))

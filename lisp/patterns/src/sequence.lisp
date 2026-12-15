@@ -128,12 +128,27 @@ Examples:
                  (lambda (n s e)
                    (let* ((i (mod n k))
                           (m (floor (- n i) k))
-                          (shift (- (cycle-start ctx n) (cycle-start ctx m))))
-                     (%query (svref children i) (- s shift) (- e shift) ctx
-                             (lambda (ws we ps pe v)
-                               (funcall emit
-                                        (and ws (+ ws shift)) (and we (+ we shift))
-                                        (+ ps shift) (+ pe shift) v)))))
+                          (ns (cycle-start ctx n))
+                          (ne (cycle-end ctx n))
+                          (ms (cycle-start ctx m))
+                          (me (cycle-end ctx m))
+                          (len-n (- ne ns))
+                          (len-m (- me ms)))
+                     (if (= len-n len-m)
+                         (let ((shift (- ns ms)))
+                           (%query (svref children i) (- s shift) (- e shift) ctx
+                                   (lambda (ws we ps pe v)
+                                     (funcall emit
+                                              (and ws (+ ws shift)) (and we (+ we shift))
+                                              (+ ps shift) (+ pe shift) v))))
+                         (let ((scale (/ len-n len-m)))
+                           (flet ((to-n (t-m) (+ ns (* (- t-m ms) scale)))
+                                  (to-m (t-n) (+ ms (/ (- t-n ns) scale))))
+                             (%query (svref children i) (to-m s) (to-m e) ctx
+                                     (lambda (ws we ps pe v)
+                                       (funcall emit
+                                                (and ws (to-n ws)) (and we (to-n we))
+                                                (to-n ps) (to-n pe) v))))))))
                  ctx start end))
               nil
               (every #'pattern-ordered children))))))
