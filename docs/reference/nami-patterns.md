@@ -540,9 +540,9 @@ Examples:
 `(&rest ps)`
 
 Return the patterns PS one per cycle, in turn (Tidal's slowcat). In cycle
-n, child i = n mod k plays its cycle m = floor((n - i) / k), shifted so that
-its cycle m lands on cycle n. With no arguments the result is silence; with
-one, that pattern.
+n (numbered from 0), child i = n mod k plays its cycle m = floor((n - i) / k),
+shifted so that its cycle m lands on cycle n. With no arguments the result is
+silence; with one, that pattern.
 
 Examples:
 
@@ -589,13 +589,17 @@ Examples:
 
 ### chunk
 
-`(n fn p)`
+`(n fn p &key over)`
 
-Return P with FN applied, in cycle c, to the (mod c N)-th of N equal parts
-of the cycle, from 0, chosen by whole start. N must be a positive integer,
-else PATTERN-ERROR is signalled. FN is called once, with P (a phrase without
-its length, so FN works cycle by cycle), and its result is made a pattern by
-TO-PATTERN; a phrase keeps its length.
+Return P with FN applied, in cycle c (numbered from 0), to the (mod c N)-th
+of N equal parts of the cycle, chosen by whole start. N must be a positive
+integer, else PATTERN-ERROR is signalled. FN is called once, with P (a phrase
+without its length, so FN works cycle by cycle), and its result is made a
+pattern by TO-PATTERN. With OVER, a positive rational number of beats, each
+OVER-beat span j from beat 0 applies FN to its (mod j N)-th part instead. On a
+phrase of length L without OVER, the phrase plays once per step, yielding a
+phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
+place and keeps length L.
 
 Examples:
 
@@ -678,6 +682,21 @@ Examples:
 => 2
 ```
 
+### context-salt
+
+`(instance)`
+
+The context's integer salt (for example a player's :salt); 0 by default.
+
+Examples:
+
+```lisp
+(context-salt (make-context))
+=> 0
+(context-salt (make-context :salt 3))
+=> 3
+```
+
 ### context-seed
 
 `(instance)`
@@ -695,7 +714,7 @@ Examples:
 
 ### context-with
 
-`(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)))`
+`(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)) (salt (context-salt ctx)))`
 
 Return a copy of CTX with the given slots changed. Slots not given keep
 their value in CTX; the new values are checked as by MAKE-CONTEXT.
@@ -739,7 +758,7 @@ Examples:
 
 `(ctx n)`
 
-Return the end, in beats, of cycle N, an integer, in CTX.
+Return the end, in beats, of cycle N, an integer (numbered from 0), in CTX.
 
 Examples:
 
@@ -753,7 +772,7 @@ Examples:
 `nil`
 
 Return a pattern with one event per cycle whose value is the cycle's
-integer number, and whose whole is the cycle.
+integer number (numbered from 0), and whose whole is the cycle.
 
 Examples:
 
@@ -767,7 +786,7 @@ Examples:
 `(ctx time)`
 
 Return the integer index of the cycle of CTX containing TIME, a rational.
-Signal NO-CYCLE when the cycle of CTX is :free.
+Cycles are numbered from 0. Signal NO-CYCLE when the cycle of CTX is :free.
 
 Examples:
 
@@ -782,7 +801,7 @@ Examples:
 
 `(ctx n)`
 
-Return the start, in beats, of cycle N, an integer, in CTX.
+Return the start, in beats, of cycle N, an integer (numbered from 0), in CTX.
 
 Examples:
 
@@ -935,11 +954,11 @@ Examples:
 
 `(n fn p &key (offset 0))`
 
-Return P with FN applied to it in the cycles c where (mod (- c OFFSET) N)
-is 0. FN is called once, with P (a phrase without its length, so FN works
-cycle by cycle), and its result is made a pattern by TO-PATTERN; a phrase
-keeps its length. N must be a positive integer and OFFSET an integer, else
-PATTERN-ERROR is signalled.
+Return P with FN applied to it in the cycles c (numbered from 0) where
+(mod (- c OFFSET) N) is 0. FN is called once, with P (a phrase without its
+length, so FN works cycle by cycle), and its result is made a pattern by
+TO-PATTERN; a phrase keeps its length. N must be a positive integer and OFFSET
+an integer, else PATTERN-ERROR is signalled.
 
 Examples:
 
@@ -1102,14 +1121,15 @@ Examples:
 
 ### iter
 
-`(n p)`
+`(n p &key over)`
 
-Return P with cycle c starting (mod c N)/N of a cycle later in the
-pattern. N must be a positive integer, else PATTERN-ERROR is signalled. Cycle
-c plays source cycle c, shifted: it shows the source from (mod c N)/N of a
-cycle into cycle c, and so on into cycle c+1. For a pattern that varies by
-cycle this differs from Tidal's slowcat-based code, which steps through source
-cycles N times more slowly; it matches Tidal's documentation of iter.
+Return P with cycle c (numbered from 0) starting (mod c N)/N of a cycle
+later in the pattern. N must be a positive integer, else PATTERN-ERROR is
+signalled. With OVER, a positive rational number of beats, each OVER-beat span
+j from beat 0 shifts by (mod j N)/N of OVER instead. On a phrase of length L
+without OVER, the phrase plays once per step with wrapping rotation, yielding
+a phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
+place and keeps length L.
 
 Examples:
 
@@ -1120,10 +1140,10 @@ Examples:
 
 ### iter-back
 
-`(n p)`
+`(n p &key over)`
 
-Return P like ITER, but with cycle c starting (mod c N)/N of a cycle
-earlier. N is as for ITER.
+Return P like ITER, but with cycle c (numbered from 0) starting (mod c N)/N
+earlier. N and OVER are as for ITER.
 
 Examples:
 
@@ -1148,12 +1168,16 @@ Examples:
 
 ### linger
 
-`(fraction p)`
+`(fraction p &key over)`
 
 Return P with the first FRACTION of each cycle repeated to fill it; a
 negative FRACTION takes the last |FRACTION| of the cycle instead. FRACTION is
-a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. A whole
-that reaches past the repeated part keeps its extent.
+a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. With OVER,
+a positive rational number of beats, each OVER-beat span from beat 0 is
+lingered instead. On a phrase of length L without OVER, [0, L) is lingered
+whole keeping length L; with OVER (a divisor of L), each OVER-beat span is
+lingered in place keeping length L. A whole that reaches past the repeated part
+keeps its extent.
 
 Examples:
 
@@ -1184,13 +1208,13 @@ Examples:
 
 ### make-context
 
-`(&key (cycle 4) (seed 0) (pass 0) loop)`
+`(&key (cycle 4) (seed 0) (pass 0) loop (salt 0))`
 
 Return a query context. CYCLE is a positive rational number of beats or
 :free, SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
-(start . end) with start < end. The defaults are a 4-beat cycle, seed 0,
-pass 0 and no loop. A bad argument signals BAD-SPAN or PATTERN-ERROR; a float
-cycle signals TIME-NOT-RATIONAL.
+(start . end) with start < end, and SALT an integer (default 0). The defaults
+are a 4-beat cycle, seed 0, pass 0, no loop and salt 0. A bad argument signals
+BAD-SPAN or PATTERN-ERROR; a float cycle signals TIME-NOT-RATIONAL.
 
 Examples:
 
@@ -1245,8 +1269,8 @@ Examples:
 `(fn ctx start end)`
 
 Call (FN n s e) for each cycle piece of [START, END) in CTX, in order. N is
-the cycle's index; S and E are the piece's bounds, the part of the cycle
-inside the span. START and END must be rationals. Return nil.
+the cycle's index (numbered from 0); S and E are the piece's bounds, the part
+of the cycle inside the span. START and END must be rationals. Return nil.
 
 Examples:
 
@@ -1393,14 +1417,15 @@ Examples:
 
 ### palindrome
 
-`(p)`
+`(p &key over)`
 
 Return the phrase P followed by (rev P), the whole phrase backwards, as a
-phrase of twice the length. An endless P plays P in even cycles and (rev P)
-in odd ones. Cycle c plays source cycle c, so a pattern that varies by cycle
-plays its own cycles in order. For such patterns this differs from Tidal's
-slowcat-based code, which plays source cycle (floor c 2) in both; it matches
-Tidal's documentation of palindrome and Strudel's palindrome.
+phrase of twice the length; with OVER (a divisor of the phrase's length), even
+OVER-beat spans play P and odd ones reverse in place, keeping the phrase's
+length. An endless P plays P in even cycles (numbered from 0) and (rev P) in
+odd ones, or alternates per OVER-beat span from beat 0 when OVER is given.
+Cycle c plays source cycle c, so a pattern that varies by cycle plays its own
+cycles in order.
 
 Examples:
 
@@ -1699,12 +1724,14 @@ Examples:
 
 ### rand-at
 
-`(seed pass time salt)`
+`(seed pass time salt &optional (context-salt 0))`
 
-Return a double-float in [0, 1), a pure hash of the integers SEED, PASS and
-SALT and the rational TIME. A negative integer counts as its two's
-complement. A TIME that is not a rational signals TIME-NOT-RATIONAL. This is
-the source of every random value in the library.
+Return a double-float in [0, 1), a pure hash of the integers SEED, PASS,
+SALT, optional CONTEXT-SALT (default 0), and the rational TIME. A nonzero
+CONTEXT-SALT is mixed as an independent step so (context-salt 1, salt 0) differs
+from (context-salt 0, salt 1), while 0 leaves the hash unchanged. A negative
+integer counts as its two's complement. A TIME that is not a rational signals
+TIME-NOT-RATIONAL. This is the source of every random value in the library.
 
 Examples:
 
@@ -1778,13 +1805,13 @@ Examples:
 
 `(p &key over)`
 
-Return P played backwards. A phrase is reversed whole: its wholes and parts
-are mirrored about the middle of the phrase, and it keeps its length. An
-endless pattern has each cycle reversed, mirrored about the middle of the
-cycle; with OVER, a positive rational number of beats, each OVER-beat span
-from beat 0 is reversed instead. The result of an endless pattern is endless.
-OVER with a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a
-float OVER TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
+Return P played backwards. A phrase is reversed whole and keeps its length;
+with OVER, a positive rational number of beats dividing the phrase's length,
+each OVER-beat span from beat 0 is reversed in place instead. An endless
+pattern has each cycle reversed, mirrored about the middle of the cycle; with
+OVER, each OVER-beat span from beat 0 is reversed instead. A non-divisor OVER on
+a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a float OVER
+TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
 Examples:
 
@@ -1800,7 +1827,9 @@ Examples:
 => (2 1 4 3)
 (mapcar #'event-value (query (rev (slow 2 (seq 1 2 3 4)) :over 8) 0 8))
 => (4 3 2 1)
-(handler-case (rev (phrase (seq 1 2) 4) :over 2)
+(mapcar #'event-value (query (rev (phrase (seq 1 2 3 4) 4) :over 2) 0 4))
+=> (2 1 4 3)
+(handler-case (rev (phrase (seq 1 2) 4) :over 3)
   (pattern-error () :signalled))
 => :SIGNALLED
 ```
@@ -1935,12 +1964,11 @@ Examples:
 
 `(x fn p &key (salt 0) repeat-each-pass)`
 
-Return P with FN applied to whole cycles: cycle n plays (FN P) when
-(rand-at seed pass t SALT) at its start t is below X, and P otherwise. FN is
-called once, with P (a phrase without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
-length. With
-REPEAT-EACH-PASS every pass chooses as pass 0 does.
+Return P with FN applied to whole cycles: cycle n (numbered from 0) plays
+(FN P) when (rand-at seed pass t SALT) at its start t is below X, and P
+otherwise. FN is called once, with P (a phrase without its length, so FN works
+cycle by cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps
+its length. With REPEAT-EACH-PASS every pass chooses as pass 0 does.
 
 Examples:
 
@@ -2066,22 +2094,57 @@ Examples:
 
 `(amount n p)`
 
-Return P with the events in the second half of each of N equal slices of
-the cycle moved later by AMOUNT, a fraction of a slice (a rational or a
-pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
-an Nth of the context's cycle, whatever its length. N must be a positive
-integer. A moved event can start in the next slice, and the moved copy of the
-last event of the previous cycle can appear at the start of the span. A
-phrase keeps its length, an event moved past its end cut there, unless
-AMOUNT is a pattern: then the result is endless.
+Return P with time warped within each of N equal subdivisions of the cycle
+using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
+(sampled at each subdivision start): 0 is straight, 1/3 puts the offbeat at
+2/3 of the subdivision (triplet feel), and 1/2 puts it at 3/4. Both start and
+end of every event's whole and part pass through the warp, so swung notes keep
+no gaps and no overlaps. N must be a positive integer. A phrase keeps its
+length unless AMOUNT is a pattern, in which case the result is endless.
+
+Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
+subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision
+slot (twice Tidal's unit).
 
 Examples:
 
 ```lisp
-(mapcar #'event-whole-start
-        (remove-if-not #'event-onset-p
-                       (query (swing-by 1/3 4 (seq 1 2 3 4 5 6 7 8)) 0 4)))
-=> (0 5/6 1 11/6 2 17/6 3 23/6)
+(query (swing-by 1/3 4 (fast 2 (seq 60 62 64 67))) 0 2)
+=> (#<EVENT 60 whole [0, 2/3) part [0, 2/3)> #<EVENT 62 whole [2/3, 1) part [2/3, 1)> #<EVENT 64 whole [1, 5/3) part [1, 5/3)> #<EVENT 67 whole [5/3, 2) part [5/3, 2)>)
+```
+
+### swing-unwarp
+
+`(amount subdivision time)`
+
+Return the unwarped time corresponding to warped TIME under SWING-WARP with
+swing AMOUNT (in [0, 1)) and SUBDIVISION.
+
+Examples:
+
+```lisp
+(swing-unwarp 1/3 1 2/3)
+=> 1/2
+(swing-unwarp 1/2 1 3/4)
+=> 1/2
+```
+
+### swing-warp
+
+`(amount subdivision time)`
+
+Warp TIME within each SUBDIVISION-beat grid starting at 0 by swing AMOUNT
+(an exact rational in [0, 1)). The first half of each subdivision is stretched
+and the second half compressed so the midpoint moves to (1 + AMOUNT)/2 of
+SUBDIVISION, while subdivision boundaries stay fixed.
+
+Examples:
+
+```lisp
+(swing-warp 1/3 1 1/2)
+=> 2/3
+(swing-warp 1/2 1 1/2)
+=> 3/4
 ```
 
 ### then
@@ -2387,10 +2450,10 @@ Examples:
 
 `(pred fn p)`
 
-Return P with FN applied to it in the cycles c where (PRED c) is true. PRED
-takes the cycle number, an integer. FN is called once, with P (a phrase
-without its length, so FN works cycle by cycle), and its result is made a
-pattern by TO-PATTERN; a phrase keeps its length.
+Return P with FN applied to it in the cycles c (numbered from 0) where
+(PRED c) is true. PRED takes the cycle number, an integer. FN is called once,
+with P (a phrase without its length, so FN works cycle by cycle), and its
+result is made a pattern by TO-PATTERN; a phrase keeps its length.
 
 Examples:
 
@@ -2403,11 +2466,11 @@ Examples:
 
 `(a b fn p)`
 
-Return P with FN applied to it in the cycles c where (mod c A) >= B. A
-must be a positive integer and B an integer, else PATTERN-ERROR is signalled.
-FN is called once, with P (a phrase without its length, so FN works cycle by
-cycle), and its result is made a pattern by TO-PATTERN; a phrase keeps its
-length.
+Return P with FN applied to it in the cycles c (numbered from 0) where
+(mod c A) >= B. A must be a positive integer and B an integer, else
+PATTERN-ERROR is signalled. FN is called once, with P (a phrase without its
+length, so FN works cycle by cycle), and its result is made a pattern by
+TO-PATTERN; a phrase keeps its length.
 
 Examples:
 

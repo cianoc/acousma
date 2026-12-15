@@ -209,6 +209,23 @@ Examples:
 => :SIGNALLED
 ```
 
+### new-session-seed
+
+`nil`
+
+Draws a fresh 64-bit random seed from (MAKE-RANDOM-STATE T), sets it as the
+session seed (and on the engine server via NAMI:SET-RANDOM-SEED when booted and
+available), logs "session seed: N", and returns N.
+
+Examples:
+
+```lisp
+(let ((engine:*server* nil) (nami-play::*session-seed* 0))
+  (let ((n (with-output-to-string (*standard-output*) (new-session-seed))))
+    (not (null (search "session seed:" n)))))
+=> T
+```
+
 ### next-boundary
 
 `(beat)`
@@ -260,13 +277,17 @@ Examples:
 
 ### play-pattern
 
-`(name pattern &key (seed 0) (from-start :default) pitch-env)`
+`(name pattern &key (seed (session-seed)) (salt 0) (from-start :default) pitch-env)`
 
 Plays PATTERN as player NAME, from the first cycle boundary (a multiple of
 +CYCLE+ beats) not yet sent; a player already named NAME is replaced there,
 so no onset is played by both versions. SEED is the integer seed of the
-pattern's random choices. The scheduler starts on the engine client's current
-server if it is not running; with no server, PLAY-ERROR is signalled. A
+pattern's random choices, defaulting to (SESSION-SEED). SALT is an integer
+player salt (default 0) mixed independently into every random function's own
+salt. Players sharing a seed share random choices unless separated by a
+different SEED or SALT; player names never affect randomness. The scheduler
+starts on the engine client's current server if it is not running; with no
+server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
 beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. The
 scheduler keeps the server it started on: after the engine client boots
@@ -388,7 +409,7 @@ Examples:
 
 ### render-pattern
 
-`(pattern path &key beats (bpm 120) (tail 1) (seed 0) (sample-rate 48000) (format :f32) pitch-env)`
+`(pattern path &key beats (bpm 120) (tail 1) (seed (session-seed)) (salt 0) (sample-rate 48000) (format :f32) pitch-env)`
 
 Renders PATTERN from beat 0 to beat BEATS to the WAV file PATH through the
 engine's offline path (a :null engine that renders faster than real time).
@@ -399,7 +420,9 @@ TIME-NOT-RATIONAL, before the engine starts); BEATS and BPM are positive and
 TAIL not negative. A missing or non-positive BEATS or a negative TAIL signals
 PLAY-ERROR, and a non-positive BPM signals PATTERN-ERROR (PLAY-ERROR is a kind
 of PATTERN-ERROR, so handling PLAY-ERROR does not catch it). SEED is the
-integer seed of the pattern's random choices, PITCH-ENV the pitch environment
+integer seed of the pattern's random choices (defaulting to (SESSION-SEED)),
+SALT an integer player salt (default 0) mixed independently into every random
+function's own salt, PITCH-ENV the pitch environment
 its symbolic pitches resolve against (see PLAY-PATTERN), SAMPLE-RATE the file's rate in Hz
 and FORMAT the engine's sample format, :F32 or :F64. The duration is computed
 exactly, and becomes frames only as the engine rounds it.
@@ -481,6 +504,22 @@ Examples:
 => 1
 (seconds->beat (make-transport :bpm 60) 5/2)
 => 5/2
+```
+
+### session-seed
+
+`nil`
+
+Returns the current session random seed, an (unsigned-byte 64).
+When an engine server is booted and NAMI:SERVER-SEED is available, reads the
+server's global seed; otherwise returns the Lisp session seed (default 0).
+
+Examples:
+
+```lisp
+(let ((engine:*server* nil) (nami-play::*session-seed* 0))
+  (session-seed))
+=> 0
 ```
 
 ### set-transport-bpm

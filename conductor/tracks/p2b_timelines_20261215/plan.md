@@ -8,44 +8,44 @@
 ## Phase 1: Spec Alignment, P2b Core Decisions & Timeline API Gate
 
 ### Task 1: Spec & design updates + Swing time warp (`swing-warp`, `swing-unwarp`, `swing-by`)
-- [ ] Task: Spec & design updates + Swing time warp (`swing-warp`, `swing-unwarp`, `swing-by`)
-  - [ ] Apply approved Swing wording to `docs/spec.md` and approved P2b wording (`:over`, 0-based cycles / 1-based bars & beats, Swing pointer/examples, session seed/salt, `:pitch-env` note) to `docs/superpowers/specs/2026-12-05-patterns-design.md`.
-  - [ ] Write failing tests in `lisp/patterns/tests/transform-tests.lisp` for `swing-warp`, `swing-unwarp`, and updated `swing-by`:
+- [x] Task: Spec & design updates + Swing time warp (`swing-warp`, `swing-unwarp`, `swing-by`) (`4dd1daf`)
+  - [x] Apply approved Swing wording to `docs/spec.md` and approved P2b wording (`:over`, 0-based cycles / 1-based bars & beats, Swing pointer/examples, session seed/salt, `:pitch-env` note) to `docs/superpowers/specs/2026-12-05-patterns-design.md`.
+  - [x] Write failing tests in `lisp/patterns/tests/transform-tests.lisp` for `swing-warp`, `swing-unwarp`, and updated `swing-by`:
     - `(swing-by 1/3 4 (fast 2 (seq 60 62 64 67)))` → 60 over `[0, 2/3)`, 62 over `[2/3, 1)` (4-beat cycle);
     - note spanning both halves of a subdivision;
     - query windows cutting a subdivision part-way match whole-subdivision query (split consistency);
     - amounts `0`, `1/3`, `1/2`; negative time; patterned `amount`; invalid amounts (`< 0`, `>= 1`, float → `bad-span`/`time-not-rational`).
-  - [ ] Implement `swing-warp`, `swing-unwarp`, and warp-based `swing-by` in `lisp/patterns/src/transform.lisp`, exporting `swing-warp` and `swing-unwarp` with docstrings/examples (documenting difference from Tidal's `swingBy`).
-  - [ ] Run `lisp/patterns/test.sh` and commit (`feat(patterns): swing time warp and P2b spec wording`).
+  - [x] Implement `swing-warp`, `swing-unwarp`, and warp-based `swing-by` in `lisp/patterns/src/transform.lisp`, exporting `swing-warp` and `swing-unwarp` with docstrings/examples (documenting difference from Tidal's `swingBy`).
+  - [x] Run `lisp/patterns/test.sh` and commit (`feat(patterns): swing time warp and P2b spec wording`).
 
 ### Task 2: `:over` on cycle-dividing functions + 0-based cycle docstrings
-- [ ] Task: `:over` on cycle-dividing functions + 0-based cycle docstrings
-  - [ ] Write failing tests in `lisp/patterns/tests/transform-tests.lisp` and `lisp/patterns/tests/length-tests.lisp` for:
+- [x] Task: `:over` on cycle-dividing functions + 0-based cycle docstrings (`4510f2e`)
+  - [x] Write failing tests in `lisp/patterns/tests/transform-tests.lisp` and `lisp/patterns/tests/length-tests.lisp` for:
     - `:over` on `rev`, `linger`, `iter`, `iter-back`, `chunk`, `palindrome` (endless patterns, phrases with default span, phrases with `:over` splitting in place keeping length, non-multiple `:over` on phrase → `pattern-error`, invalid `:over` → `bad-span`/`time-not-rational`);
     - phrase default span length `n * L` for `iter`, `iter-back`, `chunk` (`2 * L` for `palindrome`), with `iter`/`iter-back` wrapping within `[0, L)`;
     - split consistency and zero-width queries across all six functions.
-  - [ ] Implement `:over` and updated phrase behaviour in `lisp/patterns/src/transform.lisp`.
-  - [ ] Update docstrings of every cycle-counting export (`cycle-of`, `cycle-start`, `cycle-end`, `map-cycles`, `cycle-number`, `cat`, `every-n`, `when-cycle`, `whenmod`, `some-cycles-by`, `iter`, `iter-back`, `chunk`, `palindrome`) to state cycles count from 0.
-  - [ ] Run `lisp/patterns/test.sh` and commit (`feat(patterns): :over on cycle-dividing functions and 0-based cycle docs`).
+  - [x] Implement `:over` and updated phrase behaviour in `lisp/patterns/src/transform.lisp`.
+  - [x] Update docstrings of every cycle-counting export (`cycle-of`, `cycle-start`, `cycle-end`, `map-cycles`, `cycle-number`, `cat`, `every-n`, `when-cycle`, `whenmod`, `some-cycles-by`, `iter`, `iter-back`, `chunk`, `palindrome`) to state cycles count from 0.
+  - [x] Run `lisp/patterns/test.sh` and commit (`feat(patterns): :over on cycle-dividing functions and 0-based cycle docs`).
 
 ### Task 3: Context `:salt` & Session Seed (`nami-patterns` + `nami-play`)
-- [ ] Task: Context `:salt` & Session Seed (`nami-patterns` + `nami-play`)
-  - [ ] Write failing tests in `lisp/patterns/tests/random-tests.lisp`, `lisp/patterns/tests/generator-tests.lisp`, and `lisp/patterns/play/tests/players-tests.lisp` / `notes-tests.lisp`:
+- [x] Task: Context `:salt` & Session Seed (`nami-patterns` + `nami-play`) (`13972e8`)
+  - [x] Write failing tests in `lisp/patterns/tests/random-tests.lisp`, `lisp/patterns/tests/generator-tests.lisp`, and `lisp/patterns/play/tests/players-tests.lisp` / `notes-tests.lisp`:
     - `context-salt` default 0, non-integer → `pattern-error`;
     - `salt = 0` keeps all existing random outputs identical;
     - player salt 1 + fn salt 0 differs from player salt 0 + fn salt 1;
     - two players with same seed & equal salts match; different salts differ; fn `:salt` still separates streams within one player; generators (`walk`, `markov`, `unfold`) respect `context-salt`;
     - `session-seed` defaults to 0 (and reads mocked `server-seed` when present); `new-session-seed` returns u64, logs `session seed: N`, updates default `:seed` for `play-pattern` and `render-pattern`; explicit `:seed` still wins.
-  - [ ] Implement `context-salt` in `src/time.lisp`, salt mixing in `src/random.lisp`, and cache-key/hash updates in `src/generators.lisp`.
-  - [ ] Implement `session-seed`, `new-session-seed`, default `:seed`, and `:salt` in `nami-play` (`play/package.lisp`, `play/api.lisp`, `play/render.lisp`).
-  - [ ] Run `lisp/patterns/test.sh` and commit (`feat(patterns,play): player :salt and session seed`).
+  - [x] Implement `context-salt` in `src/time.lisp`, salt mixing in `src/random.lisp`, and cache-key/hash updates in `src/generators.lisp`.
+  - [x] Implement `session-seed`, `new-session-seed`, default `:seed`, and `:salt` in `nami-play` (`play/package.lisp`, `play/api.lisp`, `play/render.lisp`).
+  - [x] Run `lisp/patterns/test.sh` and commit (`feat(patterns,play): player :salt and session seed`).
 
 ### Task 3b: Timeline API & Design-Doc Wording Approval Gate (before Phase 2)
 - [ ] Task: Propose timeline API and design-doc wording to Cian and wait for approval before Task 4
   - [ ] Present the proposed timeline API (names, signatures, and semantics for meters, talas, timelines, lanes, loops, `ctx`, `with-swing`, `derive-timeline`, and how `seq`/`cat`/`steps` divide a bar whose length changes, e.g. 4/4 then 7/8) together with any design-doc wording.
   - [ ] Obtain Cian's approval before starting Phase 2 (Task 4).
 
-- [ ] Task: Phase 1 Verification & Checkpoint (run `lisp/patterns/test.sh`, `test.sh docs`, `test.sh bench`; confirm benchmark targets hold).
+- [x] Task: Phase 1 Verification & Checkpoint (run `lisp/patterns/test.sh`, `test.sh docs`, `test.sh bench`; confirm benchmark targets hold).
 
 ---
 
