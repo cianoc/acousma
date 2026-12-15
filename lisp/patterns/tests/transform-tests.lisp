@@ -82,10 +82,70 @@
   (is equal '(:a :b :z :z) (tvals (within 1/2 1 #'to-z (abcd)) 0 1))
   (is equal '(:z :z :c :d) (tvals (within 0 1/2 #'to-z (abcd)) 0 1)))
 
+(define-test swing-warp-and-unwarp
+  :parent nami-patterns/tests
+  (dolist (amt '(0 1/3 1/2))
+    (dolist (sub '(1/4 1 7/8))
+      (dolist (x (list (- (* 2 sub)) (- (/ sub 4)) 0 (/ sub 4) (/ sub 2)
+                       (* 3/4 sub) sub (* 5/4 sub)))
+        (let ((w (swing-warp amt sub x)))
+          (is eql x (swing-unwarp amt sub w))
+          (true (rationalp w))))))
+  ;; Boundaries stay fixed; midpoint moves to (1+s)/2 * sub.
+  (is eql 0 (swing-warp 1/3 1 0))
+  (is eql 2/3 (swing-warp 1/3 1 1/2))
+  (is eql 1 (swing-warp 1/3 1 1))
+  (is eql 3/4 (swing-warp 1/2 1 1/2))
+  (is eql 1/2 (swing-warp 0 1 1/2))
+  (is eql -1/3 (swing-warp 1/3 1 -1/2))
+  ;; Invalid arguments
+  (fail (swing-warp -1/4 1 0) 'bad-span)
+  (fail (swing-warp 1 1 0) 'bad-span)
+  (fail (swing-warp 1.5 1 0) 'time-not-rational)
+  (fail (swing-warp 0.5 1 0) 'time-not-rational)
+  (fail (swing-warp 1/3 0 0) 'bad-span)
+  (fail (swing-warp 1/3 -1 0) 'bad-span)
+  (fail (swing-warp 1/3 0.5 0) 'time-not-rational)
+  (fail (swing-unwarp 1 1 0) 'bad-span)
+  (fail (swing-unwarp 1/3 0 0) 'bad-span))
+
 (define-test swing-by
   :parent nami-patterns/tests
-  (is equal '((-1/24 1/12 0 1/12 :x) (0 1/8 0 1/8 :x) (5/24 1/3 5/24 1/4 :x))
-      (evs (swing-by 1/3 4 (fast 8 :x)) 0 1/4)))
+  ;; Approved example: 4-beat cycle, 4 subdivisions -> sub = 1 beat.
+  (is evs= '((0 2/3 0 2/3 60) (2/3 1 2/3 1 62)
+             (1 5/3 1 5/3 64) (5/3 2 5/3 2 67))
+      (evs (swing-by 1/3 4 (fast 2 (seq 60 62 64 67))) 0 2 :cycle 4))
+  ;; Note spanning both halves of a subdivision: [1/4, 3/4) -> [1/3, 5/6)
+  (let ((p (swing-by 1/3 1 (timecat 1/4 silence 1/2 :x 1/4 silence))))
+    (is evs= '((1/3 5/6 1/3 5/6 :x)) (evs p 0 1 :cycle 1)))
+  ;; Split consistency across partial-subdivision queries
+  (let ((p (swing-by 1/3 4 (fast 2 (seq 60 62 64 67)))))
+    (is evs= (evs p 0 4 :cycle 4)
+        (defragment (loop for i from 0 below 32
+                          append (evs p (/ i 8) (/ (1+ i) 8) :cycle 4))))
+    (is evs= (evs p 0 1 :cycle 4)
+        (defragment (append (evs p 0 1/2 :cycle 4)
+                            (evs p 1/2 1 :cycle 4)))))
+  ;; Amounts 0, 1/3, 1/2 and negative time
+  (is evs= '((0 1/2 0 1/2 :a) (1/2 1 1/2 1 :b))
+      (evs (swing-by 0 1 (seq :a :b)) 0 1 :cycle 1))
+  (is evs= '((0 3/4 0 3/4 :a) (3/4 1 3/4 1 :b))
+      (evs (swing-by 1/2 1 (seq :a :b)) 0 1 :cycle 1))
+  (is evs= '((-1 -1/3 -1 -1/3 :a) (-1/3 0 -1/3 0 :b))
+      (evs (swing-by 1/3 1 (seq :a :b)) -1 0 :cycle 1))
+  ;; Patterned amount sampled per subdivision; drops phrase length
+  (let ((p (swing-by (seq 0 1/2) 2 (seq :a :b :c :d))))
+    (is eql nil (getf (pattern-meta p) :length))
+    (is evs= '((0 1/4 0 1/4 :a) (1/4 1/2 1/4 1/2 :b)
+               (1/2 7/8 1/2 7/8 :c) (7/8 1 7/8 1 :d))
+        (evs p 0 1 :cycle 1)))
+  ;; Phrase keeps length for scalar amount
+  (is eql 4 (phrase-length (swing-by 1/3 4 (phrase (fast 8 :x) 4))))
+  ;; Invalid amount / n
+  (fail (query (swing-by -1/3 4 (pure :x)) 0 4) 'bad-span)
+  (fail (query (swing-by 1 4 (pure :x)) 0 4) 'bad-span)
+  (fail (query (swing-by 0.5 4 (pure :x)) 0 4) 'time-not-rational)
+  (fail (swing-by 1/3 0 (pure :x)) 'pattern-error))
 
 (define-test nudge
   :parent nami-patterns/tests
@@ -157,16 +217,15 @@
 
 (define-test swing-by-scales-with-the-cycle
   :parent nami-patterns/tests
-  ;; cycle 4: slices are 1 beat, the swung note moves from 1/2 to 1/2 + 1/3
-  (true (member 5/6 (swing-note-starts 4 2)))
-  (true (not (member 1/2 (remove-if-not (lambda (e) (= (third e) (first e)))
-                                        (evs (swing-by 1/3 4 (fast 8 :x)) 0 2 :cycle 4)))))
+  ;; cycle 4: slices are 1 beat, the swung note moves from 1/2 to 2/3
+  (true (member 2/3 (swing-note-starts 4 2)))
+  (true (not (member 1/2 (swing-note-starts 4 2))))
   ;; cycle 7/2: slices are 7/8 beat, notes are 7/16 apart; the swung note
-  ;; moves from 7/16 to 7/16 + 1/3 * 7/8
-  (true (member 35/48 (swing-note-starts 7/2 7/4)))
-  (true (member (+ 7/8 35/48) (swing-note-starts 7/2 7/2)))
+  ;; moves from 7/16 to (2/3)*(7/8) = 7/12
+  (true (member 7/12 (swing-note-starts 7/2 7/4)))
+  (true (member (+ 7/8 7/12) (swing-note-starts 7/2 7/2)))
   ;; a later cycle gives the same offsets within it
-  (true (member (+ 4 5/6) (mapcar #'first
+  (true (member (+ 4 2/3) (mapcar #'first
                                    (evs (swing-by 1/3 4 (fast 8 :x)) 4 6 :cycle 4)))))
 
 (define-test rev-phrase

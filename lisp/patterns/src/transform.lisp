@@ -415,44 +415,136 @@ Examples:
                         (lambda (c pos)
                           (= (floor (* pos n)) (mod c n))))))
 
-(defun inside (n fn p)
-  "FN applied to P slowed by N, then sped up by N again."
-  (fast n (to-pattern (funcall fn (slow n p)))))
+(defun check-swing-amount (s)
+  "Check that S is an exact rational in [0, 1)."
+  (check-time s)
+  (when (or (minusp s) (>= s 1))
+    (error 'bad-span :value s
+                     :detail (format nil "swing amount must be in [0, 1), got ~S" s)))
+  s)
 
-(defun shift-by-cycles (amount p)
-  "P moved later by AMOUNT cycles (a rational or a pattern of them), where the
-length of a cycle is read from the context at each query."
-  (let ((p (to-pattern p)))
-    (unless (pattern-p amount) (check-time amount))
-    (%make-pattern
-     (lambda (start end ctx emit)
-       (let ((len (cycle-length-of ctx (cycle-of ctx start))))
-         (%query (shift (if (pattern-p amount)
-                            (pmap (lambda (a) (* a len)) amount)
-                            (* amount len))
-                        p)
-                 start end ctx emit)))
-     nil nil)))
+(defun check-swing-subdivision (sub)
+  "Check that SUB is a positive exact rational."
+  (check-time sub)
+  (unless (plusp sub)
+    (error 'bad-span :value sub
+                     :detail (format nil "swing subdivision must be positive, got ~S" sub)))
+  sub)
 
-(defun swing-by (amount n p)
-  "Return P with the events in the second half of each of N equal slices of
-the cycle moved later by AMOUNT, a fraction of a slice (a rational or a
-pattern of them): inside N (within 1/2 1 (shift AMOUNT cycles)). A slice is
-an Nth of the context's cycle, whatever its length. N must be a positive
-integer. A moved event can start in the next slice, and the moved copy of the
-last event of the previous cycle can appear at the start of the span. A
-phrase keeps its length, an event moved past its end cut there, unless
-AMOUNT is a pattern: then the result is endless.
+(defun swing-warp (amount subdivision time)
+  "Warp TIME within each SUBDIVISION-beat grid starting at 0 by swing AMOUNT
+(an exact rational in [0, 1)). The first half of each subdivision is stretched
+and the second half compressed so the midpoint moves to (1 + AMOUNT)/2 of
+SUBDIVISION, while subdivision boundaries stay fixed.
 
 Examples:
-(mapcar #'event-whole-start
-        (remove-if-not #'event-onset-p
-                       (query (swing-by 1/3 4 (seq 1 2 3 4 5 6 7 8)) 0 4)))
-=> (0 5/6 1 11/6 2 17/6 3 23/6)"
-  (let ((result (inside n (lambda (q)
-                            (within 1/2 1 (lambda (r) (shift-by-cycles amount r)) q))
-                        p)))
-    (if (pattern-p amount) (drop-length result) result)))
+(swing-warp 1/3 1 1/2)
+=> 2/3
+(swing-warp 1/2 1 1/2)
+=> 3/4"
+  (check-swing-amount amount)
+  (check-swing-subdivision subdivision)
+  (check-time time)
+  (if (zerop amount)
+      time
+      (let* ((rem (mod time subdivision))
+             (base (- time rem))
+             (half (/ subdivision 2))
+             (off (* (/ (+ 1 amount) 2) subdivision)))
+        (if (< rem half)
+            (+ base (* rem (+ 1 amount)))
+            (+ base off (* (- rem half) (- 1 amount)))))))
+
+(defun swing-unwarp (amount subdivision time)
+  "Return the unwarped time corresponding to warped TIME under SWING-WARP with
+swing AMOUNT (in [0, 1)) and SUBDIVISION.
+
+Examples:
+(swing-unwarp 1/3 1 2/3)
+=> 1/2
+(swing-unwarp 1/2 1 3/4)
+=> 1/2"
+  (check-swing-amount amount)
+  (check-swing-subdivision subdivision)
+  (check-time time)
+  (if (zerop amount)
+      time
+      (let* ((rem (mod time subdivision))
+             (base (- time rem))
+             (half (/ subdivision 2))
+             (off (* (/ (+ 1 amount) 2) subdivision)))
+        (if (< rem off)
+            (+ base (/ rem (+ 1 amount)))
+            (+ base half (/ (- rem off) (- 1 amount)))))))
+
+(defun swing-subdivision (p amt sub cs s e ctx emit)
+  (check-swing-amount amt)
+  (let ((us (+ cs (swing-unwarp amt sub (- s cs))))
+        (ue (+ cs (swing-unwarp amt sub (- e cs)))))
+    (%query p us ue ctx
+            (lambda (ws we ps pe v)
+              (funcall emit
+                       (and ws (+ cs (swing-warp amt sub (- ws cs))))
+                       (and we (+ cs (swing-warp amt sub (- we cs))))
+                       (+ cs (swing-warp amt sub (- ps cs)))
+                       (+ cs (swing-warp amt sub (- pe cs)))
+                       v)))))
+
+(defun swing-by (amount n p)
+  "Return P with time warped within each of N equal subdivisions of the cycle
+using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
+(sampled at each subdivision start): 0 is straight, 1/3 puts the offbeat at
+2/3 of the subdivision (triplet feel), and 1/2 puts it at 3/4. Both start and
+end of every event's whole and part pass through the warp, so swung notes keep
+no gaps and no overlaps. N must be a positive integer. A phrase keeps its
+length unless AMOUNT is a pattern, in which case the result is endless.
+
+Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
+subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision
+slot (twice Tidal's unit).
+
+Examples:
+(query (swing-by 1/3 4 (fast 2 (seq 60 62 64 67))) 0 2)
+=> (#<EVENT 60 whole [0, 2/3) part [0, 2/3)> #<EVENT 62 whole [2/3, 1) part [2/3, 1)> #<EVENT 64 whole [1, 5/3) part [1, 5/3)> #<EVENT 67 whole [5/3, 2) part [5/3, 2)>)"
+  (check-count n "swing-by")
+  (unless (pattern-p amount)
+    (check-swing-amount amount))
+  (let* ((p (to-pattern p))
+         (result
+           (%make-pattern
+            (lambda (start end ctx emit)
+              (each-cycle-piece
+               (lambda (c s e)
+                 (let* ((cs (cycle-start ctx c))
+                        (ce (cycle-end ctx c))
+                        (sub (/ (- ce cs) n)))
+                   (if (= s e)
+                       (let* ((j (floor (- s cs) sub))
+                              (sub-start (+ cs (* j sub)))
+                              (sub-end (+ sub-start sub)))
+                         (if (pattern-p amount)
+                             (%query amount sub-start sub-end ctx
+                                     (lambda (ws we ps pe amt)
+                                       (declare (ignore we))
+                                       (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
+                                         (swing-subdivision p amt sub cs s e ctx emit))))
+                             (swing-subdivision p amount sub cs s e ctx emit)))
+                       (loop for j = (floor (- s cs) sub) then (1+ j)
+                             for sub-start = (+ cs (* j sub))
+                             for sub-end = (+ sub-start sub)
+                             for qs = (max s sub-start)
+                             for qe = (min e sub-end)
+                             while (< sub-start e)
+                             do (if (pattern-p amount)
+                                    (%query amount sub-start sub-end ctx
+                                            (lambda (ws we ps pe amt)
+                                              (declare (ignore we))
+                                              (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
+                                                (swing-subdivision p amt sub cs qs qe ctx emit))))
+                                    (swing-subdivision p amount sub cs qs qe ctx emit))))))
+               ctx start end))
+            nil nil)))
+    (if (pattern-p amount) result (keep-length result p))))
 
 ;;; Fields
 
