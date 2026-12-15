@@ -13,6 +13,11 @@
    #:make-context #:context-cycle #:context-seed #:context-pass #:context-loop
    #:context-salt #:context-with
    #:cycle-of #:cycle-start #:cycle-end #:map-cycles
+   ;; meters, talas and nadai
+   #:make-meter #:meter #:meter-p #:meter-numerator #:meter-denominator
+   #:meter-grouping #:meter-angas #:meter-name #:meter-beat-unit
+   #:meter-bar-length #:tala #:meter-anga-at #:meter-metric-weight
+   #:nadai-subdivision
    ;; values
    #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
    #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values
