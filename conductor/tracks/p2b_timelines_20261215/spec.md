@@ -29,15 +29,16 @@ session-seed / player-`:salt` additions in `nami-play`:
    - Timelines as named lanes with held, ramped (linear, exponential, named
      curves), computed (pure function, non-function result), and patterned entries.
    - Built-in lanes (`:meter`, `:tempo`, `:swing`, `:nadai`, `:harmony`,
-     `:scale`, `:loop`), user lanes (`timeline-set`, `lane-at`, `(ctx lane)`),
+     `:scale`, `:mode`, `:loop`), user lanes (`timeline-set`, `lane-at`, `(lane name)`),
      and suggested standard lanes (`:section`, `:intensity`, `:metric-weight`,
      `:groove`, `:density`, `:transpose`, `:register`, `:cue`, `:key-signature`).
    - Exact bar/beat conversions (1-based bars and 1-based beats-in-bar), tempo
      map integration (`beat->seconds` / `seconds->beat`, unified as generic
      functions across `timeline` and `nami-play:transport`), derived timelines
      with lane inheritance and speed ratios, cross-timeline position conversion.
-   - Loops (`[bar a, bar b)`, default `n`-bar loop = bars 1..n), `locate`,
-     elapsed beats vs wrapping position and pass count.
+   - Loops (`[bar a, bar b)`, default `n`-bar loop = bars 1..n), `elapsed->position`
+     (elapsed beats vs wrapping position and pass count), and `position->next-elapsed`.
+     (`locate` / `timeline-position` belong to player P2c / engine transport plan 5.)
    - 4-level swing resolution (pattern → player → timeline part → timeline
      overall, with `(:scale f)` and per-entry subdivision).
    - Timeline-based pitch resolution (`pitch-env-at`, `resolve-pitch-at`) with
@@ -45,7 +46,8 @@ session-seed / player-`:salt` additions in `nami-play`:
 4. **Context & pattern integration:**
    - `context-timeline`, cycle choice (`:bar`, fixed `(beats n)`, `:free`),
      variable-length bar cycles in `map-cycles`/`cat`/`unfold`/signals,
-     `with-timeline`, and `(ctx lane)`.
+     `with-timeline`, and `(lane name &key default)`. Queries capture an immutable
+     `timeline-snapshot` so a query never sees mid-query mutations.
 
 ## Process & Review Gates
 

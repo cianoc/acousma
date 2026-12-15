@@ -41,9 +41,15 @@
   - [x] Run `lisp/patterns/test.sh` and commit (`feat(patterns,play): player :salt and session seed`).
 
 ### Task 3b: Timeline API & Design-Doc Wording Approval Gate (before Phase 2)
-- [ ] Task: Propose timeline API and design-doc wording to Cian and wait for approval before Task 4
-  - [ ] Present the proposed timeline API (names, signatures, and semantics for meters, talas, timelines, lanes, loops, `ctx`, `with-swing`, `derive-timeline`, and how `seq`/`cat`/`steps` divide a bar whose length changes, e.g. 4/4 then 7/8) together with any design-doc wording.
-  - [ ] Obtain Cian's approval before starting Phase 2 (Task 4).
+- [x] Task: Propose timeline API and design-doc wording to Cian and wait for approval before Task 4
+  - [x] Present the proposed timeline API (names, signatures, and semantics for meters, talas, timelines, lanes, loops, `ctx`, `with-swing`, `derive-timeline`, and how `seq`/`cat`/`steps` divide a bar whose length changes, e.g. 4/4 then 7/8) together with any design-doc wording.
+  - [x] Obtain Cian's approval before starting Phase 2 (Task 4).
+  - Approved rulings (2026-12-15):
+    1. Stretch-to-fit is default (`seq` divides each bar; `cat` scales child bar to target bar); `(with-cycle p (beats n))` keeps fixed `n`-beat grid across meter changes (guide shows both on 4/4 -> 7/8).
+    2. Queries capture one immutable `timeline-snapshot` (never the live handle); test mid-query mutation cannot mix versions.
+    3. Remove `locate` and `timeline-position` from timeline (keep `set-loop`, `timeline-loop`, `elapsed->position`, `position->next-elapsed`).
+    4. `pitch-env-at` includes mode (from `:mode` lane if set, else extracted from `:scale` lane when `:scale` holds a `nami-scales:mode`).
+    5. Rename `(ctx lane)` to `(lane name &key default)`.
 
 - [x] Task: Phase 1 Verification & Checkpoint (run `lisp/patterns/test.sh`, `test.sh docs`, `test.sh bench`; confirm benchmark targets hold).
 
@@ -53,7 +59,7 @@
 *(Fresh-context review via subagent/orchestrator after each task before moving on.)*
 
 ### Task 4: Meters, additive groupings, talas and nadai
-- [ ] Task: Meters, additive groupings, talas and nadai
+- [~] Task: Meters, additive groupings, talas and nadai
   - [ ] Write failing tests in `lisp/patterns/tests/meter-tests.lisp`:
     - `make-meter` / `meter` for `4/4`, `6/8` (3 beats), `7/8` (7/2 beats) with `'(2 2 3)`, custom beat unit;
     - all 35 Suladi Sapta Talas via `(tala family jati)` (verifying bar lengths & anga counts), plus `:adi` (`4+2+2`), `:rupaka`, `:misra-chapu` (`3+2+2`), `:khanda-chapu`, `:tisra-chapu`, `:sankeerna-chapu`;

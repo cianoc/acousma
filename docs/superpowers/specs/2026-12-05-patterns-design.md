@@ -115,6 +115,7 @@ Within the core, three pattern models were considered:
   - `fast`, `slow`, `shift`, `every`, `when`;
   - `fit` to a number of bars;
   - Euterpea-style sequential and parallel composition of finite phrases, for composed forms.
+  - When a pattern's cycle is `:bar` and meters change between bars, `seq`, `steps`, `euclid`, `rhythm-tree` and signals divide each bar proportionally to its length, and `cat` scales child cycle `m` linearly to fit target bar `n` when their bar lengths differ. Use `(with-cycle p (beats n))` to keep a fixed `n`-beat grid across meter changes.
 - **Phrase length.** A phrase's length survives transformation:
   - The `!` operators, `pmap`, `as-field`, `structure-only` and `nudge` keep the length of the side whose structure is kept. With structure from both sides (`!+!` and the like), the result has the shorter of the two lengths.
   - `fast` and `slow` by a plain number scale the length by the same factor: `(fast 2 p)` on a 4-beat phrase is a 2-beat phrase.
@@ -183,7 +184,7 @@ The `music-scales` model is ported into `nami-scales` and extended: *(Spec note,
     - harmony;
     - scale, mode or tuning;
     - the loop region.
-  - **User lanes,** any name you choose, holding any value: a sample, a number, a list, a function, a pattern. `(timeline-set tl :kick-sample (bar 5) buf)` sets one; `(lane-at tl :kick-sample pos)`, or `(ctx :kick-sample)` inside a pattern, reads it. A pattern asks a user lane exactly as it asks for the harmony.
+  - **User lanes,** any name you choose, holding any value: a sample, a number, a list, a function, a pattern. `(timeline-set tl :kick-sample (bar 5) buf)` sets one; `(lane-at tl :kick-sample pos)`, or `(lane :kick-sample)` inside a pattern, reads it. A pattern asks a user lane exactly as it asks for the harmony.
   - **How a lane's value changes over time,** chosen per entry:
     - **held** until the next entry (the default, and the only kind for non-numbers);
     - **ramped** to the next entry, linear, exponential or along a named curve (for numbers);
@@ -208,7 +209,7 @@ The `music-scales` model is ported into `nami-scales` and extended: *(Spec note,
   - `meter-at`, `tempo-at`, `harmony-at`, `scale-at`;
   - beats ↔ bars ↔ seconds conversion.
 
-  Bars are numbered from 1, as in the engine spec (see "Numbering" under *Beats, bars and cycles*).
+  Bars are numbered from 1, as in the engine spec (see "Numbering" under *Beats, bars and cycles*). Queries capture a single immutable timeline snapshot so a query is a pure function of `(pattern, span, context)` even if the timeline is edited mid-query.
 - **Loops:** a region `[bar a, bar b)` that repeats.
   - Creating a loop of n bars with no position means bars 1 to n.
   - `(locate tl (bar 9))` and similar set the position explicitly.
