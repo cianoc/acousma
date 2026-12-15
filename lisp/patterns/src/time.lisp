@@ -26,12 +26,13 @@ Examples:
                   :value x
                   :detail (format nil "time must be an exact rational, got ~S" x)))))
 
-(defstruct (context (:constructor %make-context (cycle seed pass loop))
+(defstruct (context (:constructor %make-context (cycle seed pass loop salt))
                     (:copier nil))
   (cycle 4 :read-only t)
   (seed 0 :read-only t)
   (pass 0 :read-only t)
-  (loop nil :read-only t))
+  (loop nil :read-only t)
+  (salt 0 :read-only t))
 
 (setf (documentation 'context-cycle 'function)
       "The context's cycle length in beats (a positive rational), or :free.
@@ -65,14 +66,22 @@ Examples:
 (context-loop (make-context :loop '(0 . 8)))
 => (0 . 8)
 (context-loop (make-context))
-=> NIL")
+=> NIL"
+      (documentation 'context-salt 'function)
+      "The context's integer salt (for example a player's :salt); 0 by default.
 
-(defun make-context (&key (cycle 4) (seed 0) (pass 0) loop)
+Examples:
+(context-salt (make-context))
+=> 0
+(context-salt (make-context :salt 3))
+=> 3")
+
+(defun make-context (&key (cycle 4) (seed 0) (pass 0) loop (salt 0))
   "Return a query context. CYCLE is a positive rational number of beats or
 :free, SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
-(start . end) with start < end. The defaults are a 4-beat cycle, seed 0,
-pass 0 and no loop. A bad argument signals BAD-SPAN or PATTERN-ERROR; a float
-cycle signals TIME-NOT-RATIONAL.
+(start . end) with start < end, and SALT an integer (default 0). The defaults
+are a 4-beat cycle, seed 0, pass 0, no loop and salt 0. A bad argument signals
+BAD-SPAN or PATTERN-ERROR; a float cycle signals TIME-NOT-RATIONAL.
 
 Examples:
 (context-cycle (make-context :cycle 2))
@@ -88,6 +97,8 @@ Examples:
     (error 'pattern-error :value seed :detail "seed must be an integer"))
   (unless (and (integerp pass) (>= pass 0))
     (error 'pattern-error :value pass :detail "pass must be an integer >= 0"))
+  (unless (integerp salt)
+    (error 'pattern-error :value salt :detail "salt must be an integer"))
   (when loop
     (unless (consp loop)
       (error 'pattern-error :value loop
@@ -97,10 +108,11 @@ Examples:
     (unless (< (car loop) (cdr loop))
       (error 'bad-span :start (car loop) :end (cdr loop) :value loop
                        :detail "loop start must be before loop end")))
-  (%make-context cycle seed pass loop))
+  (%make-context cycle seed pass loop salt))
 
 (defun context-with (ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx))
-                           (pass (context-pass ctx)) (loop (context-loop ctx)))
+                           (pass (context-pass ctx)) (loop (context-loop ctx))
+                           (salt (context-salt ctx)))
   "Return a copy of CTX with the given slots changed. Slots not given keep
 their value in CTX; the new values are checked as by MAKE-CONTEXT.
 
@@ -109,7 +121,7 @@ Examples:
 => 2
 (context-seed (context-with (make-context :seed 5) :cycle 2))
 => 5"
-  (make-context :cycle cycle :seed seed :pass pass :loop loop))
+  (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt))
 
 (defun cycle-length (ctx)
   (let ((c (context-cycle ctx)))

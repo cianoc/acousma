@@ -193,18 +193,20 @@ checkpoints of each full pass, and the start state of each trimmed pass."
         (loop (context-loop ctx)))
     (and (eql (context-seed rc) (context-seed ctx))
          (eql (context-cycle rc) (context-cycle ctx))
+         (eql (context-salt rc) (context-salt ctx))
          (let ((rl (context-loop rc)))
            (if rl
                (and loop (eql (car rl) (car loop)) (eql (cdr rl) (cdr loop)))
                (null loop))))))
 
 (defun find-run (u ctx)
-  "The run for CTX's seed, cycle and loop. The last run is checked slot by
-slot first, so a warm query conses no key."
+  "The run for CTX's seed, cycle, loop and salt. The last run is checked slot
+by slot first, so a warm query conses no key."
   (let ((last (unfolding-last-run u)))
     (if (and last (same-run-p last ctx))
         last
-        (let* ((key (list (context-seed ctx) (context-cycle ctx) (context-loop ctx)))
+        (let* ((key (list (context-seed ctx) (context-cycle ctx)
+                          (context-loop ctx) (context-salt ctx)))
                (run (or (gethash key (unfolding-runs u))
                         (setf (gethash key (unfolding-runs u)) (new-run u ctx)))))
           (setf (unfolding-last-run u) run)))))
@@ -324,6 +326,7 @@ segment's output vector and the state after it."
          (step (unfolding-step u))
          (seed (context-seed ctx))
          (pass (context-pass ctx))
+         (csalt (context-salt ctx))
          (salt (unfolding-salt u))
          (*step-context* ctx)
          (*step-onset* nil))
@@ -331,7 +334,7 @@ segment's output vector and the state after it."
           for i from 0 by +entry-size+
           do (setf *step-onset* ws)
              (multiple-value-bind (output new)
-                 (funcall step state v (rand-at seed pass ws salt))
+                 (funcall step state v (rand-at seed pass ws salt csalt))
                (setf (svref out i) ws
                      (svref out (+ i 1)) we
                      (svref out (+ i 2)) v

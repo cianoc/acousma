@@ -476,3 +476,20 @@ a function giving the number of step calls so far."
   :parent nami-patterns/tests
   (check-dropped-pass-exact nil)
   (check-dropped-pass-exact t))
+
+(define-test generators-respect-context-salt
+  :parent nami-patterns/tests
+  (let ((c0 (make-context :seed 7 :salt 0))
+        (c1 (make-context :seed 7 :salt 1)))
+    (dolist (p (list (walk (fast 16 :x))
+                     (markov (fast 16 :x) '((0 0 1 2) (1 0 1 2) (2 0 1 2)) :start 0)
+                     (unfold (fast 16 :x) 0 (lambda (s v r) (declare (ignore v)) (values r (+ s r))))))
+      (let ((a (mapcar #'event-value (query p 0 4 c0)))
+            (b (mapcar #'event-value (query p 0 4 c1))))
+        (false (equal a b))
+        ;; Re-querying c0 and c1 stays deterministic (run cache keys on salt).
+        (is equal a (mapcar #'event-value (query p 0 4 c0)))
+        (is equal b (mapcar #'event-value (query p 0 4 c1)))))
+    ;; (player-salt 1, fn-salt 0) differs from (player-salt 0, fn-salt 1).
+    (false (equal (mapcar #'event-value (query (walk (fast 16 :x) :salt 0) 0 4 c1))
+                  (mapcar #'event-value (query (walk (fast 16 :x) :salt 1) 0 4 c0))))))

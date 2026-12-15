@@ -11,7 +11,7 @@
    ;; time and context
    #:check-time
    #:make-context #:context-cycle #:context-seed #:context-pass #:context-loop
-   #:context-with
+   #:context-salt #:context-with
    #:cycle-of #:cycle-start #:cycle-end #:map-cycles
    ;; values
    #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
