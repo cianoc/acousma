@@ -726,19 +726,20 @@ Examples:
                 (setf found amt))))
     found))
 
-(defun whole-swing-amount (amount-pat n ws sub-start amt cs sub ctx)
-  (let* ((wc (cycle-of ctx ws))
+(defun warp-point-with-pattern (amount-pat n pt sub-start amt cs sub ctx)
+  (let* ((wc (cycle-of ctx pt))
          (wcs (cycle-start ctx wc))
          (wce (cycle-end ctx wc))
          (wsub (/ (- wce wcs) n))
-         (wj (floor (- ws wcs) wsub))
+         (wj (floor (- pt wcs) wsub))
          (wsub-start (+ wcs (* wj wsub)))
-         (wsub-end (+ wsub-start wsub)))
-    (if (and (eql wcs cs) (eql wsub-start sub-start))
-        (values amt wcs wsub)
-        (let ((wamt (or (sample-swing-amount-at amount-pat n wsub-start wsub-end ctx) amt)))
-          (check-swing-amount wamt)
-          (values wamt wcs wsub)))))
+         (wsub-end (+ wsub-start wsub))
+         (wamt (if (and (eql wcs cs) (eql wsub-start sub-start))
+                   amt
+                   (let ((found (or (sample-swing-amount-at amount-pat n wsub-start wsub-end ctx) amt)))
+                     (check-swing-amount found)
+                     found))))
+    (+ wcs (swing-warp wamt wsub (- pt wcs)))))
 
 (defun swing-subdivision (p amt sub cs s e ctx emit &optional amount-pat n sub-start)
   (check-swing-amount amt)
@@ -746,16 +747,16 @@ Examples:
         (ue (+ cs (swing-unwarp amt sub (- e cs)))))
     (%query p us ue ctx
             (lambda (ws we ps pe v)
-              (multiple-value-bind (wamt wcs wsub)
-                  (if (and amount-pat ws)
-                      (whole-swing-amount amount-pat n ws sub-start amt cs sub ctx)
-                      (values amt cs sub))
-                (funcall emit
-                         (and ws (+ wcs (swing-warp wamt wsub (- ws wcs))))
-                         (and we (+ wcs (swing-warp wamt wsub (- we wcs))))
-                         (+ cs (swing-warp amt sub (- ps cs)))
-                         (+ cs (swing-warp amt sub (- pe cs)))
-                         v))))))
+              (funcall emit
+                       (and ws (if amount-pat
+                                   (warp-point-with-pattern amount-pat n ws sub-start amt cs sub ctx)
+                                   (+ cs (swing-warp amt sub (- ws cs)))))
+                       (and we (if amount-pat
+                                   (warp-point-with-pattern amount-pat n we sub-start amt cs sub ctx)
+                                   (+ cs (swing-warp amt sub (- we cs)))))
+                       (+ cs (swing-warp amt sub (- ps cs)))
+                       (+ cs (swing-warp amt sub (- pe cs)))
+                       v)))))
 
 (defun swing-by (amount n p)
   "Return P with time warped within each of N equal subdivisions of the cycle
@@ -763,10 +764,10 @@ using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
 (sampled at each subdivision start): 0 is straight, 1/3 puts the offbeat at
 2/3 of the subdivision (triplet feel), and 1/2 puts it at 3/4. Both start and
 end of every event's whole and part pass through the warp, so swung notes keep
-no gaps and no overlaps. With a patterned AMOUNT, each event's whole is warped
-using the amount at the whole's start, so events crossing subdivisions keep a
-consistent whole. N must be a positive integer. A phrase keeps its length unless
-AMOUNT is a pattern, in which case the result is endless.
+no gaps and no overlaps. With a patterned AMOUNT, each end of an event's whole
+is warped using the amount of the subdivision that end falls in, keeping parts
+inside wholes and leaving no gaps. N must be a positive integer. A phrase keeps
+its length unless AMOUNT is a pattern, in which case the result is endless.
 
 Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
 subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision
