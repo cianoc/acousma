@@ -711,11 +711,31 @@ Examples:
 => NIL"
   (lane-at tl :groove pos :pass pass :default default))
 
+(defun groove-offset-bounds (src)
+  "Return (values MIN-OFF MAX-OFF) of microtiming offsets for SRC (a GROOVE or
+TIMELINE-SNAPSHOT), always bracketing 0."
+  (let ((lo 0) (hi 0))
+    (labels ((scan-groove (gr)
+               (when (groove-p gr)
+                 (loop for o across (groove-offsets gr)
+                       do (when (< o lo) (setf lo o))
+                          (when (> o hi) (setf hi o)))))
+             (scan-snap (snap)
+               (when snap
+                 (dolist (e (cdr (assoc :groove (timeline-snapshot-lanes snap))))
+                   (scan-groove (lane-entry-value e)))
+                 (scan-snap (timeline-snapshot-parent-snapshot snap)))))
+      (if (groove-p src)
+          (scan-groove src)
+          (scan-snap src)))
+    (values lo hi)))
+
 (defun apply-groove (tl-or-groove p)
   "Apply a GROOVE template (from TL-OR-GROOVE, either a GROOVE or a TIMELINE
 whose :GROOVE lane is read at each event's onset) to pattern P, shifting wholes
-and parts by the step offset and scaling :VELOCITY on fields maps. A phrase
-keeps its length.
+and parts by the step offset and scaling :VELOCITY on fields maps. Widens the
+query window and clips shifted parts to [START, END) for split consistency.
+A phrase keeps its length.
 
 Examples:
 (event-whole-start
@@ -728,30 +748,47 @@ Examples:
         (let ((src (if (groove-p tl-or-groove)
                        tl-or-groove
                        (query-timeline-snapshot tl-or-groove ctx))))
-          (%query p start end ctx
-                  (lambda (ws we ps pe v)
-                    (let* ((t0 (or ws ps))
-                           (gr (if (groove-p src)
-                                   src
-                                   (groove-at src t0 :pass (context-pass ctx)))))
-                    (if (null gr)
-                        (funcall emit ws we ps pe v)
-                        (let* ((sub (groove-subdivision gr))
-                               (offs (groove-offsets gr))
-                               (vels (groove-velocities gr))
-                               (idx (mod (floor t0 sub) (length offs)))
-                               (dt (svref offs idx))
-                               (vscale (and vels (svref vels idx)))
-                               (nv (if (and vscale (fields-p v))
-                                       (let ((cur (field v :velocity 1)))
-                                         (merge-fields v (fields :velocity (* cur vscale))))
-                                       v)))
-                          (funcall emit
-                                   (and ws (+ ws dt))
-                                   (and we (+ we dt))
-                                   (+ ps dt)
-                                   (+ pe dt)
-                                   nv))))))))
+          (multiple-value-bind (min-off max-off) (groove-offset-bounds src)
+            (let* ((qstart (- start max-off))
+                   (qend (- end min-off))
+                   (zero-p (= start end)))
+              (%query p qstart qend ctx
+                      (lambda (ws we ps pe v)
+                        (let* ((t0 (or ws ps))
+                               (gr (if (groove-p src)
+                                       src
+                                       (groove-at src t0 :pass (context-pass ctx)))))
+                          (if (null gr)
+                              (if zero-p
+                                  (when (or (and (null ws) (= ps start))
+                                            (and (<= ps start) (< start pe)))
+                                    (funcall emit ws we start start v))
+                                  (let ((cs (max start ps))
+                                        (ce (min end pe)))
+                                    (when (< cs ce)
+                                      (funcall emit ws we cs ce v))))
+                              (let* ((sub (groove-subdivision gr))
+                                     (offs (groove-offsets gr))
+                                     (vels (groove-velocities gr))
+                                     (idx (mod (floor t0 sub) (length offs)))
+                                     (dt (svref offs idx))
+                                     (vscale (and vels (svref vels idx)))
+                                     (nv (if (and vscale (fields-p v))
+                                             (let ((cur (field v :velocity 1)))
+                                               (merge-fields v (fields :velocity (* cur vscale))))
+                                             v))
+                                     (nws (and ws (+ ws dt)))
+                                     (nwe (and we (+ we dt)))
+                                     (nps (+ ps dt))
+                                     (npe (+ pe dt)))
+                                (if zero-p
+                                    (when (or (and (null ws) (= nps start))
+                                              (and (<= nps start) (< start npe)))
+                                      (funcall emit nws nwe start start nv))
+                                    (let ((cs (max start nps))
+                                          (ce (min end npe)))
+                                      (when (< cs ce)
+                                        (funcall emit nws nwe cs ce nv)))))))))))))
       nil nil)
      p)))
 

@@ -173,6 +173,22 @@
     (is eq c1 (cue-at tl 4))
     (is equal (list (cons 4 c1) (cons 8 c2)) (cues-in tl 0 12))))
 
+(define-test apply-groove-split-consistency
+  :parent nami-patterns/tests
+  (dolist (offs '((0 1/16) (-1/16 0) (-1/16 1/16)))
+    (let* ((gr (make-groove 1/2 offs))
+           (p (apply-groove gr (seq :a :b))))
+      (dolist (split '(1/2 17/32 15/16))
+        (is evs= (evs p 0 1 :cycle 1)
+            (defragment (append (evs p 0 split :cycle 1)
+                                (evs p split 1 :cycle 1)))))
+      ;; Shifted parts are always clipped to [start, end)
+      (dolist (span '((0 1) (1/2 1) (0 17/32) (17/32 1) (1 33/32)))
+        (destructuring-bind (s e) span
+          (dolist (ev (query p s e (make-context :cycle 1)))
+            (true (<= s (event-part-start ev)))
+            (true (<= (event-part-end ev) e))))))))
+
 (define-test timeline-pitch-resolution
   :parent nami-patterns/tests
   (let ((tl (make-timeline :name :pitched)))
