@@ -123,6 +123,10 @@ Examples:
 => 5"
   (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt))
 
+(defun context-timeline (ctx)
+  (declare (ignore ctx))
+  nil)
+
 (defun cycle-length (ctx)
   (let ((c (context-cycle ctx)))
     (when (eq c :free)

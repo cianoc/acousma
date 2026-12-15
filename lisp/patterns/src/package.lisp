@@ -32,6 +32,9 @@
    #:timeline-set #:timeline-remove #:timeline-clear #:lane-at
    #:derive-timeline #:convert-position
    #:harmony-at #:scale-at #:nadai-at
+   ;; loops and 4-level swing resolution
+   #:set-loop #:timeline-loop #:elapsed->position #:position->next-elapsed
+   #:swing-at #:resolve-swing #:with-swing
    ;; values
    #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
    #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values

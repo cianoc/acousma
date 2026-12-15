@@ -317,3 +317,197 @@ Examples:
   (nadai-at tl (bar 1)))
 => 3"
   (nadai-subdivision (lane-at tl :nadai pos :pass pass :default default)))
+
+;;; Loops
+
+(defun set-loop (tl start &optional (end nil end-p))
+  "Set the loop region on TL and return TL.
+- (set-loop tl nil): clear the loop.
+- (set-loop tl n): loop bars 1 through N (i.e. [bar 1, bar N+1)).
+- (set-loop tl start end): loop [START, END) where START and END are BAR-POS
+  or exact rational beats with START < END.
+
+Examples:
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (timeline-loop tl))
+=> (0 . 16)"
+  (sb-thread:with-mutex ((%timeline-lock tl))
+    (let* ((snap (%timeline-snapshot tl))
+           (new-loop
+             (cond
+               ((null start) nil)
+               ((not end-p)
+                (check-time start)
+                (unless (and (integerp start) (plusp start))
+                  (error 'bad-span :value start
+                                   :detail (format nil "loop bar count must be a positive integer, got ~S" start)))
+                (cons (snap-bar->beat snap (bar 1))
+                      (snap-bar->beat snap (bar (1+ start)))))
+               (t
+                (let ((ls (snap-bar->beat snap start))
+                      (le (snap-bar->beat snap end)))
+                  (unless (< ls le)
+                    (error 'bad-span :start ls :end le :value (cons start end)
+                                     :detail "loop start must be before loop end"))
+                  (cons ls le))))))
+      (setf (%timeline-snapshot tl)
+            (snapshot-with-lanes snap (timeline-snapshot-lanes snap) :loop new-loop))))
+  tl)
+
+(defun timeline-loop (tl)
+  "Return the loop region of TL (a TIMELINE or TIMELINE-SNAPSHOT) as
+(START-BEAT . END-BEAT), or NIL when no loop is active.
+
+Examples:
+(timeline-loop (make-timeline))
+=> NIL"
+  (timeline-snapshot-loop (timeline-snapshot tl)))
+
+(defun elapsed->position (tl elapsed)
+  "Convert monotonic ELAPSED beats on TL to (values POSITION-BEAT PASS).
+When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEAT into
+[LS, LE) and increments PASS from 0; otherwise returns (values ELAPSED 0).
+
+Examples:
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (multiple-value-list (elapsed->position tl 20)))
+=> (4 1)"
+  (check-time elapsed)
+  (let ((lp (timeline-loop tl)))
+    (if (and lp (>= elapsed (car lp)))
+        (let ((ls (car lp))
+              (len (- (cdr lp) (car lp))))
+          (multiple-value-bind (pass rem) (floor (- elapsed ls) len)
+            (values (+ ls rem) pass)))
+        (values elapsed 0))))
+
+(defun position->next-elapsed (tl target from)
+  "Return the smallest elapsed beat >= FROM on TL that lands at TARGET
+(a BAR-POS or exact rational beat), or NIL if TARGET is unreachable (past FROM
+with no loop wrapping it).
+
+Examples:
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (position->next-elapsed tl 4 10))
+=> 20"
+  (let* ((snap (timeline-snapshot tl))
+         (target-beat (snap-bar->beat snap target))
+         (from-beat (snap-bar->beat snap from))
+         (lp (timeline-snapshot-loop snap)))
+    (if (and lp (<= (car lp) target-beat) (< target-beat (cdr lp)))
+        (if (<= from-beat target-beat)
+            target-beat
+            (let ((len (- (cdr lp) (car lp))))
+              (+ target-beat (* (ceiling (- from-beat target-beat) len) len))))
+        (when (>= target-beat from-beat)
+          target-beat))))
+
+;;; 4-level swing resolution
+
+(defun swing-plist-p (spec)
+  (and (consp spec)
+       (keywordp (first spec))
+       (not (member (first spec) '(:amount :every :scale) :test #'eq))))
+
+(defun parse-swing-level (spec)
+  "Parse a single swing setting SPEC. Returns (values kind value every) where
+KIND is :AMOUNT, :SCALE, or NIL."
+  (cond
+    ((null spec) (values nil nil nil))
+    ((realp spec)
+     (check-swing-amount spec)
+     (values :amount spec nil))
+    ((and (consp spec) (eq (first spec) :scale))
+     (let ((factor (second spec))
+           (every (getf (cddr spec) :every)))
+       (check-time factor)
+       (when (minusp factor)
+         (error 'bad-span :value factor :detail "swing :scale factor must not be negative"))
+       (when every (check-swing-subdivision every))
+       (values :scale factor every)))
+    ((and (consp spec) (keywordp (first spec)))
+     (let ((amt (getf spec :amount))
+           (every (getf spec :every)))
+       (when amt (check-swing-amount amt))
+       (when every (check-swing-subdivision every))
+       (values (if amt :amount nil) amt every)))
+    (t (error 'pattern-error :value spec :detail (format nil "invalid swing spec ~S" spec)))))
+
+(defun apply-swing-level (amt every spec)
+  (multiple-value-bind (kind val ev) (parse-swing-level spec)
+    (ecase kind
+      ((nil) (values amt (or ev every)))
+      (:amount (values val (or ev every)))
+      (:scale
+       (let ((scaled (* amt val)))
+         (check-swing-amount scaled)
+         (values scaled (or ev every)))))))
+
+(defun swing-at (tl pos &key part (pass 0))
+  "Return (values AMOUNT EVERY) from TL's :SWING lane at POS (for PART when
+given), or (values 0 NIL) when unset.
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 1/2))
+  (multiple-value-list (swing-at tl 0)))
+=> (1/3 1/2)"
+  (resolve-swing tl pos :part part :pass pass))
+
+(defun resolve-swing (tl pos &key part pattern-swing player-swing (pass 0))
+  "Resolve swing across the 4-level hierarchy at POS on TL:
+1. PATTERN-SWING, 2. PLAYER-SWING, 3. timeline PART entry, 4. timeline overall.
+Any level may be a rational amount, (:AMOUNT s :EVERY sub), or (:SCALE factor)
+scaling the level below it. Returns (values AMOUNT EVERY).
+
+Examples:
+(let ((tl (make-timeline)))
+  (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 1/2))
+  (multiple-value-list (resolve-swing tl 0 :player-swing '(:scale 1/2))))
+=> (1/6 1/2)"
+  (let* ((raw (and tl (lane-at tl :swing pos :pass pass :default nil)))
+         (overall-spec (cond
+                         ((null raw) nil)
+                         ((swing-plist-p raw) (getf raw :default))
+                         (t raw)))
+         (part-spec (when (and part (swing-plist-p raw))
+                      (getf raw part)))
+         (amt 0)
+         (every nil))
+    (dolist (spec (list overall-spec part-spec player-swing pattern-swing))
+      (when spec
+        (multiple-value-setq (amt every) (apply-swing-level amt every spec))))
+    (values amt every)))
+
+(defun with-swing (swing-spec p &key part)
+  "Apply swing SWING-SPEC (resolved against the context's timeline when
+present, for optional PART) to P using SWING-WARP/SWING-UNWARP. A phrase keeps
+its length.
+
+Examples:
+(mapcar #'event-whole-end
+        (query (with-swing '(:amount 1/3 :every 1) (seq :a :b)) 0 1 (make-context :cycle 1)))
+=> (2/3 1)"
+  (let ((p (to-pattern p)))
+    (keep-length
+     (%make-pattern
+      (lambda (start end ctx emit)
+        (let ((tl (context-timeline ctx)))
+          (multiple-value-bind (amt every)
+              (resolve-swing tl start :part part :pattern-swing swing-spec
+                                        :pass (context-pass ctx))
+            (let ((sub (or every 1)))
+              (if (zerop amt)
+                  (%query p start end ctx emit)
+                  (if (= start end)
+                      (swing-subdivision p amt sub 0 start end ctx emit)
+                      (each-over-piece
+                       (lambda (j from to s e)
+                         (declare (ignore j from to))
+                         (swing-subdivision p amt sub 0 s e ctx emit))
+                       sub start end)))))))
+      nil nil)
+     p)))
