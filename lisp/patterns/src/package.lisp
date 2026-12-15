@@ -8,6 +8,8 @@
    #:bad-span #:no-cycle #:fields-error
    #:pattern-function-error #:pattern-error-cause
    #:step-string-error #:rhythm-tree-error #:error-position
+   #:timeline-error #:timeline-error-timeline #:timeline-error-lane
+   #:timeline-error-bar #:timeline-error-beat
    ;; time and context
    #:check-time
    #:make-context #:context-cycle #:context-seed #:context-pass #:context-loop
@@ -18,6 +20,14 @@
    #:meter-grouping #:meter-angas #:meter-name #:meter-beat-unit
    #:meter-bar-length #:tala #:meter-anga-at #:meter-metric-weight
    #:nadai-subdivision
+   ;; timelines, bar positions, meter and tempo maps
+   #:bar #:bar-pos-p #:bar-pos-bar #:bar-pos-beat #:beats
+   #:make-timeline #:timeline-p #:timeline-name #:timeline-parent
+   #:timeline-ratio #:timeline-version #:timeline-beat-unit
+   #:timeline-snapshot #:timeline-snapshot-p #:timeline-snapshot-version
+   #:bar->beat #:bar-at #:beat-in-bar #:bar-fraction
+   #:meter-at #:tempo-at #:anga-at
+   #:beat->seconds #:seconds->beat
    ;; values
    #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
    #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values

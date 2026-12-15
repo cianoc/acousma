@@ -99,6 +99,29 @@ Examples:
 (handler-case (rhythm-tree '(1 2 0)) (rhythm-tree-error (c) (error-position c)))
 => (2)"))
 
+(define-condition timeline-error (pattern-error)
+  ((timeline :initarg :timeline :initform nil :reader timeline-error-timeline)
+   (lane :initarg :lane :initform nil :reader timeline-error-lane)
+   (bar :initarg :bar :initform nil :reader timeline-error-bar)
+   (beat :initarg :beat :initform nil :reader timeline-error-beat))
+  (:report (lambda (c stream)
+             (format stream "~A" (pattern-error-detail c))
+             (when (timeline-error-timeline c)
+               (format stream "~%  timeline: ~S" (timeline-error-timeline c)))
+             (when (timeline-error-lane c)
+               (format stream "~%  lane: ~S" (timeline-error-lane c)))
+             (when (or (timeline-error-bar c) (timeline-error-beat c))
+               (format stream "~%  position: bar ~A, beat ~A"
+                       (timeline-error-bar c) (timeline-error-beat c)))))
+  (:documentation "A timeline query failed, for example a missing :harmony or
+:scale entry or an unset user lane without a :default. Readers give the
+timeline, lane, 1-based bar and 1-based beat-in-bar.
+
+Examples:
+(handler-case (error 'timeline-error :detail \"missing harmony\" :lane :harmony :bar 1 :beat 1)
+  (timeline-error (c) (timeline-error-lane c)))
+=> :HARMONY"))
+
 (setf (documentation 'pattern-error-detail 'function)
       "The detail text of a pattern-error: what went wrong, without the
 pattern, span or value, which the other readers give.
@@ -159,4 +182,32 @@ Examples:
 (handler-case (steps \"(a b\") (step-string-error (c) (error-position c)))
 => 0
 (handler-case (rhythm-tree '(1 2 0)) (rhythm-tree-error (c) (error-position c)))
-=> (2)")
+=> (2)"
+      (documentation 'timeline-error-timeline 'function)
+      "The timeline (or its name) associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+(handler-case (error 'timeline-error :detail \"missing\" :timeline :main)
+  (timeline-error (c) (timeline-error-timeline c)))
+=> :MAIN"
+      (documentation 'timeline-error-lane 'function)
+      "The lane keyword associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+(handler-case (error 'timeline-error :detail \"missing\" :lane :harmony)
+  (timeline-error (c) (timeline-error-lane c)))
+=> :HARMONY"
+      (documentation 'timeline-error-bar 'function)
+      "The 1-based bar number associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+(handler-case (error 'timeline-error :detail \"missing\" :bar 3)
+  (timeline-error (c) (timeline-error-bar c)))
+=> 3"
+      (documentation 'timeline-error-beat 'function)
+      "The 1-based beat-in-bar associated with a TIMELINE-ERROR, or nil.
+
+Examples:
+(handler-case (error 'timeline-error :detail \"missing\" :beat 3/2)
+  (timeline-error (c) (timeline-error-beat c)))
+=> 3/2")
