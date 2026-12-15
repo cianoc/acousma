@@ -22,7 +22,8 @@
                (:file "random")
                (:file "transform")
                (:file "rhythm")
-               (:file "generators"))
+               (:file "generators")
+               (:file "lanes"))
   :in-order-to ((test-op (test-op "nami-patterns/tests"))))
 
 (defsystem "nami-patterns/bench"
@@ -45,6 +46,7 @@
                (:file "time-tests")
                (:file "meter-tests")
                (:file "timeline-tests")
+               (:file "lane-tests")
                (:file "values-tests")
                (:file "pattern-tests")
                (:file "join-tests")

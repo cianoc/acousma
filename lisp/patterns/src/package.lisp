@@ -28,6 +28,10 @@
    #:bar->beat #:bar-at #:beat-in-bar #:bar-fraction
    #:meter-at #:tempo-at #:anga-at
    #:beat->seconds #:seconds->beat
+   ;; generalized lanes and derived timelines
+   #:timeline-set #:timeline-remove #:timeline-clear #:lane-at
+   #:derive-timeline #:convert-position
+   #:harmony-at #:scale-at #:nadai-at
    ;; values
    #:fields #:field #:fields-keys #:merge-fields #:fields-p #:map-fields
    #:tuple #:tuple-p #:tuple-length #:tuple-ref #:tuple-values
