@@ -502,6 +502,23 @@ Examples:
 => (2 1 :DRUTAM)
 ```
 
+### apply-groove
+
+`(tl-or-groove p)`
+
+Apply a GROOVE template (from TL-OR-GROOVE, either a GROOVE or a TIMELINE
+whose :GROOVE lane is read at each event's onset) to pattern P, shifting wholes
+and parts by the step offset and scaling :VELOCITY on fields maps. A phrase
+keeps its length.
+
+Examples:
+
+```lisp
+(event-whole-start
+ (second (query (apply-groove (make-groove 1/2 '(0 1/16)) (seq :a :b)) 0 1 (make-context :cycle 1))))
+=> 9/16
+```
+
 ### as-field
 
 `(key p)`
@@ -778,7 +795,7 @@ Examples:
 
 `(instance)`
 
-The context's cycle length in beats (a positive rational), or :free.
+The context's cycle length in beats (a positive rational), :bar, or :free.
 
 Examples:
 
@@ -850,9 +867,24 @@ Examples:
 => 7
 ```
 
+### context-timeline
+
+`(instance)`
+
+The immutable TIMELINE-SNAPSHOT bound to CTX, or NIL.
+
+Examples:
+
+```lisp
+(context-timeline (make-context))
+=> NIL
+(timeline-snapshot-p (context-timeline (make-context :timeline (make-timeline))))
+=> T
+```
+
 ### context-with
 
-`(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)) (salt (context-salt ctx)))`
+`(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)) (salt (context-salt ctx)) (timeline (context-timeline ctx)))`
 
 Return a copy of CTX with the given slots changed. Slots not given keep
 their value in CTX; the new values are checked as by MAKE-CONTEXT.
@@ -907,6 +939,88 @@ Examples:
         (query (counter (seq :a :b) :repeat-each-pass t) 0 4
                (make-context :pass 1 :loop '(0 . 4))))
 => (0 1)
+```
+
+### cue-action
+
+`(instance)`
+
+The pure-data action descriptor of CUE.
+
+Examples:
+
+```lisp
+(cue-action (make-cue :intro :start))
+=> :START
+```
+
+### cue-at
+
+`(tl pos &key (pass 0) (default nil))`
+
+Return the CUE at POS on TL, or DEFAULT (nil) when unset. Never executes
+any action.
+
+Examples:
+
+```lisp
+(cue-at (make-timeline) (bar 1))
+=> NIL
+```
+
+### cue-data
+
+`(instance)`
+
+The pure-data payload of CUE, or NIL.
+
+Examples:
+
+```lisp
+(cue-data (make-cue :intro :start :data '(:bar 1)))
+=> (:BAR 1)
+```
+
+### cue-name
+
+`(instance)`
+
+The name of CUE.
+
+Examples:
+
+```lisp
+(cue-name (make-cue :intro :start))
+=> :INTRO
+```
+
+### cue-p
+
+`(object)`
+
+Return T when OBJECT is a CUE, else NIL.
+
+Examples:
+
+```lisp
+(cue-p (make-cue :intro :start))
+=> T
+```
+
+### cues-in
+
+`(tl start end)`
+
+Return a list of (BEAT . CUE) pairs for all :CUE entries on TL whose beat
+lies in [START, END). Never executes any action.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :cue 4 (make-cue :a :go))
+  (length (cues-in tl 0 8)))
+=> 1
 ```
 
 ### cycle-end
@@ -991,6 +1105,22 @@ Examples:
 => (1 2 4 6 8)
 ```
 
+### density-at
+
+`(tl pos &key (pass 0) (default nil default-p))`
+
+Return the density value at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :density (bar 1) 1/2)
+  (density-at tl (bar 1)))
+=> 1/2
+```
+
 ### derive-timeline
 
 `(parent &key name (ratio 1) (meter (quote (4 4))) (tempo 120) (beat-unit 1/4))`
@@ -1005,6 +1135,23 @@ Examples:
        (c (derive-timeline p :name :poly :ratio 3/2)))
   (convert-position p c 2))
 => 3
+```
+
+### elapsed->position
+
+`(tl elapsed)`
+
+Convert monotonic ELAPSED beats on TL to (values POSITION-BEAT PASS).
+When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEAT into
+[LS, LE) and increments PASS from 0; otherwise returns (values ELAPSED 0).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (multiple-value-list (elapsed->position tl 20)))
+=> (4 1)
 ```
 
 ### euclid
@@ -1273,6 +1420,71 @@ Examples:
 => (2 (0 1))
 ```
 
+### groove-at
+
+`(tl pos &key (pass 0) (default nil))`
+
+Return the GROOVE template at POS on TL, or DEFAULT (nil) when unset.
+
+Examples:
+
+```lisp
+(groove-at (make-timeline) (bar 1))
+=> NIL
+```
+
+### groove-offsets
+
+`(instance)`
+
+The simple-vector of rational microtiming offsets in beats for GROOVE.
+
+Examples:
+
+```lisp
+(groove-offsets (make-groove 1/2 '(0 1/16)))
+=> #(0 1/16)
+```
+
+### groove-p
+
+`(object)`
+
+Return T when OBJECT is a GROOVE template, else NIL.
+
+Examples:
+
+```lisp
+(groove-p (make-groove 1/2 '(0 1/16)))
+=> T
+```
+
+### groove-subdivision
+
+`(instance)`
+
+The subdivision duration in beats of GROOVE.
+
+Examples:
+
+```lisp
+(groove-subdivision (make-groove 1/2 '(0 1/16)))
+=> 1/2
+```
+
+### groove-velocities
+
+`(instance)`
+
+The simple-vector of velocity multipliers for GROOVE, or NIL.
+
+Examples:
+
+```lisp
+(groove-velocities (make-groove 1/2 '(0 1/16) '(1 3/4)))
+=> #(1 3/4)
+```
+
 ### harmony-at
 
 `(tl pos &key (pass 0))`
@@ -1286,6 +1498,22 @@ Examples:
   (timeline-set tl :harmony (bar 1) :cmaj)
   (harmony-at tl (bar 1)))
 => :CMAJ
+```
+
+### intensity-at
+
+`(tl pos &key (pass 0) (default nil default-p))`
+
+Return the intensity value at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :intensity 0 1/2)
+  (intensity-at tl 0))
+=> 1/2
 ```
 
 ### irand
@@ -1352,6 +1580,41 @@ Examples:
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
 ```
 
+### key-signature-at
+
+`(tl pos &key (pass 0))`
+
+Return the key signature (signed number of sharps/flats) at POS on TL from
+the :KEY-SIGNATURE lane if set, else derived from a 7-note diatonic 12-EDO
+mode on :MODE or :SCALE, else NIL.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :mode (bar 1) (nami-scales:mode :major :g4))
+  (key-signature-at tl (bar 1)))
+=> 1
+```
+
+### lane
+
+`(name &key (default nil default-p))`
+
+Return a continuous pattern reading lane NAME from the query context's
+timeline at each sample time. Signals TIMELINE-ERROR when queried without a
+timeline, or when NAME is unset and no DEFAULT is given.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :intensity 0 0 :kind :ramp :curve :linear)
+  (timeline-set tl :intensity 4 1)
+  (mapcar #'event-value (query (with-timeline tl (segment 2 (lane :intensity))) 0 4)))
+=> (1/4 3/4)
+```
+
 ### lane-at
 
 `(tl lane pos &key (pass 0) (default nil default-p))`
@@ -1412,21 +1675,38 @@ Examples:
 
 ### make-context
 
-`(&key (cycle 4) (seed 0) (pass 0) loop (salt 0))`
+`(&key (cycle 4 cycle-p) (seed 0) (pass 0) loop (salt 0) timeline)`
 
-Return a query context. CYCLE is a positive rational number of beats or
-:free, SEED an integer, PASS an integer >= 0, LOOP nil or a cons of rationals
-(start . end) with start < end, and SALT an integer (default 0). The defaults
-are a 4-beat cycle, seed 0, pass 0, no loop and salt 0. A bad argument signals
-BAD-SPAN or PATTERN-ERROR; a float cycle signals TIME-NOT-RATIONAL.
+Return a query context. CYCLE is a positive rational number of beats, :BAR
+(default when TIMELINE is given), or :FREE; SEED an integer; PASS an integer
+>= 0; LOOP nil or a cons of rationals (start . end) with start < end; SALT an
+integer (default 0); and TIMELINE a TIMELINE or TIMELINE-SNAPSHOT (captured as
+an immutable snapshot). Defaults without TIMELINE are a 4-beat cycle, seed 0,
+pass 0, no loop, salt 0, and no timeline.
 
 Examples:
 
 ```lisp
 (context-cycle (make-context :cycle 2))
 => 2
+(context-cycle (make-context :timeline (make-timeline)))
+=> :BAR
 (handler-case (make-context :cycle 0) (bad-span () :signalled))
 => :SIGNALLED
+```
+
+### make-cue
+
+`(name action &key data)`
+
+Create a pure-data CUE with NAME, ACTION, and optional DATA. Functions are
+rejected via CHECK-VALUE so timeline queries stay pure.
+
+Examples:
+
+```lisp
+(cue-name (make-cue :drop :scene :data :b))
+=> :DROP
 ```
 
 ### make-event
@@ -1444,6 +1724,21 @@ Examples:
 => #<EVENT :A whole [0, 1) part [0, 1/2)>
 (make-event :part-start 0 :part-end 1 :value 0.5)
 => #<EVENT 0.5 continuous part [0, 1)>
+```
+
+### make-groove
+
+`(subdivision offsets &optional velocities)`
+
+Create a GROOVE template with SUBDIVISION (positive rational beats),
+OFFSETS (non-empty sequence of rational beat offsets), and optional VELOCITIES
+(sequence of real multipliers matching OFFSETS in length).
+
+Examples:
+
+```lisp
+(groove-subdivision (make-groove 1/4 '(0 1/32)))
+=> 1/4
 ```
 
 ### make-meter
@@ -1771,6 +2066,20 @@ Examples:
 => T
 ```
 
+### metric-weight-at
+
+`(tl pos &key (pass 0))`
+
+Return the metric weight at POS on TL: the :METRIC-WEIGHT lane entry when
+set, else derived from the active meter's grouping via METER-METRIC-WEIGHT.
+
+Examples:
+
+```lisp
+(metric-weight-at (make-timeline) (bar 1 1))
+=> 1
+```
+
 ### nadai-at
 
 `(tl pos &key (pass 0) (default 4))`
@@ -2038,6 +2347,23 @@ Examples:
 => :NOT-A-PHRASE
 ```
 
+### pitch-env-at
+
+`(tl pos &key (pass 0))`
+
+Build a NAMI-SCALES:PITCH-ENV from TL's :SCALE, :MODE (falling back to
+:SCALE when :SCALE holds a NAMI-SCALES:MODE), :HARMONY, and :TRANSPOSE lanes at
+POS. Musical lanes have no silent default.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :scale (bar 1) (nami-scales:mode :major :c4))
+  (nami-scales:pitch-env-p (pitch-env-at tl (bar 1))))
+=> T
+```
+
 ### ply
 
 `(n p)`
@@ -2102,6 +2428,23 @@ Examples:
 ```lisp
 (mapcar #'event-value (query (pmin (seq 1 5) 3) 0 4))
 => (1 3)
+```
+
+### position->next-elapsed
+
+`(tl target from)`
+
+Return the smallest elapsed beat >= FROM on TL that lands at TARGET
+(a BAR-POS or exact rational beat), or NIL if TARGET is unreachable (past FROM
+with no loop wrapping it).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (position->next-elapsed tl 4 10))
+=> 20
 ```
 
 ### pure
@@ -2226,6 +2569,22 @@ Examples:
 => (101 2 3 4)
 ```
 
+### register-at
+
+`(tl pos &key part (pass 0) (default nil default-p))`
+
+Return the register range at POS on TL (for PART if given and the lane holds
+a plist). Signals TIMELINE-ERROR unless DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :register (bar 1) '(:bass (36 60)))
+  (register-at tl (bar 1) :part :bass))
+=> (36 60)
+```
+
 ### repeat-each-pass
 
 `(p)`
@@ -2241,6 +2600,39 @@ Examples:
 (mapcar #'event-value
         (query (repeat-each-pass (pass-number)) 0 8 (make-context :pass 3)))
 => (0 0)
+```
+
+### resolve-pitch-at
+
+`(tl pos pitch &key (pass 0))`
+
+Resolve symbolic PITCH (Hz, MIDI, note keyword, DEGREE, CHORD-TONE, etc.)
+against TL at POS via PITCH-ENV-AT. Signals NAMI-SCALES:PITCH-ERROR when a
+required :MODE or :HARMONY is missing.
+
+Examples:
+
+```lisp
+(resolve-pitch-at (make-timeline) (bar 1) :a4)
+=> 440.0d0
+```
+
+### resolve-swing
+
+`(tl pos &key part pattern-swing player-swing (pass 0))`
+
+Resolve swing across the 4-level hierarchy at POS on TL:
+1. PATTERN-SWING, 2. PLAYER-SWING, 3. timeline PART entry, 4. timeline overall.
+Any level may be a rational amount, (:AMOUNT s :EVERY sub), or (:SCALE factor)
+scaling the level below it. Returns (values AMOUNT EVERY).
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 1/2))
+  (multiple-value-list (resolve-swing tl 0 :player-swing '(:scale 1/2))))
+=> (1/6 1/2)
 ```
 
 ### rev
@@ -2337,6 +2729,22 @@ Examples:
 => :IONIAN
 ```
 
+### section-at
+
+`(tl pos &key (pass 0) (default nil default-p))`
+
+Return the section label at POS on TL. Signals TIMELINE-ERROR unless
+DEFAULT is given when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :section (bar 1) :intro)
+  (section-at tl (bar 1)))
+=> :INTRO
+```
+
 ### segment
 
 `(n p)`
@@ -2373,6 +2781,25 @@ Examples:
 => (#<EVENT :A whole [0, 2) part [0, 2)> #<EVENT :B whole [2, 4) part [2, 4)>)
 (mapcar #'event-part-start (query (seq :a :b :c) 0 4))
 => (0 4/3 8/3)
+```
+
+### set-loop
+
+`(tl start &optional (end nil end-p))`
+
+Set the loop region on TL and return TL.
+- (set-loop tl nil): clear the loop.
+- (set-loop tl n): loop bars 1 through N (i.e. [bar 1, bar N+1)).
+- (set-loop tl start end): loop [START, END) where START and END are BAR-POS
+  or exact rational beats with START < END.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (set-loop tl 4)
+  (timeline-loop tl))
+=> (0 . 16)
 ```
 
 ### shift
@@ -2547,6 +2974,22 @@ Examples:
 => (1 11 2 12)
 ```
 
+### swing-at
+
+`(tl pos &key part (pass 0))`
+
+Return (values AMOUNT EVERY) from TL's :SWING lane at POS (for PART when
+given), or (values 0 NIL) when unset.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 1/2))
+  (multiple-value-list (swing-at tl 0)))
+=> (1/3 1/2)
+```
+
 ### swing-by
 
 `(amount n p)`
@@ -2701,6 +3144,20 @@ Examples:
   (timeline-clear tl :section)
   (lane-at tl :section (bar 1) :default :none))
 => :NONE
+```
+
+### timeline-loop
+
+`(tl)`
+
+Return the loop region of TL (a TIMELINE or TIMELINE-SNAPSHOT) as
+(START-BEAT . END-BEAT), or NIL when no loop is active.
+
+Examples:
+
+```lisp
+(timeline-loop (make-timeline))
+=> NIL
 ```
 
 ### timeline-name
@@ -2872,6 +3329,19 @@ Examples:
 => 3
 (event-value (first (query (to-pattern #(400 800)) 0 4)))
 => #(400 800)
+```
+
+### transpose-at
+
+`(tl pos &key (pass 0) (default 0))`
+
+Return the global transposition at POS on TL (default 0).
+
+Examples:
+
+```lisp
+(transpose-at (make-timeline) (bar 1))
+=> 0
 ```
 
 ### tuple
@@ -3145,8 +3615,9 @@ Examples:
 `(p cycle)`
 
 Return P queried with the context's cycle replaced by CYCLE, a positive
-rational number of beats or :free. P is made a pattern by TO-PATTERN. A bad
-CYCLE signals BAD-SPAN. A phrase keeps its length.
+rational number of beats, :bar (following the context's timeline), or :free.
+P is made a pattern by TO-PATTERN. A bad CYCLE signals BAD-SPAN. A phrase
+keeps its length.
 
 Examples:
 
@@ -3155,6 +3626,39 @@ Examples:
 => (0 1)
 (mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
 => (0 1 2 3)
+```
+
+### with-swing
+
+`(swing-spec p &key part)`
+
+Apply swing SWING-SPEC (resolved against the context's timeline when
+present, for optional PART) to P using SWING-WARP/SWING-UNWARP. A phrase keeps
+its length.
+
+Examples:
+
+```lisp
+(mapcar #'event-whole-end
+        (query (with-swing '(:amount 1/3 :every 1) (seq :a :b)) 0 1 (make-context :cycle 1)))
+=> (2/3 1)
+```
+
+### with-timeline
+
+`(tl p &key (cycle :bar))`
+
+Return P queried with TL's immutable TIMELINE-SNAPSHOT bound in the query
+context. Each query captures a fresh snapshot at query start. CYCLE defaults
+to :BAR (unless the outer context already has :FREE). A phrase keeps its length.
+
+Examples:
+
+```lisp
+(let ((tl (make-timeline)))
+  (timeline-set tl :meter (bar 2) (meter '(7 8)))
+  (mapcar #'event-whole-end (query (with-timeline tl (pure :x)) 0 15/2)))
+=> (4 15/2)
 ```
 
 ### within
