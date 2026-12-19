@@ -2,23 +2,6 @@
 
 (in-package #:nami-patterns)
 
-;;; Copy-on-write helpers
-
-(defun snapshot-with-lanes (snap lanes &key (loop (timeline-snapshot-loop snap) loop-p)
-                                         (meter-segs (timeline-snapshot-meter-segments snap))
-                                         (tempo-segs (timeline-snapshot-tempo-segments snap)))
-  (%make-timeline-snapshot
-   (timeline-snapshot-id snap)
-   (timeline-snapshot-name snap)
-   (timeline-snapshot-beat-unit snap)
-   (timeline-snapshot-ratio snap)
-   (timeline-snapshot-parent-snapshot snap)
-   (1+ (timeline-snapshot-version snap))
-   lanes
-   (if loop-p loop (timeline-snapshot-loop snap))
-   meter-segs
-   tempo-segs))
-
 (defun timeline-set (tl lane pos value &key (kind :held) (curve :linear))
   "Set LANE on TL at POS (a BAR-POS or exact rational beat) to VALUE and
 return TL. KIND is :HELD (default), :RAMP (numeric; CURVE is :LINEAR, :EXP,
@@ -679,7 +662,7 @@ Examples:
           (cond
             ((null matches) nil)
             ((null (rest matches)) (first matches))
-            (t (let* ((rnote (nami-scales::mode-root-note mode))
+            (t (let* ((rnote (nami-scales:mode-root-note mode))
                       (rname (and (keywordp rnote) (symbol-name rnote))))
                  (cond
                    ((and rname (find #\+ rname)) (or (find-if #'plusp matches) (first matches)))

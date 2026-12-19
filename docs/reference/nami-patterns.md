@@ -888,7 +888,7 @@ Examples:
 
 ### context-with
 
-`(ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)) (salt (context-salt ctx)) (timeline (context-timeline ctx)))`
+`(ctx &key (cycle (context-cycle ctx) cycle-p) (seed (context-seed ctx)) (pass (context-pass ctx)) (loop (context-loop ctx)) (salt (context-salt ctx)) (timeline (context-timeline ctx)))`
 
 Return a copy of CTX with the given slots changed. Slots not given keep
 their value in CTX; the new values are checked as by MAKE-CONTEXT.
@@ -908,7 +908,8 @@ Examples:
 
 Convert POS (a BAR-POS or exact rational beat) on FROM-TL to the exact
 corresponding beat on TO-TL. Derived timelines sharing an ancestor convert by
-exact rational ratio; independent timelines convert via seconds.
+exact rational ratio unless either has a local :TEMPO override; independent
+timelines (and locally-temped derived timelines) convert via seconds.
 
 Examples:
 
@@ -1622,12 +1623,13 @@ Examples:
 
 ### lane-at
 
-`(tl lane pos &key (pass 0) (default nil default-p))`
+`(tl lane pos &key (pass 0) (seed 0) (salt 0) (default nil default-p))`
 
 Read LANE at POS (BAR-POS or exact rational beat) on TL (a TIMELINE or
-TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). Walks derived
-parents if unset locally. If still unset, returns DEFAULT when provided, else
-signals TIMELINE-ERROR naming timeline, lane, bar and beat.
+TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). SEED and SALT
+are passed to :PATTERN lane queries. Walks derived parents if unset locally.
+If still unset, returns DEFAULT when provided, else signals TIMELINE-ERROR
+naming timeline, lane, bar and beat.
 
 Examples:
 
@@ -2613,8 +2615,8 @@ Examples:
 `(tl pos pitch &key (pass 0))`
 
 Resolve symbolic PITCH (Hz, MIDI, note keyword, DEGREE, CHORD-TONE, etc.)
-against TL at POS via PITCH-ENV-AT. Signals NAMI-SCALES:PITCH-ERROR when a
-required :MODE or :HARMONY is missing.
+against TL at POS via PITCH-ENV-AT. Signals TIMELINE-ERROR (naming timeline,
+lane, bar, and beat) when a required :MODE, :HARMONY, or :SCALE is missing.
 
 Examples:
 
@@ -3625,7 +3627,7 @@ Examples:
 
 ### with-cycle
 
-`(p cycle)`
+`(cycle p)`
 
 Return P queried with the context's cycle replaced by CYCLE, a positive
 rational number of beats, :bar (following the context's timeline), or :free.
@@ -3637,7 +3639,7 @@ Examples:
 ```lisp
 (mapcar #'event-value (query (cycle-number) 0 8))
 => (0 1)
-(mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
+(mapcar #'event-value (query (with-cycle 2 (cycle-number)) 0 8))
 => (0 1 2 3)
 ```
 
@@ -3646,8 +3648,9 @@ Examples:
 `(swing-spec p &key part)`
 
 Apply swing SWING-SPEC (resolved against the context's timeline when
-present, for optional PART) to P using SWING-WARP/SWING-UNWARP. A phrase keeps
-its length.
+present, for optional PART) to P using SWING-WARP/SWING-UNWARP. When swing
+changes partway through a held event, each end of its whole is warped with the
+swing active at that end. A phrase keeps its length.
 
 Examples:
 
@@ -3659,11 +3662,12 @@ Examples:
 
 ### with-timeline
 
-`(tl p &key (cycle :bar))`
+`(tl p &key (cycle :bar cycle-p))`
 
 Return P queried with TL's immutable TIMELINE-SNAPSHOT bound in the query
 context. Each query captures a fresh snapshot at query start. CYCLE defaults
-to :BAR (unless the outer context already has :FREE). A phrase keeps its length.
+to :BAR unless an outer context already has :FREE or an explicit :CYCLE. A
+phrase keeps its length.
 
 Examples:
 

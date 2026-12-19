@@ -341,7 +341,7 @@ when no length remains the result is silence."
 
 ;;; Context combinators
 
-(defun with-cycle (p cycle)
+(defun with-cycle (cycle p)
   "Return P queried with the context's cycle replaced by CYCLE, a positive
 rational number of beats, :bar (following the context's timeline), or :free.
 P is made a pattern by TO-PATTERN. A bad CYCLE signals BAD-SPAN. A phrase
@@ -350,7 +350,7 @@ keeps its length.
 Examples:
 (mapcar #'event-value (query (cycle-number) 0 8))
 => (0 1)
-(mapcar #'event-value (query (with-cycle (cycle-number) 2) 0 8))
+(mapcar #'event-value (query (with-cycle 2 (cycle-number)) 0 8))
 => (0 1 2 3)"
   (let ((p (to-pattern p)))
     (unless (or (eq cycle :free) (eq cycle :bar))

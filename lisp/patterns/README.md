@@ -23,7 +23,7 @@ The systems are not in Quicklisp. Clone the repository and build the engine
 first; see the top-level `README.md` for the Odin and C toolchain it needs.
 
 - SBCL 2.6.11 exactly. `lisp/patterns/test.sh` refuses any other version, and
-  the version is pinned in `lisp/patterns/sbcl-version`.
+  the version is pinned in `tools/sbcl-version`.
 - Quicklisp, with `cffi`, `bordeaux-threads`, `named-readtables` and
   `parachute` available.
 - From the repository root, build the engine and the client library:

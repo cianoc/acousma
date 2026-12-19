@@ -33,8 +33,8 @@
 
 (define-test with-cycle-overrides
   :parent nami-patterns/tests
-  (is evs= '((0 5 0 5 :a) (5 10 5 10 :a)) (evs (with-cycle :a 5) 0 10 :cycle 4))
-  (fail (query (with-cycle :a :free) 0 1) 'no-cycle))
+  (is evs= '((0 5 0 5 :a) (5 10 5 10 :a)) (evs (with-cycle 5 :a) 0 10 :cycle 4))
+  (fail (query (with-cycle :free :a) 0 1) 'no-cycle))
 
 (define-test cycle-and-pass-number
   :parent nami-patterns/tests

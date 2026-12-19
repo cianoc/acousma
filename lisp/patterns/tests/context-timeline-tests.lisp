@@ -82,8 +82,8 @@
                           es))))
           (is equal (sig (query p 0 15/2 ctx))
               (sig (append (query p 0 5 ctx) (query p 5 15/2 ctx))))))
-      ;; Fixed grid with (with-cycle p (beats 4)) ignores the 7/8 meter change
-      (let ((fe (query (with-cycle (seq 1 2 3 4) (beats 4)) 0 8 ctx)))
+      ;; Fixed grid with (with-cycle (beats 4) p) ignores the 7/8 meter change
+      (let ((fe (query (with-cycle (beats 4) (seq 1 2 3 4)) 0 8 ctx)))
         (is eql 8 (length fe))
         (is eql 4 (event-whole-start (fifth fe)))
         (is eql 5 (event-whole-end (fifth fe)))))))
@@ -163,8 +163,8 @@
   :parent nami-patterns/tests
   (let ((tl (make-timeline :name :outer)))
     (timeline-set tl :meter (bar 2) (meter '(7 8)))
-    ;; Explicit numeric outer cycle (with-cycle ... 4) must not be overridden to :bar
-    (let* ((p (with-cycle (with-timeline tl (seq 1 2 3 4)) 4))
+    ;; Explicit numeric outer cycle (with-cycle 4 ...) must not be overridden to :bar
+    (let* ((p (with-cycle 4 (with-timeline tl (seq 1 2 3 4))))
            (es (query p 0 8)))
       (is eql 8 (length es))
       (is eql 4 (event-whole-start (fifth es)))

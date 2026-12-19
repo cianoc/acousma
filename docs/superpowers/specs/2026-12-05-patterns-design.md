@@ -115,7 +115,7 @@ Within the core, three pattern models were considered:
   - `fast`, `slow`, `shift`, `every`, `when`;
   - `fit` to a number of bars;
   - Euterpea-style sequential and parallel composition of finite phrases, for composed forms.
-  - When a pattern's cycle is `:bar` and meters change between bars, `seq`, `steps`, `euclid`, `rhythm-tree` and signals divide each bar proportionally to its length, and `cat` scales child cycle `m` linearly to fit target bar `n` when their bar lengths differ. Use `(with-cycle p (beats n))` to keep a fixed `n`-beat grid across meter changes.
+  - When a pattern's cycle is `:bar` and meters change between bars, `seq`, `steps`, `euclid`, `rhythm-tree` and signals divide each bar proportionally to its length, and `cat` scales child cycle `m` linearly to fit target bar `n` when their bar lengths differ. Use `(with-cycle (beats n) p)` to keep a fixed `n`-beat grid across meter changes. *(Amendment 2026-12-19: the `with-*` functions take the pattern last, to match `with-timeline` and `with-swing`.)*
 - **Phrase length.** A phrase's length survives transformation:
   - The `!` operators, `pmap`, `as-field`, `structure-only` and `nudge` keep the length of the side whose structure is kept. With structure from both sides (`!+!` and the like), the result has the shorter of the two lengths.
   - `fast` and `slow` by a plain number scale the length by the same factor: `(fast 2 p)` on a 4-beat phrase is a 2-beat phrase.

@@ -76,10 +76,10 @@ and 7/8 of a beat each in bar 2 (7/8):
 ```
 
 To keep a **fixed grid** across meter changes (for example a 4-beat polymetric
-ostinato ignoring the 7/8 bar line), wrap the pattern with `(with-cycle p (beats 4))`:
+ostinato ignoring the 7/8 bar line), wrap the pattern with `(with-cycle (beats 4) p)`:
 
 ```lisp
-(let ((es (query (with-cycle (seq 1 2 3 4) (beats 4)) 0 8 *ctx*)))
+(let ((es (query (with-cycle (beats 4) (seq 1 2 3 4)) 0 8 *ctx*)))
   (list (length es)
         (event-whole-start (fifth es))
         (event-whole-end (fifth es))))

@@ -59,7 +59,14 @@ starting with 0, ascending, within one period.
 
 Examples:
 (mode-degrees (mode :major :c4))
-=> #(0 2 4 5 7 9 11)")
+=> #(0 2 4 5 7 9 11)"
+      (documentation 'mode-root-note 'function)
+      "Return the keyword note spelling given for MODE's root, or NIL when
+constructed from an integer step or rotated.
+
+Examples:
+(mode-root-note (mode :major :g-4))
+=> :G-4")
 
 (defun mode-size (mode)
   "Return the number of degrees in one period of MODE.

@@ -86,12 +86,30 @@ Examples:
   (meter-segments nil :type list :read-only t)
   (tempo-segments nil :type list :read-only t))
 
-(defstruct (timeline (:constructor %make-timeline (lock parent snapshot))
+(defstruct (timeline (:constructor %make-timeline (id lock parent snapshot))
                      (:conc-name %timeline-)
                      (:copier nil))
+  (id 0 :read-only t)
   (lock (sb-thread:make-mutex :name "timeline") :read-only t)
   (parent nil :read-only t)
   (snapshot nil))
+
+(defun snapshot-with-lanes (snap lanes &key (loop (timeline-snapshot-loop snap) loop-p)
+                                         (parent-snapshot (timeline-snapshot-parent-snapshot snap) parent-p)
+                                         (meter-segs (timeline-snapshot-meter-segments snap))
+                                         (tempo-segs (timeline-snapshot-tempo-segments snap))
+                                         (version (1+ (timeline-snapshot-version snap))))
+  (%make-timeline-snapshot
+   (timeline-snapshot-id snap)
+   (timeline-snapshot-name snap)
+   (timeline-snapshot-beat-unit snap)
+   (timeline-snapshot-ratio snap)
+   (if parent-p parent-snapshot (timeline-snapshot-parent-snapshot snap))
+   version
+   lanes
+   (if loop-p loop (timeline-snapshot-loop snap))
+   meter-segs
+   tempo-segs))
 
 (setf (documentation 'timeline-snapshot 'type)
       "An immutable snapshot of a TIMELINE at a specific version.
@@ -141,17 +159,10 @@ Examples:
                    (let ((cur (%timeline-snapshot tl-or-snap)))
                      (if (eq psnap (timeline-snapshot-parent-snapshot cur))
                          cur
-                         (let ((rebuilt (%make-timeline-snapshot
-                                         (timeline-snapshot-id cur)
-                                         (timeline-snapshot-name cur)
-                                         (timeline-snapshot-beat-unit cur)
-                                         (timeline-snapshot-ratio cur)
-                                         psnap
-                                         (timeline-snapshot-version cur)
-                                         (timeline-snapshot-lanes cur)
-                                         (timeline-snapshot-loop cur)
-                                         (timeline-snapshot-meter-segments cur)
-                                         (timeline-snapshot-tempo-segments cur))))
+                         (let ((rebuilt (snapshot-with-lanes
+                                         cur (timeline-snapshot-lanes cur)
+                                         :parent-snapshot psnap
+                                         :version (timeline-snapshot-version cur))))
                            (setf (%timeline-snapshot tl-or-snap) rebuilt)
                            rebuilt))))))
            snap)))
@@ -168,9 +179,7 @@ reusing CTX's snapshot when it is for the same timeline or the per-query cache."
     ((timeline-snapshot-p tl-or-snap) tl-or-snap)
     ((timeline-p tl-or-snap)
      (let* ((ctx-snap (and ctx (context-timeline ctx)))
-            (id (timeline-snapshot-id
-                 (sb-thread:with-mutex ((%timeline-lock tl-or-snap))
-                   (%timeline-snapshot tl-or-snap)))))
+            (id (%timeline-id tl-or-snap)))
        (cond
          ((and ctx-snap (eql (timeline-snapshot-id ctx-snap) id))
           ctx-snap)
@@ -438,7 +447,8 @@ Examples:
                  0 lanes nil
                  meter-segs
                  tempo-segs)))
-      (%make-timeline (sb-thread:make-mutex :name (if name (format nil "timeline ~A" name) "timeline"))
+      (%make-timeline (timeline-snapshot-id snap)
+                      (sb-thread:make-mutex :name (if name (format nil "timeline ~A" name) "timeline"))
                       parent snap))))
 
 ;;; Position & meter queries
@@ -713,15 +723,5 @@ Examples:
                (setf (cdr cell) entries)
                (push (cons lane entries) lanes)))))
       (setf (%timeline-snapshot tl)
-            (%make-timeline-snapshot
-             (timeline-snapshot-id snap)
-             (timeline-snapshot-name snap)
-             (timeline-snapshot-beat-unit snap)
-             (timeline-snapshot-ratio snap)
-             (timeline-snapshot-parent-snapshot snap)
-             (1+ (timeline-snapshot-version snap))
-             lanes
-             (timeline-snapshot-loop snap)
-             meter-segs
-             tempo-segs))))
+            (snapshot-with-lanes snap lanes :meter-segs meter-segs :tempo-segs tempo-segs))))
   tl)

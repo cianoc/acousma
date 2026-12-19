@@ -123,7 +123,7 @@ a function giving the number of step calls so far."
 (define-test checkpoints-free-cycle
   :parent nami-patterns/tests
   ;; with :free the grid is every 16 beats; values match a cycle-length query
-  (let ((p (counter (with-cycle (seq :x :x) 1))))
+  (let ((p (counter (with-cycle 1 (seq :x :x)))))
     (is equal '(80 81) (gen-values p 40 41 :cycle :free))
     (is equal '(0 1 2 3) (gen-values p 0 2 :cycle :free))))
 

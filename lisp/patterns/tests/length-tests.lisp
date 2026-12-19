@@ -155,7 +155,7 @@ whole when it has one, inside [0, length)."
           (list 'expand-tuples (expand-tuples (phrase (pure (tuple 1 2)) 4)))
           (list 'pfilter (pfilter #'evenp p))
           (list 'pfilter-onsets (pfilter-onsets p))
-          (list 'with-cycle (with-cycle p 2))
+          (list 'with-cycle (with-cycle 2 p))
           (list 'repeat-each-pass (repeat-each-pass p))
           (list 'counter (counter p))
           (list 'walk (walk p))
