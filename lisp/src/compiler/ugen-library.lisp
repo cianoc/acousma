@@ -27,6 +27,7 @@
                      y))))
   :characteristic (:fundamental freq)
   :description "Naive (aliasing) sawtooth from -1 to 1, rising."
+  :output-range (-1 1)
   (state (phase 0d0))
   (let ((y (- (* 2d0 phase) 1d0)))
     (setf phase (+ phase (/ freq (sample-rate))))
@@ -48,6 +49,7 @@
                      y))))
   :characteristic (:fundamental freq)
   :description "Sine oscillator from -1 to 1, starting at phase 0."
+  :output-range (-1 1)
   (state (phase 0d0))
   (let ((y (sin (* (* 2d0 pi) phase))))
     (setf phase (+ phase (/ freq (sample-rate))))
@@ -72,6 +74,7 @@
                          y))))))
   :characteristic (:fundamental freq)
   :description "Naive (aliasing) pulse wave: 1 for the first WIDTH of each period, else -1."
+  :output-range (-1 1)
   (state (phase 0d0))
   (let ((y (if (< phase width) 1d0 -1d0)))
     (setf phase (+ phase (/ freq (sample-rate))))

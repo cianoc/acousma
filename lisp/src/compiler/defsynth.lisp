@@ -14,6 +14,7 @@
                                         ; given: what propagate.lisp compiles again
   (test-wrapper nil :read-only t)       ; true for UGEN-TEST-SYNTHDEF's wrappers, which
                                         ; propagation drops instead of compiling again
+  (range-notes nil :read-only t)        ; GRAPH-RANGE-NOTES of its graph, for IR-RANGES
   (library-name nil))                   ; SYNTHDEF-LIBRARY-NAME, made at its first use
 
 (defvar *synthdefs* (make-hash-table :test 'eq :synchronized t)
@@ -29,14 +30,14 @@
 (defun compile-synthdef (name params body &key param-ranges internal test-wrapper)
   "Synthdef NAME compiled from its source with the ugens of *UGENS*, not
 registered. Signals SYNTH-COMPILE-ERROR (see BUILD-GRAPH)."
-  (multiple-value-bind (ir parsed-params num-outputs ugens)
+  (multiple-value-bind (ir parsed-params num-outputs ugens range-notes)
       (build-graph name params body :param-ranges param-ranges :internal internal)
     (let ((ugens (mapcar (lambda (u) (gethash u *ugens*)) ugens)))
       (%make-synthdef :name name :ir ir :params parsed-params :num-outputs num-outputs
                       :ugen-fingerprints (mapcar #'ugen-fingerprint ugens)
                       :ugens (mapcar #'ugen-name ugens)
                       :source (list params body :param-ranges param-ranges :internal internal)
-                      :test-wrapper test-wrapper))))
+                      :test-wrapper test-wrapper :range-notes range-notes))))
 
 (declaim (ftype function read-build-environment-if-possible)) ; build.lisp
 

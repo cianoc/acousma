@@ -119,6 +119,7 @@ digits becomes _, and a leading digit gets a s_ prefix."
   (max-output 1d6 :read-only t)
   (description nil :read-only t)
   (version 1 :read-only t)
+  (output-range nil :read-only t)            ; NIL or (lo hi) in doubles, the declared output range
   ;; Compiled IR templates (defugen.lisp) by the widths of the inputs that
   ;; do not expand; emptied whenever any ugen is defined, as a template
   ;; holds the ugens its body calls inlined. Not read-only only so that
@@ -136,7 +137,9 @@ digits becomes _, and a leading digit gets a s_ prefix."
   (widths #() :read-only t)             ; node widths, by id
   (dependent #() :read-only t)          ; by id: depends on an expanding input, or on state that does
   (widenable nil :read-only t)          ; true when every dependent node, and the output, is 1 wide
-  (ugens '() :read-only t))             ; names of the ugens it inlines, transitively
+  (ugens '() :read-only t)              ; names of the ugens it inlines, transitively
+  (declared '() :read-only t))          ; (id lo hi arg-ids): the outputs of calls in it of ugens
+                                        ; with an :output-range, for range analysis (ranges.lisp)
 
 (defvar *ugens* (make-hash-table :test 'equal :synchronized t)
   "Ugens by symbol name. Operators in a body are matched by symbol name, so
@@ -176,11 +179,14 @@ variables' names) :TEMPLATE (the IR template with every input one channel
 wide, see TEMPLATE-FORM; NIL for a ugen whose :EXPAND NIL input must be wider)
 :REFERENCE :LATENCY :MIN-BLOCK-SIZE :CHARACTERISTIC :MAX-OUTPUT
 :DESCRIPTION :VERSION :LIBM (the libm functions the template calls, in
-order of first use).
+order of first use) :OUTPUT-RANGE (NIL, or the declared (lo hi) in
+double-floats; see DEFUGEN).
 
 Examples:
 (getf (ugen-metadata 'lpf) :characteristic)
 => (:CUTOFF NAMI::FREQ)
+(getf (ugen-metadata 'saw) :output-range)
+=> (-1.0d0 1.0d0)
 (ugen-metadata 'no-such-ugen)
 => NIL"
   (let ((u (find-ugen name)))
@@ -192,7 +198,8 @@ Examples:
                  :min-block-size (ugen-min-block-size u) :characteristic (ugen-characteristic u)
                  :max-output (ugen-max-output u) :description (ugen-description u)
                  :version (ugen-version u)
-                 :libm (and template (libm-functions-in (template-nodes template))))))))
+                 :libm (and template (libm-functions-in (template-nodes template)))
+                 :output-range (ugen-output-range u))))))
 
 (defun canonical-forms (forms)
   "FORMS with every symbol but NIL, T and keywords replaced by its name (the

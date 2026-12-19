@@ -26,6 +26,7 @@
                (:file "compiler/ugen-library")
                (:file "compiler/params")
                (:file "compiler/defsynth")
+               (:file "compiler/ranges")
                (:file "compiler/loop-ir")
                (:file "compiler/emit")
                (:file "compiler/graphviz")
@@ -48,6 +49,7 @@
                (:file "protocol-tests")
                (:file "server-tests")
                (:file "compiler-tests")
+               (:file "ranges-tests")
                (:file "reference")
                (:file "e2e-tests"))
   ;; Signals an error when any test fails, so `asdf:test-system` (and the

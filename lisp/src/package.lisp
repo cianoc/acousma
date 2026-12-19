@@ -60,6 +60,12 @@
    #:defparam-type
    #:find-param-type
    #:synthdef-num-outputs
+   ;; Range analysis (compiler/ranges.lisp)
+   #:ir-ranges
+   #:range-lo
+   #:range-hi
+   #:range-unbounded-source
+   #:synthdef-value-range
    #:synthdef-hash
    #:build-synthdef
    #:build-synthdefs

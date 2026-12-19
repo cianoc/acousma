@@ -369,6 +369,33 @@ Examples:
 => 42
 ```
 
+### ir-ranges
+
+`(ir param-ranges)`
+
+Returns the range of every node of IR, a vector by node id of RANGE
+structures (NIL for an OUT node); read them with RANGE-LO, RANGE-HI and
+RANGE-UNBOUNDED-SOURCE. IR is a graph IR (see SYNTHDEF-IR), or the name of
+a synthdef, whose IR is analysed with what its compilation recorded: the
+declared :OUTPUT-RANGE of each ugen call (see DEFUGEN), the ugen each state
+variable belongs to and the source form of each node. A bare IR has none of
+these, so a ugen's state is reported as (:feedback node). PARAM-RANGES is a
+list of (name lo hi), NAME a symbol or string matched to a parameter's name
+without regard to case, giving that parameter (or array parameter's
+elements) the range [LO, HI] in place of its own; NIL uses the ranges
+declared in the IR. Bounds are rounded outward (see ranges.lisp).
+
+Examples:
+
+```lisp
+(defsynth doc-ranged ((amp :range (0 1)) (time 1)) (out 0 (* amp time)))
+(range-unbounded-source (aref (ir-ranges 'doc-ranged nil) 2))
+=> (:PARAM "time")
+(let ((r (aref (ir-ranges 'doc-ranged '((time 0 5))) 2)))
+  (list (range-lo r) (range-hi r) (range-unbounded-source r)))
+=> (0.0d0 5.0d0 NIL)
+```
+
 ### load-client-library
 
 `nil`
@@ -587,6 +614,60 @@ Examples (engine):
 (let ((server (boot :driver :null)))
   (list (quit) (server-alive-p server) *server*))
 => (NIL NIL NIL)
+```
+
+### range-hi
+
+`(instance)`
+
+Returns the upper bound of the RANGE R, a double-float: every value of
+the node other than NaN is at most this. Positive infinity when the
+analysis knows no upper bound.
+
+Examples:
+
+```lisp
+(defsynth doc-ranged ((amp :range (0 1))) (out 0 (* amp 3)))
+(range-hi (aref (ir-ranges 'doc-ranged nil) 2))
+=> 3.0d0
+```
+
+### range-lo
+
+`(instance)`
+
+Returns the lower bound of the RANGE R, a double-float: every value of
+the node other than NaN is at least this. Negative infinity when the
+analysis knows no lower bound.
+
+Examples:
+
+```lisp
+(defsynth doc-ranged ((amp :range (0 1))) (out 0 (* amp 3)))
+(range-lo (aref (ir-ranges 'doc-ranged nil) 2))
+=> 0.0d0
+```
+
+### range-unbounded-source
+
+`(instance)`
+
+Returns NIL when the RANGE R is bounded (its bounds are finite and the
+node is never NaN), else a plist naming why it is not: (:param name)
+for a parameter with no range, (:input k), (:sample-rate), (:state ugen)
+for a ugen's state, (:feedback form), (:division form) for a division by
+a range holding 0, (:function f form) for sqrt, log or tan outside their
+bounded domain, or (:overflow form). FORM is the source form that made
+the node.
+
+Examples:
+
+```lisp
+(defsynth doc-ranged ((amp :range (0 1)) (time 1)) (out 0 (* amp time)))
+(range-unbounded-source (aref (ir-ranges 'doc-ranged nil) 0))
+=> NIL
+(range-unbounded-source (aref (ir-ranges 'doc-ranged nil) 2))
+=> (:PARAM "time")
 ```
 
 ### refresh-build-environment
@@ -1164,6 +1245,33 @@ Examples:
 => NIL
 ```
 
+### synthdef-value-range
+
+`(name form)`
+
+Returns the range of FORM's value evaluated as in the body of synthdef
+NAME, with its parameters, as three values: the lower and upper bounds
+(double-floats, possibly infinite) and NIL when the value is bounded, else
+the plist naming the source of its unboundedness (see
+RANGE-UNBOUNDED-SOURCE). A value of several channels gives the hull of
+its channels. FORM is compiled into a scratch graph, as a DEFSYNTH body
+form other than OUT is; it signals SYNTH-COMPILE-ERROR as that would. The
+synthdef is not changed.
+
+Examples:
+
+```lisp
+(defsynth doc-ranged ((a :range (0 10)) (time 1)) (out 0 a))
+(multiple-value-list (synthdef-value-range 'doc-ranged '(* (+ a 1) 2)))
+=> (2.0d0 22.0d0 NIL)
+(multiple-value-list (synthdef-value-range 'doc-ranged '(saw (* a 100))))
+=> (-1.0d0 1.0d0 NIL)
+(third (multiple-value-list (synthdef-value-range 'doc-ranged '(/ 1 a))))
+=> (:DIVISION (/ 1 A))
+(third (multiple-value-list (synthdef-value-range 'doc-ranged '(lpf (saw 220) 1000))))
+=> (:STATE NAMI::LPF)
+```
+
 ### ugen-metadata
 
 `(name)`
@@ -1174,13 +1282,16 @@ variables' names) :TEMPLATE (the IR template with every input one channel
 wide, see TEMPLATE-FORM; NIL for a ugen whose :EXPAND NIL input must be wider)
 :REFERENCE :LATENCY :MIN-BLOCK-SIZE :CHARACTERISTIC :MAX-OUTPUT
 :DESCRIPTION :VERSION :LIBM (the libm functions the template calls, in
-order of first use).
+order of first use) :OUTPUT-RANGE (NIL, or the declared (lo hi) in
+double-floats; see DEFUGEN).
 
 Examples:
 
 ```lisp
 (getf (ugen-metadata 'lpf) :characteristic)
 => (:CUTOFF NAMI::FREQ)
+(getf (ugen-metadata 'saw) :output-range)
+=> (-1.0d0 1.0d0)
 (ugen-metadata 'no-such-ugen)
 => NIL
 ```
@@ -1382,7 +1493,7 @@ required. Returns NAME.
 
   (defugen name (input-spec ...)
     [:description string] [:version n] [:latency n] [:characteristic (kind input)]
-    [:max-output x] [:min-block-size n] [:reference fn]
+    [:max-output x] [:min-block-size n] [:reference fn] [:output-range (lo hi)]
     form ...)
 
 An INPUT-SPEC is NAME or (NAME &key range default units (expand t) type):
@@ -1435,6 +1546,13 @@ the smallest block size it allows (default 1); REFERENCE, NIL or (lambda
 the list of every input's value at one sample, in declaration order, and
 computing the same equations in the same order as the body.
 
+OUTPUT-RANGE, (lo hi), declares that every output sample lies in [lo, hi]
+when every input is finite. Range analysis (SYNTHDEF-VALUE-RANGE,
+IR-RANGES) takes it as given for each call, instead of the range of the
+inlined body, which is unbounded when it reads a state variable; a call
+with an unbounded input is unbounded. It changes no emitted code. The
+built-in oscillators saw, sin-osc and pulse declare (-1 1).
+
 Examples:
 
 ```lisp
@@ -1460,6 +1578,14 @@ Examples:
 => DOC-LFSR
 (defugen doc-sum ((xs :type (array :max 8))) (mix (channels xs)))
 => DOC-SUM
+(defugen doc-phase ((rate :range (0 1) :default 1/100))
+  :output-range (0 1)
+  (state (phase 0))
+  (setf phase (let ((p (+ phase rate))) (- p (floor p))))
+  phase)
+(defsynth doc-phases ((rate :range (0 1/2))) (out 0 (doc-phase rate)))
+(multiple-value-list (synthdef-value-range 'doc-phases '(doc-phase rate)))
+=> (0.0d0 1.0d0 NIL)
 ```
 
 ## Generic functions

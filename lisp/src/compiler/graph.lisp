@@ -271,7 +271,25 @@ width and element type."
   (widths (make-array 16 :adjustable t :fill-pointer 0))  ; by id (NODE-WIDTH)
   (elements (make-array 16 :adjustable t :fill-pointer 0))  ; by id (NODE-ELEMENT)
   (table (make-hash-table :test 'equal))
-  (params '()))                         ; ((symbol . value) ...)
+  (params '())                          ; ((symbol . value) ...)
+  ;; For range analysis (ranges.lisp); none of it changes the IR.
+  (forms (make-hash-table))             ; id -> the form that first created the node
+  (declared (make-hash-table))          ; id -> (lo hi arg-ids): the output of a call of a
+                                        ; ugen with an :output-range, on those arguments
+  (owners (make-hash-table)))           ; :fb-var id -> the symbol of the ugen whose state it is
+
+(defun graph-range-notes (graph)
+  "What range analysis needs to know about GRAPH beyond its IR: a plist
+(:forms :declared :owners) of its tables (see the GRAPH structure)."
+  (list :forms (graph-forms graph) :declared (graph-declared graph) :owners (graph-owners graph)))
+
+(defun note-forms (graph start form)
+  "Records FORM as the form of each node of GRAPH from id START on that has
+none (COMPILE-EXPRESSION records the innermost form first)."
+  (loop with forms = (graph-forms graph)
+        for id from start below (fill-pointer (graph-nodes graph))
+        unless (nth-value 1 (gethash id forms))
+          do (setf (gethash id forms) form)))
 
 (defun add-node (graph op operands &key (intern t))
   "The id of the node (OP . OPERANDS), creating it unless an identical one
@@ -401,14 +419,18 @@ elements of a nested value summed left to right, expanding."
            (let ((new (make-array (array-dimension v 0) :adjustable t :fill-pointer (fill-pointer v))))
              (replace new v)
              new)))
-    (let ((table (make-hash-table :test 'equal)))
-      (maphash (lambda (k v) (setf (gethash k table) v)) (graph-table graph))
+    (flet ((copy-table (old new)
+             (maphash (lambda (k v) (setf (gethash k new) v)) old)
+             new))
       (let ((new (make-graph)))
         (setf (graph-nodes new) (copy-vector (graph-nodes graph))
               (graph-widths new) (copy-vector (graph-widths graph))
               (graph-elements new) (copy-vector (graph-elements graph))
-              (graph-table new) table
-              (graph-params new) (graph-params graph))
+              (graph-table new) (copy-table (graph-table graph) (make-hash-table :test 'equal))
+              (graph-params new) (graph-params graph)
+              (graph-forms new) (copy-table (graph-forms graph) (make-hash-table))
+              (graph-declared new) (copy-table (graph-declared graph) (make-hash-table))
+              (graph-owners new) (copy-table (graph-owners graph) (make-hash-table)))
         new))))
 
 (defun proper-list-p (x)
@@ -528,10 +550,12 @@ of a LET body there)."
   (let ((statement *statement*)
         (allowed *array-allowed*)
         (*statement* nil)
-        (*array-allowed* nil))
+        (*array-allowed* nil)
+        (start (fill-pointer (graph-nodes graph))))
     (let ((value (compile-form graph form statement allowed)))
       (when (and (array-value-p value) (not allowed))
         (array-error form))
+      (note-forms graph start form)
       value)))
 
 (defun compile-form (graph form statement &optional array-allowed)
@@ -861,40 +885,55 @@ PARSE-PARAM, params.lisp)."
                     (push (symbol-name (first parsed)) seen)
                     parsed))))
 
+(defmacro with-synth-compilation ((name &key internal) &body body)
+  "Runs BODY with the compiler's special variables bound for compiling
+synthdef NAME (INTERNAL: the internal ops are allowed)."
+  `(let ((*graph-name* ,name)
+         (*graph-kind* "synthdef")
+         (*single-floats* '())
+         (*internal-ops* ,internal)
+         (*statement* nil)
+         (*inlining* '())
+         (*ugens-used* '()))
+     ,@body))
+
+(defun start-graph (params-forms params param-ranges)
+  "A new graph holding the :param nodes of PARAMS (parsed from
+PARAMS-FORMS, see PARSE-PARAMS), ids 0 to n-1, and binding each name to its
+value (a conversion, for some typed parameters). PARAM-RANGES as for
+BUILD-GRAPH."
+  (let ((graph (make-graph)))
+    (loop for (symbol default info) in params
+          for index from 0
+          for range = (mapcar (lambda (x) (coerce x 'double-float))
+                              (rest (assoc symbol param-ranges)))
+          do (add-node graph :param (param-node-operands index (string-downcase (symbol-name symbol))
+                                                         default info range)))
+    (loop for (symbol nil info) in params
+          for p in params-forms
+          for id from 0
+          do (let ((start (fill-pointer (graph-nodes graph))))
+               (push (cons symbol (param-value-node graph id info p)) (graph-params graph))
+               (note-forms graph start symbol)))
+    graph))
+
 (defun build-graph (name params body &key param-ranges internal)
   "Compiles a defsynth's PARAMS and BODY forms. Returns (values ir params
-num-outputs ugens), where PARAMS is ((symbol default info) ...) (see
+num-outputs ugens notes), where PARAMS is ((symbol default info) ...) (see
 PARSE-PARAM), NUM-OUTPUTS counts
-the channels of the OUT values and UGENS names (strings, sorted) the ugens
-inlined, directly or through other ugens. Signals
+the channels of the OUT values, UGENS names (strings, sorted) the ugens
+inlined, directly or through other ugens, and NOTES is GRAPH-RANGE-NOTES of
+the graph. Signals
 SYNTH-COMPILE-ERROR, and one SINGLE-FLOAT-LITERAL style warning if the
 definition has single-float literals.
 
 Internal synthdefs only: PARAM-RANGES is an alist (symbol lo hi) giving
 parameters a range, and INTERNAL allows the internal op (%INPUT k)."
-  (let ((*graph-name* name)
-        (*graph-kind* "synthdef")
-        (*single-floats* '())
-        (*internal-ops* internal)
-        (*statement* nil)
-        (*inlining* '())
-        (*ugens-used* '()))
+  (with-synth-compilation (name :internal internal)
     (let* ((params-forms params)
            (params (parse-params params))
-           (graph (make-graph))
+           (graph (start-graph params-forms params param-ranges))
            (num-outputs 0))
-      ;; The :param nodes are ids 0 to n-1; then each name's value (a
-      ;; conversion, for some typed parameters).
-      (loop for (symbol default info) in params
-            for index from 0
-            for range = (mapcar (lambda (x) (coerce x 'double-float))
-                                (rest (assoc symbol param-ranges)))
-            do (add-node graph :param (param-node-operands index (string-downcase (symbol-name symbol))
-                                                           default info range)))
-      (loop for (symbol nil info) in params
-            for p in params-forms
-            for id from 0
-            do (push (cons symbol (param-value-node graph id info p)) (graph-params graph)))
       (unless (and (proper-list-p body) body)
         (compile-error body "The body needs at least one (OUT bus signal) form."))
       (dolist (form body)
@@ -902,4 +941,5 @@ parameters a range, and INTERNAL allows the internal op (%INPUT k)."
       (when *single-floats*
         (warn 'single-float-literal :name name :values (reverse *single-floats*)))
       (values (coerce (graph-nodes graph) 'list) params num-outputs
-              (sort (copy-list *ugens-used*) #'string<)))))
+              (sort (copy-list *ugens-used*) #'string<)
+              (graph-range-notes graph)))))

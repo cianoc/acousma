@@ -268,7 +268,10 @@ signal, and WIDTH-LIMITED is then true (the template is not usable)."
           :widenable (and (= (aref node-widths value) 1)
                           (loop for id below (length nodes)
                                 never (and (aref dependent id) (> (aref node-widths id) 1))))
-          :ugens (sort (copy-list *ugens-used*) #'string<))
+          :ugens (sort (copy-list *ugens-used*) #'string<)
+          :declared (loop for id being the hash-keys of (graph-declared graph)
+                            using (hash-value (lo hi args))
+                          collect (list id lo hi args)))
          (reverse *single-floats*)
          (and *width-check* (car *width-check*)))))))
 
@@ -301,11 +304,14 @@ that input wider."
 
 ;;; Calls
 
-(defun replay-template (template graph args width)
-  "Adds TEMPLATE's nodes to GRAPH, input i being the flat value (nth i ARGS),
-each state variable a fresh node. WIDTH NIL: as they are; else every node
-that depends on an expanding input is WIDTH wide (TEMPLATE must be
-widenable, and each expanding argument 1 or WIDTH wide). Returns the value."
+(defun replay-template (template graph args width ugen)
+  "Adds TEMPLATE's nodes, UGEN's, to GRAPH, input i being the flat value (nth
+i ARGS), each state variable a fresh node. WIDTH NIL: as they are; else
+every node that depends on an expanding input is WIDTH wide (TEMPLATE must
+be widenable, and each expanding argument 1 or WIDTH wide). Returns the
+value. Records for range analysis (ranges.lisp) that the state variables
+are UGEN's, and the declared output ranges of UGEN and of the ugens TEMPLATE
+calls."
   (let ((map (make-array (length (template-nodes template))))
         (dependent (template-dependent template)))
     (flet ((m (id) (aref map id)))
@@ -315,16 +321,26 @@ widenable, and each expanding argument 1 or WIDTH wide). Returns the value."
                 (case op
                   (:arg (nth (first operands) args))
                   ((:const :sample-rate) (add-node graph op operands))
-                  (:fb-var (add-node graph :fb-var
-                                     (list* (if (and width (aref dependent id)) width (first operands))
-                                            (mapcar #'m (rest operands)))
-                                     :intern nil))
+                  (:fb-var (let ((var (add-node graph :fb-var
+                                                (list* (if (and width (aref dependent id))
+                                                           width
+                                                           (first operands))
+                                                       (mapcar #'m (rest operands)))
+                                                :intern nil)))
+                             (setf (gethash var (graph-owners graph)) (ugen-name ugen))
+                             var))
                   (:chan (value-channel graph (m (first operands)) (second operands)))
                   ;; Literal operands (types.lisp) are kept.
                   (:convert (add-node graph op (list (first operands) (m (second operands)))))
                   (:wrap-bits (add-node graph op (list (m (first operands)) (second operands))))
                   (t (add-node graph op (mapcar #'m operands)))))))
-      (m (template-output template)))))
+      (loop for (id lo hi call-args) in (template-declared template)
+            do (setf (gethash (m id) (graph-declared graph)) (list lo hi (mapcar #'m call-args))))
+      (let ((value (m (template-output template)))
+            (range (ugen-output-range ugen)))
+        (when range
+          (setf (gethash value (graph-declared graph)) (list (first range) (second range) args)))
+        value))))
 
 (defun inline-ugen (graph ugen form flat)
   "The value of a flat call of UGEN (FORM) on the flat values FLAT, one per
@@ -354,12 +370,12 @@ input: the template inlined (see the file comment)."
     (dolist (name (cons (symbol-name (ugen-name ugen)) (template-ugens template)))
       (pushnew name *ugens-used* :test #'string=))
     (cond ((= width 1)
-           (replay-template template graph flat nil))
+           (replay-template template graph flat nil ugen))
           ((template-widenable template)
            (let ((value (replay-template template graph
                                          (loop for a in flat for e in expands
                                                collect (if e (repack graph a width) a))
-                                         width)))
+                                         width ugen)))
              ;; An output that depends on no expanding input is the same
              ;; on every channel.
              (if (= (graph-width graph value) 1)
@@ -375,7 +391,7 @@ input: the template inlined (see the file comment)."
                                             collect (if e
                                                         (value-channel graph a (mod k (graph-width graph a)))
                                                         a))
-                                      nil)))))))
+                                      nil ugen)))))))
 
 (defun ugen-call-arguments (graph form ugen)
   "The values of FORM's arguments, a call of UGEN, one per input in
@@ -522,7 +538,7 @@ input: (array :max n); it does not expand)."
 
 (defun register-ugen (name inputs body &key reference (latency 0) (min-block-size 1)
                                             characteristic (max-output 1d6) description
-                                            (version 1))
+                                            (version 1) output-range)
   "Checks UGEN NAME, compiles its BODY into its template and registers it;
 the function behind DEFUGEN. Returns NAME."
   (check-type name (and symbol (not null) (not keyword)))
@@ -543,6 +559,11 @@ the function behind DEFUGEN. Returns NAME."
     (check-type max-output (real 0))
     (unless (or (null description) (stringp description))
       (error "defugen ~S: :description must be a string." name))
+    (when output-range
+      (unless (and (proper-list-p output-range) (= (length output-range) 2)
+                   (every #'realp output-range) (<= (first output-range) (second output-range)))
+        (error "defugen ~S: :output-range ~S must be (lo hi), two numbers with lo <= hi."
+               name output-range)))
     (when characteristic
       (unless (and (consp characteristic) (proper-list-p characteristic)
                    (= (length characteristic) 2)
@@ -562,7 +583,9 @@ the function behind DEFUGEN. Returns NAME."
                              :reference reference :latency latency :min-block-size min-block-size
                              :characteristic characteristic
                              :max-output (coerce max-output 'double-float)
-                             :description description :version version)))
+                             :description description :version version
+                             :output-range (and output-range
+                                                (mapcar #'real-to-double output-range)))))
       (bt2:with-recursive-lock-held (*definition-lock*)
         ;; Compiled now, so a broken body is an error here and not at a call
         ;; (but see the file comment for inputs declared :expand nil).
@@ -610,7 +633,7 @@ required. Returns NAME.
 
   (defugen name (input-spec ...)
     [:description string] [:version n] [:latency n] [:characteristic (kind input)]
-    [:max-output x] [:min-block-size n] [:reference fn]
+    [:max-output x] [:min-block-size n] [:reference fn] [:output-range (lo hi)]
     form ...)
 
 An INPUT-SPEC is NAME or (NAME &key range default units (expand t) type):
@@ -663,6 +686,13 @@ the smallest block size it allows (default 1); REFERENCE, NIL or (lambda
 the list of every input's value at one sample, in declaration order, and
 computing the same equations in the same order as the body.
 
+OUTPUT-RANGE, (lo hi), declares that every output sample lies in [lo, hi]
+when every input is finite. Range analysis (SYNTHDEF-VALUE-RANGE,
+IR-RANGES) takes it as given for each call, instead of the range of the
+inlined body, which is unbounded when it reads a state variable; a call
+with an unbounded input is unbounded. It changes no emitted code. The
+built-in oscillators saw, sin-osc and pulse declare (-1 1).
+
 Examples:
 (defugen doc-double (x) (* 2 x))
 => DOC-DOUBLE
@@ -685,13 +715,21 @@ Examples:
     y))
 => DOC-LFSR
 (defugen doc-sum ((xs :type (array :max 8))) (mix (channels xs)))
-=> DOC-SUM"
+=> DOC-SUM
+(defugen doc-phase ((rate :range (0 1) :default 1/100))
+  :output-range (0 1)
+  (state (phase 0))
+  (setf phase (let ((p (+ phase rate))) (- p (floor p))))
+  phase)
+(defsynth doc-phases ((rate :range (0 1/2))) (out 0 (doc-phase rate)))
+(multiple-value-list (synthdef-value-range 'doc-phases '(doc-phase rate)))
+=> (0.0d0 1.0d0 NIL)"
   (let ((options '())
         (body options-and-body))
     (loop while (and body (keywordp (first body)))
           do (let ((key (pop body)))
                (unless (member key '(:description :version :latency :characteristic
-                                     :max-output :min-block-size :reference))
+                                     :max-output :min-block-size :reference :output-range))
                  (error "defugen ~S: unknown option ~S." name key))
                (unless body
                  (error "defugen ~S: option ~S has no value." name key))
@@ -706,4 +744,5 @@ Examples:
                       :characteristic ',(option :characteristic nil)
                       :max-output ,(option :max-output 1d6)
                       :description ,(option :description nil)
-                      :version ,(option :version 1)))))
+                      :version ,(option :version 1)
+                      :output-range ',(option :output-range nil)))))
