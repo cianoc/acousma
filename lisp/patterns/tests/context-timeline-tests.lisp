@@ -158,3 +158,14 @@
                                   (fast 2 (fields :a 1)))))
            (p (cat g g)))
       (is equal '(0 33/16 4 97/16) (mapcar #'event-part-start (query p 0 8))))))
+
+(define-test with-timeline-keeps-explicit-outer-cycle
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :name :outer)))
+    (timeline-set tl :meter (bar 2) (meter '(7 8)))
+    ;; Explicit numeric outer cycle (with-cycle ... 4) must not be overridden to :bar
+    (let* ((p (with-cycle (with-timeline tl (seq 1 2 3 4)) 4))
+           (es (query p 0 8)))
+      (is eql 8 (length es))
+      (is eql 4 (event-whole-start (fifth es)))
+      (is eql 5 (event-whole-end (fifth es))))))

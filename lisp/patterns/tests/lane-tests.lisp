@@ -204,3 +204,14 @@
     (timeline-set c :tempo 0 60)
     (is eql 2 (convert-position p c 4))
     (is eql 4 (convert-position c p 2))))
+
+(define-test pattern-lane-respects-seed-and-salt
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline)))
+    (timeline-set tl :r 0 (rand) :kind :pattern)
+    (let ((p (with-timeline tl (segment 4 (lane :r)))))
+      (let ((s0 (mapcar #'event-value (query p 0 4 (make-context :seed 0))))
+            (s9 (mapcar #'event-value (query p 0 4 (make-context :seed 9))))
+            (k9 (mapcar #'event-value (query p 0 4 (make-context :seed 0 :salt 9)))))
+        (false (equal s0 s9))
+        (false (equal s0 k9))))))

@@ -806,11 +806,15 @@ Examples:
                               (sub-start (+ cs (* j sub)))
                               (sub-end (+ sub-start sub)))
                          (if (pattern-p amount)
-                             (%query amount sub-start sub-end ctx
-                                     (lambda (ws we ps pe amt)
-                                       (declare (ignore we))
-                                       (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
-                                         (swing-subdivision p amt sub cs s e ctx emit amount n sub-start))))
+                             (let ((hit nil))
+                               (%query amount sub-start sub-end ctx
+                                       (lambda (ws we ps pe amt)
+                                         (declare (ignore we))
+                                         (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
+                                           (setf hit t)
+                                           (swing-subdivision p amt sub cs s e ctx emit amount n sub-start))))
+                               (unless hit
+                                 (swing-subdivision p 0 sub cs s e ctx emit nil n)))
                              (swing-subdivision p amount sub cs s e ctx emit nil n)))
                        (loop for j = (floor (- s cs) sub) then (1+ j)
                              for sub-start = (+ cs (* j sub))
@@ -819,11 +823,15 @@ Examples:
                              for qe = (min e sub-end)
                              while (< sub-start e)
                              do (if (pattern-p amount)
-                                    (%query amount sub-start sub-end ctx
-                                            (lambda (ws we ps pe amt)
-                                              (declare (ignore we))
-                                              (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
-                                                (swing-subdivision p amt sub cs qs qe ctx emit amount n sub-start))))
+                                    (let ((hit nil))
+                                      (%query amount sub-start sub-end ctx
+                                              (lambda (ws we ps pe amt)
+                                                (declare (ignore we))
+                                                (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
+                                                  (setf hit t)
+                                                  (swing-subdivision p amt sub cs qs qe ctx emit amount n sub-start))))
+                                      (unless hit
+                                        (swing-subdivision p 0 sub cs qs qe ctx emit nil n)))
                                     (swing-subdivision p amount sub cs qs qe ctx emit nil n))))))
                ctx start end))
             nil nil)))

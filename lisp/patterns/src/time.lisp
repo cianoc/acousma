@@ -26,14 +26,15 @@ Examples:
                   :value x
                   :detail (format nil "time must be an exact rational, got ~S" x)))))
 
-(defstruct (context (:constructor %make-context (cycle seed pass loop salt timeline))
+(defstruct (context (:constructor %make-context (cycle seed pass loop salt timeline &optional cycle-explicit))
                     (:copier nil))
   (cycle 4 :read-only t)
   (seed 0 :read-only t)
   (pass 0 :read-only t)
   (loop nil :read-only t)
   (salt 0 :read-only t)
-  (timeline nil :read-only t))
+  (timeline nil :read-only t)
+  (cycle-explicit nil :read-only t))
 
 (setf (documentation 'context-cycle 'function)
       "The context's cycle length in beats (a positive rational), :bar, or :free.
@@ -128,9 +129,9 @@ Examples:
       (unless (< (car loop) (cdr loop))
         (error 'bad-span :start (car loop) :end (cdr loop) :value loop
                          :detail "loop start must be before loop end")))
-    (%make-context cycle seed pass loop salt snap)))
+    (%make-context cycle seed pass loop salt snap cycle-p)))
 
-(defun context-with (ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx))
+(defun context-with (ctx &key (cycle (context-cycle ctx) cycle-p) (seed (context-seed ctx))
                            (pass (context-pass ctx)) (loop (context-loop ctx))
                            (salt (context-salt ctx)) (timeline (context-timeline ctx)))
   "Return a copy of CTX with the given slots changed. Slots not given keep
@@ -141,7 +142,12 @@ Examples:
 => 2
 (context-seed (context-with (make-context :seed 5) :cycle 2))
 => 5"
-  (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt :timeline timeline))
+  (let ((nctx (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt :timeline timeline)))
+    (if (or cycle-p (not (context-cycle-explicit ctx)))
+        nctx
+        (%make-context (context-cycle nctx) (context-seed nctx) (context-pass nctx)
+                       (context-loop nctx) (context-salt nctx) (context-timeline nctx)
+                       nil))))
 
 (defun cycle-length (ctx)
   (let ((c (context-cycle ctx)))

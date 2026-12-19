@@ -414,3 +414,13 @@
                                    xs))))
         (is equal (sig es)
             (sig (append (query p 0 4 ctx) (query p 4 7 ctx))))))))
+
+(define-test swing-by-gap-in-amount-is-straight
+  :parent nami-patterns/tests
+  ;; Gap (silence) in swing amount pattern means 0 (straight), not dropped events
+  (let* ((p (swing-by (seq 1/3 silence) 2 (fast 2 (seq :a :b))))
+         (es (query p 0 4 (make-context :cycle 4))))
+    (is equal '(:a :b :a :b) (mapcar #'event-value es))
+    ;; Subdivision 0 [0, 2) swung by 1/3 -> :b at 4/3; subdivision 1 [2, 4) straight -> :b at 3
+    (is eql 4/3 (event-whole-start (second es)))
+    (is eql 3 (event-whole-start (fourth es)))))

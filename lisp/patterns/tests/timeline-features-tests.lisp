@@ -252,9 +252,19 @@
 (define-test timeline-pitch-resolution
   :parent nami-patterns/tests
   (let ((tl (make-timeline :name :pitched)))
-    ;; Missing mode/harmony signals pitch-error (no silent C major default)
-    (fail (resolve-pitch-at tl 0 (nami-scales:degree 0)) 'nami-scales:pitch-error)
-    (fail (resolve-pitch-at tl 0 (nami-scales:chord-tone :third)) 'nami-scales:pitch-error)
+    ;; Missing mode/harmony signals timeline-error naming timeline, lane, bar and beat (FR6)
+    (handler-case (progn (resolve-pitch-at tl (bar 2 3) (nami-scales:degree 0)) (fail "expected timeline-error"))
+      (timeline-error (c)
+        (is eq :pitched (timeline-error-timeline c))
+        (is eq :mode (timeline-error-lane c))
+        (is eql 2 (timeline-error-bar c))
+        (is eql 3 (timeline-error-beat c))))
+    (handler-case (progn (resolve-pitch-at tl (bar 2 3) (nami-scales:chord-tone :third)) (fail "expected timeline-error"))
+      (timeline-error (c)
+        (is eq :pitched (timeline-error-timeline c))
+        (is eq :harmony (timeline-error-lane c))
+        (is eql 2 (timeline-error-bar c))
+        (is eql 3 (timeline-error-beat c))))
     ;; :a4 resolves in default 12-EDO A440 even without :scale lane
     (is eql 440.0d0 (resolve-pitch-at tl 0 :a4))
     ;; :scale holding a mode + :harmony + :transpose

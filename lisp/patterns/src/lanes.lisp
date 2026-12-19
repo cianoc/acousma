@@ -151,8 +151,8 @@ Examples:
        (+ (coerce v0 'double-float)
           (* (- (coerce v1 'double-float) (coerce v0 'double-float)) w))))))
 
-(defun sample-pattern-at (snap pattern beat pass)
-  (let ((ctx (make-context :timeline snap :cycle :bar :pass pass))
+(defun sample-pattern-at (snap pattern beat pass &optional (seed 0) (salt 0))
+  (let ((ctx (make-context :timeline snap :cycle :bar :pass pass :seed seed :salt salt))
         (found nil)
         (hit nil))
     (%query pattern beat beat ctx
@@ -186,7 +186,7 @@ with FIELDS-ERROR, while keeping proper lists as lists."
      v)
     (t v)))
 
-(defun eval-lane-entries (snap lane entries beat pass)
+(defun eval-lane-entries (snap lane entries beat pass &optional (seed 0) (salt 0))
   "Evaluate ENTRIES of LANE at BEAT on SNAP. Returns (values val found-p)."
   (declare (ignore lane))
   (when (null entries)
@@ -216,9 +216,9 @@ with FIELDS-ERROR, while keeping proper lists as lists."
       (:computed
        (values (check-computed-value (funcall (lane-entry-value active) snap beat pass)) t))
       (:pattern
-       (values (sample-pattern-at snap (lane-entry-value active) beat pass) t)))))
+       (values (sample-pattern-at snap (lane-entry-value active) beat pass seed salt) t)))))
 
-(defun snap-lane-at (snap lane beat pass)
+(defun snap-lane-at (snap lane beat pass &optional (seed 0) (salt 0))
   "Search SNAP and its parent chain (scaling BEAT by ratio) for LANE."
   (cond
     ((eq lane :meter)
@@ -228,19 +228,20 @@ with FIELDS-ERROR, while keeping proper lists as lists."
     (t
      (let ((entries (cdr (assoc lane (timeline-snapshot-lanes snap)))))
        (multiple-value-bind (val found-p)
-           (eval-lane-entries snap lane entries beat pass)
+           (eval-lane-entries snap lane entries beat pass seed salt)
          (if found-p
              (values val t)
              (let ((psnap (timeline-snapshot-parent-snapshot snap)))
                (if psnap
-                   (snap-lane-at psnap lane (/ beat (timeline-snapshot-ratio snap)) pass)
+                   (snap-lane-at psnap lane (/ beat (timeline-snapshot-ratio snap)) pass seed salt)
                    (values nil nil)))))))))
 
-(defun lane-at (tl lane pos &key (pass 0) (default nil default-p))
+(defun lane-at (tl lane pos &key (pass 0) (seed 0) (salt 0) (default nil default-p))
   "Read LANE at POS (BAR-POS or exact rational beat) on TL (a TIMELINE or
-TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). Walks derived
-parents if unset locally. If still unset, returns DEFAULT when provided, else
-signals TIMELINE-ERROR naming timeline, lane, bar and beat.
+TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). SEED and SALT
+are passed to :PATTERN lane queries. Walks derived parents if unset locally.
+If still unset, returns DEFAULT when provided, else signals TIMELINE-ERROR
+naming timeline, lane, bar and beat.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -252,7 +253,7 @@ Examples:
   (let* ((snap (timeline-snapshot tl))
          (beat (snap-bar->beat snap pos)))
     (multiple-value-bind (val found-p)
-        (snap-lane-at snap lane beat pass)
+        (snap-lane-at snap lane beat pass seed salt)
       (cond
         (found-p val)
         (default-p default)
@@ -968,20 +969,35 @@ Examples:
 
 (defun resolve-pitch-at (tl pos pitch &key (pass 0))
   "Resolve symbolic PITCH (Hz, MIDI, note keyword, DEGREE, CHORD-TONE, etc.)
-against TL at POS via PITCH-ENV-AT. Signals NAMI-SCALES:PITCH-ERROR when a
-required :MODE or :HARMONY is missing.
+against TL at POS via PITCH-ENV-AT. Signals TIMELINE-ERROR (naming timeline,
+lane, bar, and beat) when a required :MODE, :HARMONY, or :SCALE is missing.
 
 Examples:
 (resolve-pitch-at (make-timeline) (bar 1) :a4)
 => 440.0d0"
-  (nami-scales:resolve-pitch pitch (pitch-env-at tl pos :pass pass)))
+  (handler-case
+      (nami-scales:resolve-pitch pitch (pitch-env-at tl pos :pass pass))
+    (nami-scales:pitch-error (c)
+      (let ((missing (nami-scales:pitch-error-missing c)))
+        (if (member missing '(:harmony :mode :scale) :test #'eq)
+            (let* ((snap (timeline-snapshot tl))
+                   (beat (snap-bar->beat snap pos)))
+              (multiple-value-bind (bar-num beat-in) (snap-beat->bar-info snap beat)
+                (error 'timeline-error
+                       :timeline (timeline-snapshot-name snap)
+                       :lane missing
+                       :bar bar-num
+                       :beat beat-in
+                       :detail (princ-to-string c))))
+            (error c))))))
 
 ;;; Context integration: with-timeline & lane
 
-(defun with-timeline (tl p &key (cycle :bar))
+(defun with-timeline (tl p &key (cycle :bar cycle-p))
   "Return P queried with TL's immutable TIMELINE-SNAPSHOT bound in the query
 context. Each query captures a fresh snapshot at query start. CYCLE defaults
-to :BAR (unless the outer context already has :FREE). A phrase keeps its length.
+to :BAR unless an outer context already has :FREE or an explicit :CYCLE. A
+phrase keeps its length.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -992,7 +1008,12 @@ Examples:
     (%make-pattern
      (lambda (start end ctx emit)
        (let* ((snap (query-timeline-snapshot tl ctx))
-              (c (if (eq (context-cycle ctx) :free) :free cycle))
+              (c (cond
+                   (cycle-p cycle)
+                   ((or (eq (context-cycle ctx) :free)
+                        (context-cycle-explicit ctx))
+                    (context-cycle ctx))
+                   (t :bar)))
               (nctx (context-with ctx :timeline snap :cycle c)))
          (%query p start end nctx emit)))
      (length-meta (pattern-length p)) (pattern-ordered p))))
@@ -1019,5 +1040,10 @@ Examples:
                 :lane name
                 :detail (format nil "lane ~S queried with no timeline in context" name)))
        (if default-p
-           (lane-at tl name time :pass (context-pass ctx) :default default)
-           (lane-at tl name time :pass (context-pass ctx)))))))
+           (lane-at tl name time :pass (context-pass ctx)
+                                 :seed (context-seed ctx)
+                                 :salt (context-salt ctx)
+                                 :default default)
+           (lane-at tl name time :pass (context-pass ctx)
+                                 :seed (context-seed ctx)
+                                 :salt (context-salt ctx)))))))
