@@ -270,8 +270,9 @@ signal, and WIDTH-LIMITED is then true (the template is not usable)."
                                 never (and (aref dependent id) (> (aref node-widths id) 1))))
           :ugens (sort (copy-list *ugens-used*) #'string<)
           :declared (loop for id being the hash-keys of (graph-declared graph)
-                            using (hash-value (lo hi args))
-                          collect (list id lo hi args)))
+                            using (hash-value declared)
+                          collect (destructuring-bind (lo hi args) declared
+                                    (list id lo hi args))))
          (reverse *single-floats*)
          (and *width-check* (car *width-check*)))))))
 
@@ -691,7 +692,10 @@ when every input is finite. Range analysis (SYNTHDEF-VALUE-RANGE,
 IR-RANGES) takes it as given for each call, instead of the range of the
 inlined body, which is unbounded when it reads a state variable; a call
 with an unbounded input is unbounded. It changes no emitted code. The
-built-in oscillators saw, sin-osc and pulse declare (-1 1).
+built-in oscillators saw, sin-osc and pulse declare (-1 1). It is a promise
+about the output value, which is attached to the node holding it; identical
+nodes are shared, so a ugen that returns its input unchanged gives that
+input the declared range everywhere it is used.
 
 Examples:
 (defugen doc-double (x) (* 2 x))

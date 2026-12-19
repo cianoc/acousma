@@ -6,10 +6,12 @@
 ;;;; maxima and delay-line sizes of later stages. It is analysis only: it
 ;;;; changes no emitted code.
 ;;;;
-;;;; A RANGE is [lo, hi], a hull of the node's values other than NaN (either
-;;;; bound may be infinite), whether NaN can occur, and the reason it is
+;;;; A RANGE is [lo, hi], whether NaN can occur, and the reason it is
 ;;;; unbounded. A range is bounded when its UNBOUNDED-SOURCE is NIL: then lo
-;;;; and hi are finite, every value lies in [lo, hi] and none is NaN. An
+;;;; and hi are finite, every value lies in [lo, hi] and none is NaN. The
+;;;; bounds of an unbounded range are what the analysis derived and
+;;;; guarantee nothing (a declared :output-range on an unbounded input keeps
+;;;; its bounds, but the call may then give an infinity or NaN). An
 ;;;; unbounded range names its source, a plist:
 ;;;;
 ;;;;   (:param "name")          a parameter (or array element) with no range
@@ -33,10 +35,15 @@
 ;;;; Rules: a constant is a point. A parameter takes its declared or type
 ;;;; range (or PARAM-RANGES'); an array parameter's length is [0, max]. + - *
 ;;;; and / take the hull of their corners, / only when the divisor excludes
-;;;; 0. Every computed bound is rounded outward: kept when it is exact (the
-;;;; rational value of the result equals the exact value, or is on the safe
-;;;; side of it, as for sqrt), else widened by one ulp; the libm functions
-;;;; exp, log and tan are always widened. Constants, declared ranges and the
+;;;; 0. Every computed bound is rounded outward. The corners of + - * and /
+;;;; are computed exactly, in rationals, and rounded to the nearest double on
+;;;; the safe side: an exact bound is kept, an inexact one is at most one ulp
+;;;; outside the correctly rounded result. A sqrt bound is checked by
+;;;; squaring and widened by one ulp when it is on the wrong side; exp, log
+;;;; and tan (libm) are always widened by one ulp. The analysis does no
+;;;; floating-point arithmetic that can trap, so it runs with SBCL's
+;;;; default traps (masking them crashed SBCL 2.6.11 on Linux arm64; see
+;;;; the Task 6 report). Constants, declared ranges and the
 ;;;; fixed [-1, 1] and [0, 1] stay as given. sqrt and log are bounded only on
 ;;;; a non-negative (positive, for log) interval, tan only inside [-1.5, 1.5].
 ;;;; sin and cos give [-1, 1]; floor is monotone; IF is the union of its
@@ -50,53 +57,58 @@
 (define-symbol-macro +inf+ sb-ext:double-float-positive-infinity)
 (define-symbol-macro -inf+ sb-ext:double-float-negative-infinity)
 
-(defmacro with-ieee-arithmetic (&body body)
-  "Runs BODY with the floating-point traps masked, so overflow gives an
-infinity and an invalid operation NaN, as in the emitted code."
-  `(sb-int:with-float-traps-masked (:overflow :invalid :divide-by-zero :inexact :underflow)
-     ,@body))
-
 (defstruct (range (:constructor %make-range (lo hi unbounded-source nan))
-                  (:copier nil) (:predicate nil))
+                  (:conc-name %range-) (:copier nil) (:predicate nil))
   "The values a graph IR node can take (see ranges.lisp)."
   (lo 0d0 :type double-float :read-only t)
   (hi 0d0 :type double-float :read-only t)
   (unbounded-source nil :read-only t)
   (nan nil :read-only t))
 
-(setf (documentation 'range-lo 'function)
-      "Returns the lower bound of the RANGE R, a double-float: every value of
-the node other than NaN is at least this. Negative infinity when the
-analysis knows no lower bound.
+(declaim (inline range-lo range-hi range-unbounded-source))
+
+(defun range-lo (r)
+  "Returns the lower bound of the RANGE R, a double-float. When
+RANGE-UNBOUNDED-SOURCE of R is NIL, every value of the node is at least
+this; otherwise it is only what the analysis derived (possibly negative
+infinity) and guarantees nothing: the node may take smaller values, an
+infinity or NaN.
 
 Examples:
 (defsynth doc-ranged ((amp :range (0 1))) (out 0 (* amp 3)))
 (range-lo (aref (ir-ranges 'doc-ranged nil) 2))
 => 0.0d0"
-      (documentation 'range-hi 'function)
-      "Returns the upper bound of the RANGE R, a double-float: every value of
-the node other than NaN is at most this. Positive infinity when the
-analysis knows no upper bound.
+  (%range-lo r))
+
+(defun range-hi (r)
+  "Returns the upper bound of the RANGE R, a double-float. When
+RANGE-UNBOUNDED-SOURCE of R is NIL, every value of the node is at most
+this; otherwise it is only what the analysis derived (possibly positive
+infinity) and guarantees nothing: the node may take larger values, an
+infinity or NaN.
 
 Examples:
 (defsynth doc-ranged ((amp :range (0 1))) (out 0 (* amp 3)))
 (range-hi (aref (ir-ranges 'doc-ranged nil) 2))
 => 3.0d0"
-      (documentation 'range-unbounded-source 'function)
-      "Returns NIL when the RANGE R is bounded (its bounds are finite and the
-node is never NaN), else a plist naming why it is not: (:param name)
-for a parameter with no range, (:input k), (:sample-rate), (:state ugen)
-for a ugen's state, (:feedback form), (:division form) for a division by
-a range holding 0, (:function f form) for sqrt, log or tan outside their
-bounded domain, or (:overflow form). FORM is the source form that made
-the node.
+  (%range-hi r))
+
+(defun range-unbounded-source (r)
+  "Returns NIL when the RANGE R is bounded (its bounds are finite, every
+value of the node lies within them and none is NaN), else a plist naming
+why it is not: (:param name) for a parameter with no range, (:input k),
+(:sample-rate), (:state ugen) for a ugen's state, (:feedback form),
+(:division form) for a division by a range holding 0, (:function f form)
+for sqrt, log or tan outside their bounded domain, or (:overflow form).
+FORM is the source form that made the node.
 
 Examples:
 (defsynth doc-ranged ((amp :range (0 1)) (time 1)) (out 0 (* amp time)))
 (range-unbounded-source (aref (ir-ranges 'doc-ranged nil) 0))
 => NIL
 (range-unbounded-source (aref (ir-ranges 'doc-ranged nil) 2))
-=> (:PARAM \"time\")")
+=> (:PARAM \"time\")"
+  (%range-unbounded-source r))
 
 (defun nan-p (x) (/= x x))
 
@@ -174,24 +186,78 @@ D when it is at most EXACT, else the double below it."
 (defun may-be-zero-p (r) (<= (range-lo r) 0 (range-hi r)))
 (defun may-be-infinite-p (r) (or (= (range-lo r) -inf+) (= (range-hi r) +inf+)))
 
-(defun corner-bounds (fn exact-fn a b)
-  "(values lo hi): the hull of FN over the corners of the ranges A and B,
-skipping the corners that give NaN (0 * inf, inf - inf, inf / inf), each
-rounded outward against EXACT-FN of the corner's rationals (when both are
-finite)."
+(defun extended (x)
+  "The double X as an extended real: a rational, :+INF or :-INF."
+  (cond ((= x +inf+) :+inf)
+        ((= x -inf+) :-inf)
+        (t (to-rational x))))
+
+(defun extended-sign (e)
+  (case e (:+inf 1) (:-inf -1) (t (signum e))))
+
+(defun extended-op (op x y)
+  "OP (:+ :- :* or :/) on the extended reals X and Y, exactly: a rational,
+:+INF, :-INF, or :NAN where IEEE arithmetic gives NaN (inf - inf, 0 * inf,
+inf / inf). Y is not 0 for :/."
+  (let ((finite-x (rationalp x))
+        (finite-y (rationalp y)))
+    (ecase op
+      (:+ (cond ((and finite-x finite-y) (+ x y))
+                (finite-x y)
+                (finite-y x)
+                ((eq x y) x)
+                (t :nan)))
+      (:- (extended-op :+ x (if finite-y (- y) (if (eq y :+inf) :-inf :+inf))))
+      (:* (cond ((and finite-x finite-y) (* x y))
+                ((or (eql x 0) (eql y 0)) :nan)
+                ((plusp (* (extended-sign x) (extended-sign y))) :+inf)
+                (t :-inf)))
+      (:/ (cond ((and finite-x finite-y) (/ x y))
+                (finite-x 0)
+                (finite-y (if (plusp (* (extended-sign x) (signum y))) :+inf :-inf))
+                (t :nan))))))
+
+(defparameter *max-double-rational* (rational most-positive-double-float))
+
+(defun rational-down (q)
+  "The largest double at most the rational Q (-inf below the doubles)."
+  (cond ((> q *max-double-rational*) most-positive-double-float)
+        ((< q (- *max-double-rational*)) -inf+)
+        (t (let ((d (coerce q 'double-float)))
+             (if (> (to-rational d) q) (next-down d) d)))))
+
+(defun rational-up (q)
+  "The smallest double at least the rational Q (+inf above the doubles)."
+  (- (rational-down (- q))))
+
+(defun extended-down (e)
+  (case e (:+inf +inf+) (:-inf -inf+) (t (rational-down e))))
+
+(defun extended-up (e)
+  (case e (:+inf +inf+) (:-inf -inf+) (t (rational-up e))))
+
+(defun corner-bounds (op a b)
+  "(values lo hi): the hull of OP (:+ :- :* or :/) over the corners of the
+ranges A and B, computed exactly and rounded outward to doubles (the
+nearest double on the safe side), skipping the corners IEEE arithmetic
+makes NaN. No floating-point arithmetic, so no trap can occur."
   (let ((lo nil) (hi nil))
     (dolist (x (list (range-lo a) (range-hi a)))
       (dolist (y (list (range-lo b) (range-hi b)))
-        (let ((c (funcall fn x y)))
-          (unless (nan-p c)
-            (let ((exact (and (finite-p x) (finite-p y)
-                              (funcall exact-fn (to-rational x) (to-rational y)))))
-              (setf lo (if lo (min lo (round-down c exact)) (round-down c exact))
-                    hi (if hi (max hi (round-up c exact)) (round-up c exact))))))))
+        (let ((c (extended-op op (extended x) (extended y))))
+          (unless (eq c :nan)
+            (let ((down (extended-down c))
+                  (up (extended-up c)))
+              (setf lo (if lo (min lo down) down)
+                    hi (if hi (max hi up) up)))))))
     (values (or lo -inf+) (or hi +inf+))))
 
 (defun libm-exp (x)
-  (cond ((= x -inf+) 0d0) ((= x +inf+) x) (t (exp x))))
+  "exp(X) without a floating-point trap: 0 below the doubles' range, +inf
+above it."
+  (cond ((< x -746d0) 0d0)
+        ((> x 709.78d0) +inf+)
+        (t (exp x))))
 
 (defun libm-log (x)
   (if (= x +inf+) x (log x)))
@@ -327,7 +393,7 @@ NOTES (or NIL)."
                                  nan))))
              (hull (id rs)
                (finish id (reduce #'min rs :key #'range-lo) (reduce #'max rs :key #'range-hi)
-                       (some #'range-nan rs) rs))
+                       (some #'%range-nan rs) rs))
              (param-override (name)
                (let ((entry (find name param-ranges :key (lambda (e) (string (first e)))
                                                     :test #'string-equal)))
@@ -345,11 +411,11 @@ NOTES (or NIL)."
                       (a (first rs))
                       (b (second rs))
                       (al (and a (range-lo a))) (ah (and a (range-hi a)))
-                      (an (and a (range-nan a))) (bn (and b (range-nan b))))
+                      (an (and a (%range-nan a))) (bn (and b (%range-nan b))))
                  (case op
                    ((:+ :-)
                     (multiple-value-bind (lo hi)
-                        (corner-bounds (if (eq op :+) #'+ #'-) (if (eq op :+) #'+ #'-) a b)
+                        (corner-bounds op a b)
                       (finish id lo hi
                               (or an bn
                                   (if (eq op :+)
@@ -359,7 +425,7 @@ NOTES (or NIL)."
                                           (and (= al -inf+) (= (range-lo b) -inf+)))))
                               rs)))
                    (:*
-                    (multiple-value-bind (lo hi) (corner-bounds #'* #'* a b)
+                    (multiple-value-bind (lo hi) (corner-bounds :* a b)
                       (finish id lo hi
                               (or an bn
                                   (and (may-be-zero-p a) (may-be-infinite-p b))
@@ -369,7 +435,7 @@ NOTES (or NIL)."
                     (if (may-be-zero-p b)
                         (finish id -inf+ +inf+ t rs :reason (list :division (form-of id)))
                         (multiple-value-bind (lo hi)
-                            (corner-bounds #'/ (lambda (x y) (if (zerop y) 0 (/ x y))) a b)
+                            (corner-bounds :/ a b)
                           (finish id lo hi
                                   (or an bn (and (may-be-infinite-p a) (may-be-infinite-p b)))
                                   rs))))
@@ -411,7 +477,7 @@ NOTES (or NIL)."
                        (if (eq (element a-id) :f64)
                            (let ((lo (saturate (range-lo a) element))
                                  (hi (saturate (range-hi a) element)))
-                             (when (range-nan a)
+                             (when (%range-nan a)
                                (setf lo (min lo 0) hi (max hi 0)))
                              (integer-range lo hi element (list a)))
                            (multiple-value-bind (lo hi) (integer-bounds a (element a-id))
@@ -458,11 +524,10 @@ NOTES (or NIL)."
       (dolist (node ir)
         (when (eq (second node) :param)
           (setf (gethash (third node) params) (cddr node))))
-      (with-ieee-arithmetic
-        (dolist (node ir)
-          (destructuring-bind (id op &rest operands) node
-            (unless (eq op :out)
-              (setf (aref ranges id) (declared-range id (node-range id op operands)))))))
+      (dolist (node ir)
+        (destructuring-bind (id op &rest operands) node
+          (unless (eq op :out)
+            (setf (aref ranges id) (declared-range id (node-range id op operands))))))
       ranges)))
 
 (defun ir-ranges (ir param-ranges)

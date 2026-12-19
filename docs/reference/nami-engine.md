@@ -618,11 +618,13 @@ Examples (engine):
 
 ### range-hi
 
-`(instance)`
+`(r)`
 
-Returns the upper bound of the RANGE R, a double-float: every value of
-the node other than NaN is at most this. Positive infinity when the
-analysis knows no upper bound.
+Returns the upper bound of the RANGE R, a double-float. When
+RANGE-UNBOUNDED-SOURCE of R is NIL, every value of the node is at most
+this; otherwise it is only what the analysis derived (possibly positive
+infinity) and guarantees nothing: the node may take larger values, an
+infinity or NaN.
 
 Examples:
 
@@ -634,11 +636,13 @@ Examples:
 
 ### range-lo
 
-`(instance)`
+`(r)`
 
-Returns the lower bound of the RANGE R, a double-float: every value of
-the node other than NaN is at least this. Negative infinity when the
-analysis knows no lower bound.
+Returns the lower bound of the RANGE R, a double-float. When
+RANGE-UNBOUNDED-SOURCE of R is NIL, every value of the node is at least
+this; otherwise it is only what the analysis derived (possibly negative
+infinity) and guarantees nothing: the node may take smaller values, an
+infinity or NaN.
 
 Examples:
 
@@ -650,15 +654,15 @@ Examples:
 
 ### range-unbounded-source
 
-`(instance)`
+`(r)`
 
-Returns NIL when the RANGE R is bounded (its bounds are finite and the
-node is never NaN), else a plist naming why it is not: (:param name)
-for a parameter with no range, (:input k), (:sample-rate), (:state ugen)
-for a ugen's state, (:feedback form), (:division form) for a division by
-a range holding 0, (:function f form) for sqrt, log or tan outside their
-bounded domain, or (:overflow form). FORM is the source form that made
-the node.
+Returns NIL when the RANGE R is bounded (its bounds are finite, every
+value of the node lies within them and none is NaN), else a plist naming
+why it is not: (:param name) for a parameter with no range, (:input k),
+(:sample-rate), (:state ugen) for a ugen's state, (:feedback form),
+(:division form) for a division by a range holding 0, (:function f form)
+for sqrt, log or tan outside their bounded domain, or (:overflow form).
+FORM is the source form that made the node.
 
 Examples:
 
@@ -1551,7 +1555,10 @@ when every input is finite. Range analysis (SYNTHDEF-VALUE-RANGE,
 IR-RANGES) takes it as given for each call, instead of the range of the
 inlined body, which is unbounded when it reads a state variable; a call
 with an unbounded input is unbounded. It changes no emitted code. The
-built-in oscillators saw, sin-osc and pulse declare (-1 1).
+built-in oscillators saw, sin-osc and pulse declare (-1 1). It is a promise
+about the output value, which is attached to the node holding it; identical
+nodes are shared, so a ugen that returns its input unchanged gives that
+input the declared range everywhere it is used.
 
 Examples:
 

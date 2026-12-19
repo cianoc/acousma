@@ -121,64 +121,148 @@
 
 ;;; Soundness: random expression trees, evaluated in double-float at random
 ;;; points inside the input ranges, never fall outside the analysed range,
-;;; and a bounded result is never NaN.
+;;; and a bounded result is never NaN. The trees mix f64 and integer (i32
+;;; and u8) arithmetic: the reference follows D2 exactly (wrapping, division,
+;;; mod and rem by 0 give 0, saturating float-to-int conversion, NaN 0).
+;;; exp and tan use SBCL's libm, as the analysis does; the emitted code's
+;;; libm may differ by an ulp, which the analysis's widening covers.
 
 (defparameter *range-sound-inputs*
   '((a 0d0 10d0) (b -1d0 1d0) (c 0.5d0 2d0) (d -3d0 0.25d0)))
 
 (defparameter *range-sound-ops*
   '((+ 2) (- 2) (* 2) (/ 2) (min 2) (max 2) (abs 1) (- 1) (sqrt 1) (log 1) (sin 1)
-    (cos 1) (floor 1) (if 3) (< 2) (>= 2)))
+    (cos 1) (floor 1) (exp 1) (tan 1) (if 3) (< 2) (>= 2) (:integer 1) (:integer 1)
+    (:integer 1)))
+
+(defparameter *range-sound-integer-ops*
+  '((+ 2) (- 2) (* 2) (/ 2) (mod 2) (rem 2) (min 2) (max 2) (logand 2) (abs 1) (- 1)
+    (wrap-bits 1)))
+
+(defparameter *range-sound-integer-literals*
+  '((i32 1 2 3 7 -5 100000) (u8 1 2 3 7 200)))
+
+(defun random-element (list state)
+  (nth (random (length list) state) list))
 
 (defun random-range-tree (depth state)
-  (if (or (zerop depth) (< (random 1d0 state) 0.2d0))
+  "A random f64 expression of the inputs, DEPTH deep at most."
+  (if (or (<= depth 0) (< (random 1d0 state) 0.2d0))
       (if (< (random 1d0 state) 0.75d0)
-          (first (nth (random (length *range-sound-inputs*) state) *range-sound-inputs*))
-          (nth (random 6 state) '(0 1 2 -1/2 3/4 10)))
-      (destructuring-bind (op arity) (nth (random (length *range-sound-ops*) state) *range-sound-ops*)
-        (cons op (loop repeat arity collect (random-range-tree (1- depth) state))))))
+          (first (random-element *range-sound-inputs* state))
+          (random-element '(0 1 2 -1/2 3/4 10) state))
+      (destructuring-bind (op arity) (random-element *range-sound-ops* state)
+        (if (eq op :integer)
+            `(f64 ,(random-integer-tree (1- depth) state (random-element '(i32 u8) state)))
+            (cons op (loop repeat arity collect (random-range-tree (1- depth) state)))))))
+
+(defun random-integer-tree (depth state type)
+  "A random expression of integer TYPE (I32 or U8). Its first operand is
+never a literal, so every operation has TYPE."
+  (if (or (<= depth 0) (< (random 1d0 state) 0.25d0))
+      (list type (random-range-tree (1- depth) state))
+      (destructuring-bind (op arity) (random-element *range-sound-integer-ops* state)
+        (let ((first (random-integer-tree (1- depth) state type)))
+          (cond ((eq op 'wrap-bits) (list op first (random-element '(3 4 8) state)))
+                ((= arity 1) (list op first))
+                ((< (random 1d0 state) 0.3d0)
+                 (list op first (random-element (rest (assoc type *range-sound-integer-literals*))
+                                                state)))
+                (t (list op first (random-integer-tree (1- depth) state type))))))))
 
 (defun nan-p (x) (/= x x))
 
 (defun range-reference (tree env)
-  "TREE evaluated in double-float as the emitted code does (NaN where libm
-gives NaN, ieee_min and ieee_max propagating NaN)."
+  "TREE evaluated as the emitted code does: f64 in double-float (NaN where
+libm gives NaN, ieee_min and ieee_max propagating NaN), i32 and u8 by D2."
   (sb-int:with-float-traps-masked (:overflow :invalid :divide-by-zero :inexact :underflow)
     (let* ((inf sb-ext:double-float-positive-infinity)
            (nan (- inf inf)))
       (labels ((finite (p) (<= (abs p) most-positive-double-float))
+               (limits (type) (if (eq type 'i32) (values (- (expt 2 31)) (1- (expt 2 31))) (values 0 255)))
+               (wrap (n type)
+                 (if (eq type 'i32)
+                     (- (mod (+ n (expt 2 31)) (expt 2 32)) (expt 2 31))
+                     (mod n 256)))
+               (saturate (x type)
+                 (multiple-value-bind (min max) (limits type)
+                   (cond ((nan-p x) 0) ((>= x max) max) ((<= x min) min) (t (values (truncate x))))))
+               (float-op (op p q r)
+                 (ecase op
+                   (+ (+ p q))
+                   (- (if q (- p q) (- p)))
+                   (* (* p q))
+                   (/ (/ p q))
+                   (min (cond ((< p q) p) ((< q p) q) ((= p q) p) (t nan)))
+                   (max (cond ((> p q) p) ((> q p) q) ((= p q) p) (t nan)))
+                   (abs (abs p))
+                   (sqrt (cond ((nan-p p) p) ((< p 0) nan) ((zerop p) p) (t (sqrt p))))
+                   (log (cond ((nan-p p) p) ((< p 0) nan) ((zerop p) (- inf))
+                              ((= p inf) p) (t (log p))))
+                   (sin (if (finite p) (sin p) nan))
+                   (cos (if (finite p) (cos p) nan))
+                   (tan (if (finite p) (tan p) nan))
+                   (exp (cond ((nan-p p) p) ((= p (- inf)) 0d0) ((= p inf) p) (t (exp p))))
+                   (floor (if (finite p) (ffloor p) p))
+                   (if (if (/= p 0) q r))
+                   (< (if (< p q) 1d0 0d0))
+                   (>= (if (>= p q) 1d0 0d0))))
+               (integer-op (op p q type)
+                 (ecase op
+                   (+ (wrap (+ p q) type))
+                   (- (wrap (if q (- p q) (- p)) type))
+                   (* (wrap (* p q) type))
+                   (/ (if (zerop q) 0 (wrap (truncate p q) type)))
+                   (mod (if (zerop q) 0 (mod p q)))
+                   (rem (if (zerop q) 0 (rem p q)))
+                   (min (min p q))
+                   (max (max p q))
+                   (logand (logand p q))
+                   (abs (wrap (abs p) type))))
+               ;; (values value type): type F64, I32 or U8, or NIL for a
+               ;; literal, which takes the type of what it meets.
                (ev (x)
-                 (cond ((symbolp x) (cdr (assoc x env)))
-                       ((realp x) (coerce x 'double-float))
-                       (t (destructuring-bind (p &optional q r) (mapcar #'ev (rest x))
-                            (ecase (first x)
-                              (+ (+ p q))
-                              (- (if q (- p q) (- p)))
-                              (* (* p q))
-                              (/ (/ p q))
-                              (min (cond ((< p q) p) ((< q p) q) ((= p q) p) (t nan)))
-                              (max (cond ((> p q) p) ((> q p) q) ((= p q) p) (t nan)))
-                              (abs (abs p))
-                              (sqrt (cond ((nan-p p) p) ((< p 0) nan) ((zerop p) p) (t (sqrt p))))
-                              (log (cond ((nan-p p) p) ((< p 0) nan) ((zerop p) (- inf))
-                                         ((= p inf) p) (t (log p))))
-                              (sin (if (finite p) (sin p) nan))
-                              (cos (if (finite p) (cos p) nan))
-                              (floor (if (finite p) (ffloor p) p))
-                              (if (if (/= p 0) q r))
-                              (< (if (< p q) 1d0 0d0))
-                              (>= (if (>= p q) 1d0 0d0))))))))
-        (ev tree)))))
+                 (cond ((symbolp x) (values (cdr (assoc x env)) 'f64))
+                       ((realp x) (values x nil))
+                       ((member (first x) '(i32 u8))
+                        (values (saturate (coerce (ev (second x)) 'double-float) (first x)) (first x)))
+                       ((eq (first x) 'f64) (values (coerce (ev (second x)) 'double-float) 'f64))
+                       ((eq (first x) 'wrap-bits)
+                        (multiple-value-bind (v type) (ev (second x))
+                          (let* ((n (third x))
+                                 (low (ldb (byte n 0) v)))
+                            (values (cond ((>= n (if (eq type 'i32) 32 8)) v)
+                                          ((and (eq type 'i32) (>= low (expt 2 (1- n))))
+                                           (- low (expt 2 n)))
+                                          (t low))
+                                    type))))
+                       (t (let* ((pairs (mapcar (lambda (a) (multiple-value-list (ev a))) (rest x)))
+                                 (type (or (some #'second pairs) 'f64))
+                                 (args (mapcar (lambda (pair)
+                                                 (if (eq type 'f64)
+                                                     (coerce (first pair) 'double-float)
+                                                     (first pair)))
+                                               pairs)))
+                            (if (eq type 'f64)
+                                (values (float-op (first x) (first args) (second args) (third args)) 'f64)
+                                (values (integer-op (first x) (first args) (second args) type)
+                                        type)))))))
+        (coerce (ev tree) 'double-float)))))
 
 (define-test range-sound
   (nami::define-synthdef 'range-sound
     (loop for (name lo hi) in *range-sound-inputs* collect (list name :range (list lo hi)))
     '((out 0 a)))
   (let ((state (sb-ext:seed-random-state 6))
-        (failures '()))
+        (failures '())
+        (bounded 0)
+        (integer-trees 0))
     (dotimes (tree-index 30)
       (let ((tree (random-range-tree 4 state)))
+        (when (search "(F64 " (prin1-to-string tree))
+          (incf integer-trees))
         (multiple-value-bind (lo hi source) (nami:synthdef-value-range 'range-sound tree)
+          (unless source (incf bounded))
           (dotimes (k 2000)
             (let* ((env (loop for (name ilo ihi) in *range-sound-inputs*
                               collect (cons name (case (random 8 state)
@@ -188,4 +272,7 @@ gives NaN, ieee_min and ieee_max propagating NaN)."
                    (x (range-reference tree env)))
               (unless (if (nan-p x) source (<= lo x hi))
                 (push (list tree env x lo hi source) failures)))))))
-    (is eq nil (first failures))))
+    (is eq nil (first failures))
+    ;; The trees exercise both outcomes and the integer operations.
+    (true (< 0 bounded 30))
+    (true (<= 5 integer-trees))))
