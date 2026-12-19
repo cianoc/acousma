@@ -76,7 +76,7 @@
       (is eq ch (harmony-at tl (bar 1)))
       (is eq cmaj (scale-at tl (bar 1)))
       (is eql 3 (nadai-at tl (bar 1))))
-    ;; Removing bar 1 :meter or beat 0 :tempo is rejected
+    ;; Removing bar 1 :meter or 0 beats :tempo is rejected
     (fail (timeline-remove tl :meter (bar 1)) 'pattern-error)
     (fail (timeline-remove tl :tempo 0) 'pattern-error)))
 
@@ -123,7 +123,7 @@
     (is eql 2 (convert-position child parent 3))
     (is eql 3 (convert-position (timeline-snapshot parent) child 2))
     (is eql 2 (convert-position (timeline-snapshot child) parent 3))
-    ;; convert-position across independent timelines (via beat->seconds / seconds->beat)
+    ;; convert-position across independent timelines (via beats->seconds / seconds->beats)
     (let ((t1 (make-timeline :tempo 120))
           (t2 (make-timeline :tempo 60)))
       ;; beat 4 at 120 bpm = 2s = beat 2 at 60 bpm
@@ -149,14 +149,14 @@
     ;; Inherited meter from parent
     (timeline-set p :meter (bar 1) (meter '(7 8)))
     (is eql 7/2 (meter-bar-length (meter-at c 0)))
-    ;; Inherited tempo scaled by ratio, and beat->seconds agrees with convert-position
+    ;; Inherited tempo scaled by ratio, and beats->seconds agrees with convert-position
     (is eql 180 (tempo-at c 0))
-    (is eql (beat->seconds p 2) (beat->seconds c 3))
-    (is eql 3 (seconds->beat c (beat->seconds p 2)))
+    (is eql (beats->seconds p 2) (beats->seconds c 3))
+    (is eql 3 (seconds->beats c (beats->seconds p 2)))
     ;; Local override stops inheriting that lane
     (timeline-set c :tempo 0 90)
     (is eql 90 (tempo-at c 0))
-    (is eql 2 (beat->seconds c 3))
+    (is eql 2 (beats->seconds c 3))
     ;; Parent meter still inherited
     (is eql 7/2 (meter-bar-length (meter-at c 0)))))
 
@@ -174,19 +174,19 @@
   :parent nami-patterns/tests
   (let* ((p (make-timeline :name :p))
          (c (derive-timeline p :name :c :ratio 3/2)))
-    (is eql 6 (bar->beat c (bar 2)))
+    (is eql 6 (bar->beats c (bar 2)))
     (timeline-set c :meter (bar 3) (meter '(3 4)))
-    (is eql 6 (bar->beat c (bar 2)))
-    (is eql 12 (bar->beat c (bar 3)))
-    (is eql 15 (bar->beat c (bar 4))))
+    (is eql 6 (bar->beats c (bar 2)))
+    (is eql 12 (bar->beats c (bar 3)))
+    (is eql 15 (bar->beats c (bar 4))))
   ;; Parent with a meter change at bar 2 before child sets bar 4
   (let* ((p (make-timeline :name :p2))
          (c (derive-timeline p :name :c2 :ratio 3/2)))
     (timeline-set p :meter (bar 2) '(7 8))
     (timeline-set c :meter (bar 4) '(3 4))
-    (is eql 6 (bar->beat c (bar 2)))
-    (is eql 45/4 (bar->beat c (bar 3)))
-    (is eql 33/2 (bar->beat c (bar 4)))))
+    (is eql 6 (bar->beats c (bar 2)))
+    (is eql 45/4 (bar->beats c (bar 3)))
+    (is eql 33/2 (bar->beats c (bar 4)))))
 
 (define-test derived-timeline-tempo-set-preserves-parent-map-and-convert-position
   :parent nami-patterns/tests

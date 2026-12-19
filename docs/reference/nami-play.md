@@ -178,15 +178,15 @@ Examples:
 
 `(&key (bpm 120) (origin 0))`
 
-Makes a transport with tempo BPM (beats per minute) whose beat 0 falls at
-ORIGIN seconds. BPM and ORIGIN must be exact rationals, and BPM positive; a
+Makes a transport with tempo BPM (beats per minute) whose 0-beats point falls
+at ORIGIN seconds. BPM and ORIGIN must be exact rationals, and BPM positive; a
 float signals TIME-NOT-RATIONAL and a non-positive BPM signals PATTERN-ERROR.
 Returns the transport.
 
 Examples:
 
 ```lisp
-(beat->seconds (make-transport :bpm 120 :origin 10) 1)
+(beats->seconds (make-transport :bpm 120 :origin 10) 1)
 => 21/2
 (handler-case (make-transport :bpm 120.0) (time-not-rational () :signalled))
 => :SIGNALLED
@@ -272,7 +272,7 @@ different SEED or SALT; player names never affect randomness. The scheduler
 starts on the engine client's current server if it is not running; with no
 server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
-beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. The
+0 beats is the engine's time when its thread starts plus *LOOKAHEAD*. The
 scheduler keeps the server it started on: after the engine client boots
 another server, PLAY-PATTERN goes on sending to the old one until
 SHUTDOWN-SCHEDULER, and the next PLAY-PATTERN then starts on the new one.
@@ -305,7 +305,7 @@ that cannot resolve (a degree with no mode, say) is an error in that event:
 logged, and that note dropped. Any other value signals PLAY-ERROR. Until
 timelines exist this is how a player gets its scale, mode and harmony.
 
-FROM-START T places PATTERN's beat 0 at the swap beat, so it plays from its
+FROM-START T places PATTERN's 0 beats at the swap beat, so it plays from its
 beginning whenever it is played, and its cycle and pass numbers (and so its
 seeded random choices) count from there. With FROM-START NIL, PATTERN keeps
 absolute beats from the scheduler's start, so players stay in phase with each
@@ -318,7 +318,7 @@ start. With FROM-START NIL a phrase plays only if its beats [0, length) are
 still ahead of the scheduler, which in practice means right after the
 scheduler starts: use it to line a phrase up with absolute beats at the
 start of a session. The swap beat is the one actually used: when the
-scheduler has sent past the trial's boundary, PATTERN's beat 0 is the later
+scheduler has sent past the trial's boundary, PATTERN's 0 beats is the later
 beat, and the trial queried it placed at the boundary it assumed.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
@@ -394,7 +394,7 @@ Examples:
 
 `(pattern path &key beats (bpm 120) (tail 1) (seed (session-seed)) (salt 0) (sample-rate 48000) (format :f32) pitch-env)`
 
-Renders PATTERN from beat 0 to beat BEATS to the WAV file PATH through the
+Renders PATTERN from 0 beats to beat BEATS to the WAV file PATH through the
 engine's offline path (a :null engine that renders faster than real time).
 Returns PATH, or NIL if the render was aborted (see below). The file lasts
 BEATS at BPM beats a minute, plus TAIL seconds (default 1) for the notes' ends
@@ -491,11 +491,11 @@ Examples:
 
 ### set-transport-bpm
 
-`(transport bpm at-beat)`
+`(transport bpm at-beats)`
 
-Changes the tempo of TRANSPORT to BPM from AT-BEAT on, re-anchoring there:
-beats before AT-BEAT keep their times, and later beats run at the new tempo.
-AT-BEAT must not be before the last tempo change. BPM must be a positive exact
+Changes the tempo of TRANSPORT to BPM from AT-BEATS on, re-anchoring there:
+beats before AT-BEATS keep their times, and later beats run at the new tempo.
+AT-BEATS must not be before the last tempo change. BPM must be a positive exact
 rational (a float signals TIME-NOT-RATIONAL). Returns TRANSPORT.
 
 Examples:
@@ -503,7 +503,7 @@ Examples:
 ```lisp
 (let ((tr (make-transport :bpm 120 :origin 2)))
   (set-transport-bpm tr 60 4)
-  (list (beat->seconds tr 3) (beat->seconds tr 6)))
+  (list (beats->seconds tr 3) (beats->seconds tr 6)))
 => (7/2 6)
 ```
 
@@ -716,17 +716,17 @@ Examples:
 => "bad event"
 ```
 
-### beat->seconds
+### beats->seconds
 
-`(nami-patterns::object nami-patterns::beat)`
+`(nami-patterns::object beats)`
 
-Convert BEAT (an exact rational) to seconds on OBJECT (a
-TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+Convert BEATS (an exact rational count of beats from the
+start) to seconds on OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
 
 Examples:
 
 ```lisp
-(beat->seconds (make-timeline :tempo 120) 2)
+(beats->seconds (make-timeline :tempo 120) 2)
 => 1
 ```
 
@@ -799,17 +799,17 @@ Examples:
 => 7
 ```
 
-### seconds->beat
+### seconds->beats
 
 `(nami-patterns::object nami-patterns::seconds)`
 
-Convert SECONDS (an exact rational or real) to beats on
-OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+Convert SECONDS (an exact rational or real) to beats from the
+start on OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
 
 Examples:
 
 ```lisp
-(seconds->beat (make-timeline :tempo 120) 1)
+(seconds->beats (make-timeline :tempo 120) 1)
 => 2
 ```
 

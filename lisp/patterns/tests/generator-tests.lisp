@@ -251,7 +251,7 @@ a function giving the number of step calls so far."
     (is evs= '((0 2 1 2 0) (0 2 1 2 0)) (evs (slow-first) 1 2))
     (is evs= '((0 2 0 2 0) (0 1 0 1 1) (0 2 1 2 0)) (evs (slow-first) 0 2))
     (is evs= '((0 2 1 2 1) (0 2 1 2 1)) (evs (slow-last) 1 2))
-    ;; the real onset at beat 0 is kept in either order
+    ;; the real onset at 0 beats is kept in either order
     (is evs= '((0 1 0 1 0) (0 2 0 2 1) (0 2 1 2 1)) (evs (slow-last) 0 2))
     (dolist (mk (list #'slow-first #'slow-last))
       (let ((c (funcall mk)))

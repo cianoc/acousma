@@ -189,7 +189,7 @@ note's end (half a beat after its onset) to the next onset."
                                                               'nami-play::nami-test-sine)))))
                 (is eq :scheduled (nami-play:play-pattern 'lead (four-notes)))
                 ;; A :null engine's clock stands still, so move the backend's by
-                ;; hand: beat 0 is at 1/5 s, the notes are sent as the horizon
+                ;; hand: 0 beats is at 1/5 s, the notes are sent as the horizon
                 ;; (the clock plus 1/5 s) passes their onsets.
                 (loop for tenth from 0 to 20
                       do (setf (nami-play::backend-offset backend) (/ tenth 10))

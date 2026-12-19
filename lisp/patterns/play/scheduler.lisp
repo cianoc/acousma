@@ -93,8 +93,8 @@ so beat times never hold a float or an enormous denominator."
 
 (defun make-scheduler (backend &key (lookahead *lookahead*) (tick *tick*) (log *log*)
                                     (bpm *tempo*))
-  "A scheduler on BACKEND with no players. Beat 0 is the backend's time now
-plus LOOKAHEAD, and the horizon is beat 0. It runs only when stepped, with
+  "A scheduler on BACKEND with no players. 0 beats is the backend's time now
+plus LOOKAHEAD, and the horizon is 0 beats. It runs only when stepped, with
 SCHEDULER-STEP, or by its thread, from START-SCHEDULER."
   (check-positive-seconds lookahead "the lookahead")
   (check-positive-seconds tick "the tick")
@@ -243,15 +243,15 @@ Examples:
                  (transport (scheduler-transport scheduler))
                  (lookahead (scheduler-lookahead scheduler))
                  (stall nil))
-            (let ((behind (- now (beat->seconds transport from))))
+            (let ((behind (- now (beats->seconds transport from))))
               (when (> behind (* +stall-lookaheads+ lookahead))
                 ;; A stall: skip to the beat at now, on the same transport.
-                (let ((beat (seconds->beat transport now)))
+                (let ((beat (seconds->beats transport now)))
                   (setf stall (list behind from beat))
                   (incf (scheduler-stalled-beats scheduler) (- beat from))
                   (incf (scheduler-stalled-seconds scheduler) behind)
                   (setf from beat))))
-            (let ((to (max from (seconds->beat transport (+ now lookahead)))))
+            (let ((to (max from (seconds->beats transport (+ now lookahead)))))
               (setf (scheduler-horizon scheduler) to)
               (values from to transport
                       (when (< from to)
@@ -461,7 +461,7 @@ logging a warning if that fails."
 (defun launch-scheduler (scheduler)
   "Starts SCHEDULER's thread, after installing its notification hook, and
 makes it the global scheduler. If nothing has been sent yet (the horizon is
-beat 0), beat 0 is first moved to the backend's time now plus the lookahead,
+0 beats), 0 beats is first moved to the backend's time now plus the lookahead,
 so time spent building instruments before the start does not make the first
 notes late. Returns SCHEDULER."
   (let ((now (clock-seconds (backend-now (scheduler-backend scheduler)))))

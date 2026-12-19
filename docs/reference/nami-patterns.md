@@ -554,17 +554,17 @@ Examples:
 => 3/2
 ```
 
-### bar->beat
+### bar->beats
 
 `(tl pos)`
 
-Convert POS (a BAR-POS from BAR, or an exact rational beat) to an exact
-rational beat position on TL. (bar 1 1) is beat 0.
+Convert POS (a BAR-POS from BAR, or an exact rational beat count) to an
+exact rational number of beats from the start of TL. (bar 1 1) is 0 beats in.
 
 Examples:
 
 ```lisp
-(bar->beat (make-timeline) (bar 5 3/2))
+(bar->beats (make-timeline) (bar 5 3/2))
 => 33/2
 ```
 
@@ -755,7 +755,7 @@ of N equal parts of the cycle, chosen by whole start. N must be a positive
 integer, else PATTERN-ERROR is signalled. FN is called once, with P (a phrase
 without its length, so FN works cycle by cycle), and its result is made a
 pattern by TO-PATTERN. With OVER, a positive rational number of beats, each
-OVER-beat span j from beat 0 applies FN to its (mod j N)-th part instead. On a
+OVER-beat span j from 0 beats applies FN to its (mod j N)-th part instead. On a
 phrase of length L without OVER, the phrase plays once per step, yielding a
 phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
 place and keeps length L.
@@ -1317,7 +1317,7 @@ Examples:
 
 `(factor p)`
 
-Return P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
+Return P sped up by FACTOR about 0 beats. FACTOR is a rational >= 0 (0 gives
 silence) or a pattern of them, applied with an inner BIND. A negative FACTOR
 signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a phrase's length is
 divided by FACTOR; by a pattern, the result is endless.
@@ -1546,7 +1546,7 @@ Examples:
 Return P with cycle c (numbered from 0) starting (mod c N)/N of a cycle
 later in the pattern. N must be a positive integer, else PATTERN-ERROR is
 signalled. With OVER, a positive rational number of beats, each OVER-beat span
-j from beat 0 shifts by (mod j N)/N of OVER instead. On a phrase of length L
+j from 0 beats shifts by (mod j N)/N of OVER instead. On a phrase of length L
 without OVER, the phrase plays once per step with wrapping rotation, yielding
 a phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
 place and keeps length L.
@@ -1647,7 +1647,7 @@ Examples:
 Return P with the first FRACTION of each cycle repeated to fill it; a
 negative FRACTION takes the last |FRACTION| of the cycle instead. FRACTION is
 a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. With OVER,
-a positive rational number of beats, each OVER-beat span from beat 0 is
+a positive rational number of beats, each OVER-beat span from 0 beats is
 lingered instead. On a phrase of length L without OVER, [0, L) is lingered
 whole keeping length L; with OVER (a divisor of L), each OVER-beat span is
 lingered in place keeping length L. A whole that reaches past the repeated part
@@ -1669,7 +1669,7 @@ Examples:
 `(phrase)`
 
 Return an infinite pattern repeating PHRASE every PHRASE-LENGTH beats
-from beat 0, and before it.
+from 0 beats, and before it.
 
 Examples:
 
@@ -2182,7 +2182,7 @@ Return the phrase P followed by (rev P), the whole phrase backwards, as a
 phrase of twice the length; with OVER (a divisor of the phrase's length), even
 OVER-beat spans play P and odd ones reverse in place, keeping the phrase's
 length. An endless P plays P in even cycles (numbered from 0) and (rev P) in
-odd ones, or alternates per OVER-beat span from beat 0 when OVER is given.
+odd ones, or alternates per OVER-beat span from 0 beats when OVER is given.
 Cycle c plays source cycle c, so a pattern that varies by cycle plays its own
 cycles in order.
 
@@ -2649,9 +2649,9 @@ Examples:
 
 Return P played backwards. A phrase is reversed whole and keeps its length;
 with OVER, a positive rational number of beats dividing the phrase's length,
-each OVER-beat span from beat 0 is reversed in place instead. An endless
+each OVER-beat span from 0 beats is reversed in place instead. An endless
 pattern has each cycle reversed, mirrored about the middle of the cycle; with
-OVER, each OVER-beat span from beat 0 is reversed instead. A non-divisor OVER on
+OVER, each OVER-beat span from 0 beats is reversed instead. A non-divisor OVER on
 a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a float OVER
 TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
@@ -2840,7 +2840,7 @@ Examples:
 
 `(factor p)`
 
-Return P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0
+Return P slowed down by FACTOR about 0 beats. FACTOR is a rational >= 0 (0
 gives silence) or a pattern of them, applied with an inner BIND. A negative
 FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a phrase's
 length is multiplied by FACTOR; by a pattern, the result is endless.
@@ -3145,7 +3145,7 @@ Examples:
 
 `(tl lane)`
 
-Remove all entries in LANE on TL (keeping the bar 1 / beat 0 anchor for
+Remove all entries in LANE on TL (keeping the bar 1 / 0-beats anchor for
 :METER and :TEMPO) and return TL.
 
 Examples:
@@ -3229,7 +3229,7 @@ Examples:
 `(tl lane pos)`
 
 Remove the entry at POS in LANE on TL and return TL. Removing the anchor
-entry at bar 1 of :METER or beat 0 of :TEMPO signals PATTERN-ERROR.
+entry at bar 1 of :METER or 0 beats of :TEMPO signals PATTERN-ERROR.
 
 Examples:
 
@@ -3722,17 +3722,17 @@ Examples:
 
 ## Generic functions
 
-### beat->seconds
+### beats->seconds
 
-`(object beat)`
+`(object beats)`
 
-Convert BEAT (an exact rational) to seconds on OBJECT (a
-TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+Convert BEATS (an exact rational count of beats from the
+start) to seconds on OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
 
 Examples:
 
 ```lisp
-(beat->seconds (make-timeline :tempo 120) 2)
+(beats->seconds (make-timeline :tempo 120) 2)
 => 1
 ```
 
@@ -3853,17 +3853,17 @@ Examples:
 => NIL
 ```
 
-### seconds->beat
+### seconds->beats
 
 `(object seconds)`
 
-Convert SECONDS (an exact rational or real) to beats on
-OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+Convert SECONDS (an exact rational or real) to beats from the
+start on OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
 
 Examples:
 
 ```lisp
-(seconds->beat (make-timeline :tempo 120) 1)
+(seconds->beats (make-timeline :tempo 120) 1)
 => 2
 ```
 

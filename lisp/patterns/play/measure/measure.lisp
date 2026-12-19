@@ -279,7 +279,7 @@ Examples (engine):
                   (nami-play::start-scheduler backend :lookahead lookahead :bpm +bpm+)
                   (multiple-value-bind (status swap) (nami-play:play-pattern 'measure pattern)
                     (when (eq status :scheduled)
-                      (let ((due (nami-play:beat->seconds
+                      (let ((due (nami-play:beats->seconds
                                   (nami-play::scheduler-transport nami-play::*scheduler*) swap))
                             (give-up (+ (get-internal-real-time)
                                         (* 10 internal-time-units-per-second))))

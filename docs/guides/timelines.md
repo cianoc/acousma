@@ -38,11 +38,11 @@ whereas `(beats n)` counts exact beat durations and pattern cycles (`cycle-of`,
 
 ```lisp
 (defparameter *tl* (make-timeline :name :demo :meter '(4 4) :tempo 120))
-(bar->beat *tl* (bar 1))
+(bar->beats *tl* (bar 1))
 => 0
-(bar->beat *tl* (bar 2))
+(bar->beats *tl* (bar 2))
 => 4
-(bar->beat *tl* (bar 2 3))
+(bar->beats *tl* (bar 2 3))
 => 6
 (beats 3)
 => 3
@@ -107,16 +107,16 @@ returns exact rational subdivisions per beat:
 ## Tempo steps and linear ramps
 
 `timeline-set` on `:tempo` adds step changes (`:held`, the default) or linear
-ramps (`:kind :ramp :curve :linear`). `beat->seconds` and `seconds->beat`
+ramps (`:kind :ramp :curve :linear`). `beats->seconds` and `seconds->beats`
 convert exactly between beats and seconds:
 
 ```lisp
 (defparameter *tempo-tl* (make-timeline :name :tempo :tempo 120))
 (timeline-set *tempo-tl* :tempo 0 60 :kind :ramp :curve :linear)
 (timeline-set *tempo-tl* :tempo 4 120)
-(beat->seconds *tempo-tl* 4)
+(beats->seconds *tempo-tl* 4)
 => 2.772588722239781d0
-(seconds->beat *tempo-tl* (beat->seconds *tempo-tl* 4))
+(seconds->beats *tempo-tl* (beats->seconds *tempo-tl* 4))
 => 4
 ```
 

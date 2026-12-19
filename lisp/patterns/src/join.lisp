@@ -133,7 +133,7 @@ Examples:
 ;;; Patterned arguments
 
 (defun fast (factor p)
-  "Return P sped up by FACTOR about beat 0. FACTOR is a rational >= 0 (0 gives
+  "Return P sped up by FACTOR about 0 beats. FACTOR is a rational >= 0 (0 gives
 silence) or a pattern of them, applied with an inner BIND. A negative FACTOR
 signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a phrase's length is
 divided by FACTOR; by a pattern, the result is endless.
@@ -151,7 +151,7 @@ Examples:
       (%fast factor p)))
 
 (defun slow (factor p)
-  "Return P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0 (0
+  "Return P slowed down by FACTOR about 0 beats. FACTOR is a rational >= 0 (0
 gives silence) or a pattern of them, applied with an inner BIND. A negative
 FACTOR signals BAD-SPAN, a float TIME-NOT-RATIONAL. By a number, a phrase's
 length is multiplied by FACTOR; by a pattern, the result is endless.

@@ -355,7 +355,7 @@ Examples:
 
 (defun build-tempo-segments (entries)
   "Build a list of (b0 b1 s0 s1 bpm0 bpm1 kind curve) from sorted :tempo entries,
-anchored so beat 0 falls at 0 seconds."
+anchored so 0 beats falls at 0 seconds."
   (let ((segs '())
         (s0 0))
     (loop for tail on entries
@@ -373,7 +373,7 @@ anchored so beat 0 falls at 0 seconds."
                    (setf s0 s1))
                  (push (list b0 nil s0 nil bpm0 bpm0 :held nil) segs)))
     (setf segs (nreverse segs))
-    ;; Anchor beat 0 at 0 seconds.
+    ;; Anchor 0 beats at 0 seconds.
     (let* ((zero-seg (let ((chosen (first segs)))
                        (dolist (seg segs chosen)
                          (when (<= (first seg) 0)
@@ -463,7 +463,7 @@ Examples:
                     (list sbar (* sbeat r) (* blen r) m)))
                 (effective-meter-segments psnap)))))
 
-(defun snap-bar->beat (snap pos)
+(defun snap-bar->beats (snap pos)
   "Convert POS (a BAR-POS or exact rational beat) to an exact rational beat on SNAP."
   (cond
     ((bar-pos-p pos)
@@ -483,7 +483,7 @@ Examples:
          (+ sbeat (* (- bar-num sbar) blen) (- beat-in 1)))))
     (t (check-time pos))))
 
-(defun segment-for-meter-beat (segs beat)
+(defun segment-for-meter-beats (segs beat)
   (if (< beat 0)
       (first segs)
       (let ((chosen (first segs)))
@@ -491,28 +491,28 @@ Examples:
           (when (<= (second seg) beat)
             (setf chosen seg))))))
 
-(defun segment-for-tempo-beat (segs beat)
+(defun segment-for-tempo-beats (segs beat)
   (let ((chosen (first segs)))
     (dolist (seg segs chosen)
       (when (<= (first seg) beat)
         (setf chosen seg)))))
 
-(defun snap-beat->bar-info (snap beat)
+(defun snap-beats->bar-info (snap beat)
   "Return (values bar-num beat-in-bar bar-length meter) for BEAT on SNAP."
   (check-time beat)
-  (let ((seg (segment-for-meter-beat (effective-meter-segments snap) beat)))
+  (let ((seg (segment-for-meter-beats (effective-meter-segments snap) beat)))
     (destructuring-bind (sbar sbeat blen m) seg
       (multiple-value-bind (q rem) (floor (- beat sbeat) blen)
         (values (+ sbar q) (+ 1 rem) blen m)))))
 
-(defun bar->beat (tl pos)
-  "Convert POS (a BAR-POS from BAR, or an exact rational beat) to an exact
-rational beat position on TL. (bar 1 1) is beat 0.
+(defun bar->beats (tl pos)
+  "Convert POS (a BAR-POS from BAR, or an exact rational beat count) to an
+exact rational number of beats from the start of TL. (bar 1 1) is 0 beats in.
 
 Examples:
-(bar->beat (make-timeline) (bar 5 3/2))
+(bar->beats (make-timeline) (bar 5 3/2))
 => 33/2"
-  (snap-bar->beat (timeline-snapshot tl) pos))
+  (snap-bar->beats (timeline-snapshot tl) pos))
 
 (defun bar-at (tl pos)
   "Return the 1-based integer bar number containing POS (beat or BAR-POS) on TL.
@@ -524,7 +524,7 @@ Examples:
 (bar-at (make-timeline) -1)
 => 0"
   (let ((snap (timeline-snapshot tl)))
-    (values (snap-beat->bar-info snap (snap-bar->beat snap pos)))))
+    (values (snap-beats->bar-info snap (snap-bar->beats snap pos)))))
 
 (defun beat-in-bar (tl pos)
   "Return the 1-based exact rational beat within the bar for POS on TL.
@@ -533,7 +533,7 @@ Examples:
 (beat-in-bar (make-timeline) 33/2)
 => 3/2"
   (let ((snap (timeline-snapshot tl)))
-    (nth-value 1 (snap-beat->bar-info snap (snap-bar->beat snap pos)))))
+    (nth-value 1 (snap-beats->bar-info snap (snap-bar->beats snap pos)))))
 
 (defun bar-fraction (tl pos)
   "Return the exact rational fraction in [0, 1) of POS within its bar on TL.
@@ -543,7 +543,7 @@ Examples:
 => 1/4"
   (let ((snap (timeline-snapshot tl)))
     (multiple-value-bind (b bin blen)
-        (snap-beat->bar-info snap (snap-bar->beat snap pos))
+        (snap-beats->bar-info snap (snap-bar->beats snap pos))
       (declare (ignore b))
       (/ (- bin 1) blen))))
 
@@ -554,7 +554,7 @@ Examples:
 (meter-bar-length (meter-at (make-timeline) (bar 1)))
 => 4"
   (let ((snap (timeline-snapshot tl)))
-    (nth-value 3 (snap-beat->bar-info snap (snap-bar->beat snap pos)))))
+    (nth-value 3 (snap-beats->bar-info snap (snap-bar->beats snap pos)))))
 
 (defun anga-at (tl pos)
   "Return (values ANGA-INDEX BEAT-IN-ANGA ANGA-KIND) at POS on TL.
@@ -564,7 +564,7 @@ Examples:
 => (2 1 :DRUTAM)"
   (let ((snap (timeline-snapshot tl)))
     (multiple-value-bind (b bin blen m)
-        (snap-beat->bar-info snap (snap-bar->beat snap pos))
+        (snap-beats->bar-info snap (snap-bar->beats snap pos))
       (declare (ignore b blen))
       (meter-anga-at m bin))))
 
@@ -575,10 +575,10 @@ Examples:
 (tempo-at (make-timeline :tempo 96) 0)
 => 96"
   (let* ((snap (timeline-snapshot tl))
-         (beat (snap-bar->beat snap pos))
+         (beat (snap-bar->beats snap pos))
          (segs (timeline-snapshot-tempo-segments snap)))
     (if segs
-        (let ((seg (segment-for-tempo-beat segs beat)))
+        (let ((seg (segment-for-tempo-beats segs beat)))
           (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
             (declare (ignore s0 s1))
             (if (< beat b0)
@@ -590,39 +590,39 @@ Examples:
 
 ;;; Generic beat <-> seconds
 
-(defgeneric beat->seconds (object beat)
-  (:documentation "Convert BEAT (an exact rational) to seconds on OBJECT (a
-TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+(defgeneric beats->seconds (object beats)
+  (:documentation "Convert BEATS (an exact rational count of beats from the
+start) to seconds on OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
 
 Examples:
-(beat->seconds (make-timeline :tempo 120) 2)
+(beats->seconds (make-timeline :tempo 120) 2)
 => 1"))
 
-(defgeneric seconds->beat (object seconds)
-  (:documentation "Convert SECONDS (an exact rational or real) to beats on
-OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
+(defgeneric seconds->beats (object seconds)
+  (:documentation "Convert SECONDS (an exact rational or real) to beats from the
+start on OBJECT (a TIMELINE, TIMELINE-SNAPSHOT, or TRANSPORT).
 
 Examples:
-(seconds->beat (make-timeline :tempo 120) 1)
+(seconds->beats (make-timeline :tempo 120) 1)
 => 2"))
 
-(defmethod beat->seconds ((snap timeline-snapshot) beat)
-  (check-time beat)
+(defmethod beats->seconds ((snap timeline-snapshot) beats)
+  (check-time beats)
   (let ((segs (timeline-snapshot-tempo-segments snap)))
     (if segs
-        (let ((seg (segment-for-tempo-beat segs beat)))
+        (let ((seg (segment-for-tempo-beats segs beats)))
           (destructuring-bind (b0 b1 s0 s1 bpm0 bpm1 kind curve) seg
             (declare (ignore s1))
-            (if (< beat b0)
-                (+ s0 (* (- beat b0) (/ 60 bpm0)))
-                (+ s0 (segment-dt b0 b1 bpm0 bpm1 kind curve beat)))))
-        (beat->seconds (timeline-snapshot-parent-snapshot snap)
-                       (/ beat (timeline-snapshot-ratio snap))))))
+            (if (< beats b0)
+                (+ s0 (* (- beats b0) (/ 60 bpm0)))
+                (+ s0 (segment-dt b0 b1 bpm0 bpm1 kind curve beats)))))
+        (beats->seconds (timeline-snapshot-parent-snapshot snap)
+                       (/ beats (timeline-snapshot-ratio snap))))))
 
-(defmethod beat->seconds ((tl timeline) beat)
-  (beat->seconds (timeline-snapshot tl) beat))
+(defmethod beats->seconds ((tl timeline) beats)
+  (beats->seconds (timeline-snapshot tl) beats))
 
-(defmethod seconds->beat ((snap timeline-snapshot) seconds)
+(defmethod seconds->beats ((snap timeline-snapshot) seconds)
   (unless (realp seconds)
     (check-time seconds))
   (let ((segs (timeline-snapshot-tempo-segments snap)))
@@ -636,11 +636,11 @@ Examples:
             (if (< seconds s0)
                 (+ b0 (* (- seconds s0) (/ bpm0 60)))
                 (+ b0 (segment-db b0 b1 bpm0 bpm1 kind curve (- seconds s0))))))
-        (* (seconds->beat (timeline-snapshot-parent-snapshot snap) seconds)
+        (* (seconds->beats (timeline-snapshot-parent-snapshot snap) seconds)
            (timeline-snapshot-ratio snap)))))
 
-(defmethod seconds->beat ((tl timeline) seconds)
-  (seconds->beat (timeline-snapshot tl) seconds))
+(defmethod seconds->beats ((tl timeline) seconds)
+  (seconds->beats (timeline-snapshot tl) seconds))
 
 ;;; Internal entry setter (extended and exported by lanes.lisp in Task 6)
 
@@ -704,7 +704,7 @@ Examples:
                (push (cons :meter entries) lanes))
            (setf meter-segs (build-meter-segments entries))))
         ((eq lane :tempo)
-         (let* ((beat (snap-bar->beat snap pos))
+         (let* ((beat (snap-bar->beats snap pos))
                 (bpm (check-bpm-val value))
                 (cell (assoc :tempo lanes))
                 (base (or (cdr cell) (effective-tempo-entries snap)))
@@ -714,7 +714,7 @@ Examples:
                (push (cons :tempo entries) lanes))
            (setf tempo-segs (build-tempo-segments entries))))
         (t
-         (let* ((beat (snap-bar->beat snap pos))
+         (let* ((beat (snap-bar->beats snap pos))
                 (cell (assoc lane lanes))
                 (entries (insert-lane-entry (cdr cell) beat value kind curve)))
            (when (and (eq kind :ramp) (not (realp value)))

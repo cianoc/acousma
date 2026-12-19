@@ -130,9 +130,9 @@ a time t becomes SUM - t, so a whole or part [a, b) becomes [SUM - b, SUM - a)."
 (defun rev (p &key over)
   "Return P played backwards. A phrase is reversed whole and keeps its length;
 with OVER, a positive rational number of beats dividing the phrase's length,
-each OVER-beat span from beat 0 is reversed in place instead. An endless
+each OVER-beat span from 0 beats is reversed in place instead. An endless
 pattern has each cycle reversed, mirrored about the middle of the cycle; with
-OVER, each OVER-beat span from beat 0 is reversed instead. A non-divisor OVER on
+OVER, each OVER-beat span from 0 beats is reversed instead. A non-divisor OVER on
 a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a float OVER
 TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
@@ -279,7 +279,7 @@ over [S, E) inside [FROM, FROM + LEN)."
   "Return P with cycle c (numbered from 0) starting (mod c N)/N of a cycle
 later in the pattern. N must be a positive integer, else PATTERN-ERROR is
 signalled. With OVER, a positive rational number of beats, each OVER-beat span
-j from beat 0 shifts by (mod j N)/N of OVER instead. On a phrase of length L
+j from 0 beats shifts by (mod j N)/N of OVER instead. On a phrase of length L
 without OVER, the phrase plays once per step with wrapping rotation, yielding
 a phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
 place and keeps length L.
@@ -351,7 +351,7 @@ Examples:
 phrase of twice the length; with OVER (a divisor of the phrase's length), even
 OVER-beat spans play P and odd ones reverse in place, keeping the phrase's
 length. An endless P plays P in even cycles (numbered from 0) and (rev P) in
-odd ones, or alternates per OVER-beat span from beat 0 when OVER is given.
+odd ones, or alternates per OVER-beat span from 0 beats when OVER is given.
 Cycle c plays source cycle c, so a pattern that varies by cycle plays its own
 cycles in order.
 
@@ -487,7 +487,7 @@ fill [CS, CE), querying over [S, E)."
   "Return P with the first FRACTION of each cycle repeated to fill it; a
 negative FRACTION takes the last |FRACTION| of the cycle instead. FRACTION is
 a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. With OVER,
-a positive rational number of beats, each OVER-beat span from beat 0 is
+a positive rational number of beats, each OVER-beat span from 0 beats is
 lingered instead. On a phrase of length L without OVER, [0, L) is lingered
 whole keeping length L; with OVER (a divisor of L), each OVER-beat span is
 lingered in place keeping length L. A whole that reaches past the repeated part
@@ -574,7 +574,7 @@ of N equal parts of the cycle, chosen by whole start. N must be a positive
 integer, else PATTERN-ERROR is signalled. FN is called once, with P (a phrase
 without its length, so FN works cycle by cycle), and its result is made a
 pattern by TO-PATTERN. With OVER, a positive rational number of beats, each
-OVER-beat span j from beat 0 applies FN to its (mod j N)-th part instead. On a
+OVER-beat span j from 0 beats applies FN to its (mod j N)-th part instead. On a
 phrase of length L without OVER, the phrase plays once per step, yielding a
 phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
 place and keeps length L.

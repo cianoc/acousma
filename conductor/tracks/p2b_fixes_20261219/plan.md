@@ -10,3 +10,4 @@
 
 ## Phase 3: Verification & PR Gate
 - [x] Task 5: Full macOS suite (`test.sh`, `test.sh docs`, `test.sh bench`, `test.sh engine`), `nami-linux` VM check, push & open PR
+- [x] Task 6: Rename 0-based `beat` symbols to `beats` (`bar->beats`, `beats->seconds`, `seconds->beats`) and update spec/docs/docstrings

@@ -114,7 +114,7 @@ pattern function may call the public API. The trial's instruments are built
 before the player is published, so the scheduler thread does not build them
 at the same time. The swap beat is the boundary the trial assumed, or a later
 one if the horizon has passed it meanwhile. FROM-START (:DEFAULT means T for
-a phrase) plays PATTERN shifted so that its beat 0 is the swap beat: the
+a phrase) plays PATTERN shifted so that its start (0 beats) is the swap beat: the
 trial queries it shifted to the boundary it assumes, and the player gets it
 shifted to the swap beat actually used, chosen under the scheduler's lock at
 publication. When LAUNCH, the scheduler's thread is started, but only if the
@@ -168,7 +168,7 @@ different SEED or SALT; player names never affect randomness. The scheduler
 starts on the engine client's current server if it is not running; with no
 server, PLAY-ERROR is signalled. A
 scheduler started this way runs the trial and the builds first, and its
-beat 0 is the engine's time when its thread starts plus *LOOKAHEAD*. The
+0 beats is the engine's time when its thread starts plus *LOOKAHEAD*. The
 scheduler keeps the server it started on: after the engine client boots
 another server, PLAY-PATTERN goes on sending to the old one until
 SHUTDOWN-SCHEDULER, and the next PLAY-PATTERN then starts on the new one.
@@ -201,7 +201,7 @@ that cannot resolve (a degree with no mode, say) is an error in that event:
 logged, and that note dropped. Any other value signals PLAY-ERROR. Until
 timelines exist this is how a player gets its scale, mode and harmony.
 
-FROM-START T places PATTERN's beat 0 at the swap beat, so it plays from its
+FROM-START T places PATTERN's 0 beats at the swap beat, so it plays from its
 beginning whenever it is played, and its cycle and pass numbers (and so its
 seeded random choices) count from there. With FROM-START NIL, PATTERN keeps
 absolute beats from the scheduler's start, so players stay in phase with each
@@ -214,7 +214,7 @@ start. With FROM-START NIL a phrase plays only if its beats [0, length) are
 still ahead of the scheduler, which in practice means right after the
 scheduler starts: use it to line a phrase up with absolute beats at the
 start of a session. The swap beat is the one actually used: when the
-scheduler has sent past the trial's boundary, PATTERN's beat 0 is the later
+scheduler has sent past the trial's boundary, PATTERN's 0 beats is the later
 beat, and the trial queried it placed at the boundary it assumed.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
@@ -268,7 +268,7 @@ Examples:
   => ((:SCHEDULED 4) (11/5 16/5))"
   (sb-thread:with-recursive-lock (*api-lock*)
     ;; A new scheduler runs the trial and the builds with horizon 0 before its
-    ;; thread starts, so the first player starts at beat 0.
+    ;; thread starts, so the first player starts at 0 beats.
     (let ((running (active-scheduler)))
       (cond (running
              (play-on running name pattern :seed seed :salt salt :from-start from-start :pitch-env pitch-env))

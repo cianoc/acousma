@@ -285,7 +285,7 @@ Examples:
 ;;; defines the public fast, slow and shift, which also take patterns.
 
 (defun %fast (factor p)
-  "P sped up by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
+  "P sped up by FACTOR about 0 beats. FACTOR is a rational >= 0; 0 gives
 silence. A phrase's length is divided by FACTOR."
   (check-time factor)
   (when (minusp factor)
@@ -305,7 +305,7 @@ silence. A phrase's length is divided by FACTOR."
               (pattern-ordered p))))))
 
 (defun %slow (factor p)
-  "P slowed down by FACTOR about beat 0. FACTOR is a rational >= 0; 0 gives
+  "P slowed down by FACTOR about 0 beats. FACTOR is a rational >= 0; 0 gives
 silence. A phrase's length is multiplied by FACTOR."
   (check-time factor)
   (when (minusp factor)

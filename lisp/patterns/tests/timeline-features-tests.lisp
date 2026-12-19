@@ -148,7 +148,7 @@
     (let* ((p (apply-groove tl (seq (fields :note 60 :velocity 1)
                                     (fields :note 62 :velocity 1))))
            (es (query p 0 1 (make-context :cycle 1))))
-      ;; :groove is set at bar 1 (beat 0), so no pre-0 groove shifts into [0, 1)
+      ;; :groove is set at bar 1 (0 beats), so no pre-0 groove shifts into [0, 1)
       (is eql 0 (event-whole-start (first es)))
       (is eql 1/2 (event-whole-end (first es)))
       (is eql 1 (field (event-value (first es)) :velocity))

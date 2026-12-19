@@ -25,7 +25,7 @@ quiet log (unless ARGS give a :LOG) and the default tempo."
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
       (is eq :scheduled (play-pattern 'a (nami-patterns:fast 64 (tone 1))))
-      ;; Beat 0 is at 1/5 s (the start plus one lookahead). Each step renders
+      ;; 0 beats is at 1/5 s (the start plus one lookahead). Each step renders
       ;; from the horizon to the beat at now + lookahead.
       (is equal '(0 0 0) (step-at s backend 0))
       ;; Onsets every 1/16 beat: k = 0..3 in [0, 1/5), k = 4..6 in [1/5, 2/5).
@@ -66,7 +66,7 @@ quiet log (unless ARGS give a :LOG) and the default tempo."
 ;;; Stalls: a step whose horizon is more than +STALL-LOOKAHEADS+ lookaheads
 ;;; before its clock reading skips ahead to the beat at that reading. With
 ;;; the default lookahead of 1/5 s that is 4/5 s. (SEQ A B C D) at 120 bpm
-;;; has an onset every beat, every 1/2 s; beat 0 is at 1/5 s.
+;;; has an onset every beat, every 1/2 s; 0 beats is at 1/5 s.
 
 (defun four-tones (&optional (base 1))
   (nami-patterns:seq (tone base) (tone (+ base 1)) (tone (+ base 2)) (tone (+ base 3))))
@@ -82,7 +82,7 @@ quiet log (unless ARGS give a :LOG) and the default tempo."
   (nthcdr 4 (multiple-value-list (late-count))))
 
 (defun started-seq (s backend)
-  "Plays FOUR-TONES as player A and steps at 0 and 1/10 s: beat 0 (1/5 s)
+  "Plays FOUR-TONES as player A and steps at 0 and 1/10 s: 0 beats (1/5 s)
 is sent and the horizon is beat 1/5, at 3/10 s."
   (play-pattern 'a (four-tones))
   (step-at s backend 0)
@@ -118,7 +118,7 @@ is sent and the horizon is beat 1/5, at 3/10 s."
       ;; the window is [99/5, 101/5): beat 20, at 51/5 s.
       (is equal '(1 99/5 101/5) (step-at s backend 101/10))
       (let* ((onset (car (last (onsets backend))))
-             (beat (seconds->beat (nami-play::scheduler-transport s) onset)))
+             (beat (seconds->beats (nami-play::scheduler-transport s) onset)))
         ;; Nothing before now is sent; the first note is on the grid.
         (is = 2 (length (onsets backend)))
         (true (>= onset 101/10))
@@ -380,19 +380,19 @@ the CAR of SPANS."
 
 (define-test launch-reanchors
   :parent nami-play/tests
-  ;; Time spent before the thread starts (building instruments) moves beat 0.
+  ;; Time spent before the thread starts (building instruments) moves 0 beats.
   (let* ((backend (make-recording-backend))
          (nami-play::*scheduler* nil)
          (nami-play::*tempo* 120)
          (s (nami-play::make-scheduler backend :log (quiet-log) :lookahead 1/5)))
-    (is = 1/5 (beat->seconds (nami-play::scheduler-transport s) 0))
+    (is = 1/5 (beats->seconds (nami-play::scheduler-transport s) 0))
     (setf nami-play::*scheduler* s)
     (play-pattern 'a (dense 1))
     (setf (backend-now backend) 10)
     (unwind-protect
          (progn
            (nami-play::launch-scheduler s)
-           (is = 51/5 (beat->seconds (nami-play::scheduler-transport s) 0))
+           (is = 51/5 (beats->seconds (nami-play::scheduler-transport s) 0))
            (setf (backend-now backend) 101/10)
            (sleep 1/5))
       (shutdown-scheduler))
@@ -730,7 +730,7 @@ does; returns the note's id."
     (with-scheduler (s backend :lookahead 1/10)
       (play-pattern 'a (dense 1))
       (step-at s backend 0)
-      ;; Beat 0 is at 1/10 s; onsets every 1/8 s. The step at 9/100 s sends
+      ;; 0 beats is at 1/10 s; onsets every 1/8 s. The step at 9/100 s sends
       ;; onset 1/10 s, 1/100 s ahead, inside the 3/100 s lead: sent and late,
       ;; margin -2/100. The step at 7/40 s sends onset 9/40 s, 5/100 s ahead:
       ;; on time, margin 2/100.
@@ -1022,11 +1022,11 @@ that reaches it."))
 
 (defun onset-beats (s backend)
   "The onsets sent, in beats."
-  (mapcar (lambda (onset) (seconds->beat (nami-play::scheduler-transport s) onset))
+  (mapcar (lambda (onset) (seconds->beats (nami-play::scheduler-transport s) onset))
           (onsets backend)))
 
 (defun two-tones (&optional (base 1))
-  "A phrase of four beats: tone BASE on beat 0, tone BASE + 1 on beat 2."
+  "A phrase of four beats: tone BASE at 0 beats, tone BASE + 1 on beat 2."
   (nami-patterns:phrase (nami-patterns:seq (tone base) (tone (+ base 1))) 4))
 
 (defun alternating ()
@@ -1085,7 +1085,7 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
       (is = 1 (nami-play::scheduler-horizon s))
       ;; The trial assumes the boundary at beat 4, but the scheduler sends up
       ;; to beat 5 while it runs: the swap is at beat 8, and the new phrase's
-      ;; beat 0 is there, not at 4.
+      ;; 0 beats is there, not at 4.
       (let* ((stepped nil)
              (next (nami-patterns:phrase
                     (nami-patterns:pmap (lambda (x)
@@ -1107,7 +1107,7 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
   (let ((backend (make-recording-backend))
         (r (nami-patterns:pmap #'tone (nami-patterns:segment 4 (nami-patterns:irand 1000)))))
     (with-scheduler (s backend :lookahead 1/5)
-      ;; Played from start at beat 0, then stopped after its first cycle.
+      ;; Played from start at 0 beats, then stopped after its first cycle.
       (is equal '(:scheduled 0)
           (multiple-value-list (play-pattern 'r r :seed 3 :from-start t)))
       (step-through s backend 0 2)
