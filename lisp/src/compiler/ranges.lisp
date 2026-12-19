@@ -42,8 +42,10 @@
 ;;;; squaring and widened by one ulp when it is on the wrong side; exp, log
 ;;;; and tan (libm) are always widened by one ulp. The analysis does no
 ;;;; floating-point arithmetic that can trap, so it runs with SBCL's
-;;;; default traps (masking them crashed SBCL 2.6.11 on Linux arm64; see
-;;;; the Task 6 report). Constants, declared ranges and the
+;;;; default traps. (With the analysis inside sb-int:with-float-traps-masked,
+;;;; SBCL 2.6.11 on Linux arm64 hit a memory fault after a full GC; there is
+;;;; no standalone repro, so the analysis uses exact rational arithmetic
+;;;; instead of masking traps.) Constants, declared ranges and the
 ;;;; fixed [-1, 1] and [0, 1] stay as given. sqrt and log are bounded only on
 ;;;; a non-negative (positive, for log) interval, tan only inside [-1.5, 1.5].
 ;;;; sin and cos give [-1, 1]; floor is monotone; IF is the union of its
