@@ -736,7 +736,7 @@ Examples:
          (wsub-end (+ wsub-start wsub))
          (wamt (if (and (eql wcs cs) (eql wsub-start sub-start))
                    amt
-                   (let ((found (or (sample-swing-amount-at amount-pat n wsub-start wsub-end ctx) amt)))
+                   (let ((found (or (sample-swing-amount-at amount-pat n wsub-start wsub-end ctx) 0)))
                      (check-swing-amount found)
                      found))))
     (+ wcs (swing-warp wamt wsub (- pt wcs)))))
@@ -814,7 +814,7 @@ Examples:
                                            (setf hit t)
                                            (swing-subdivision p amt sub cs s e ctx emit amount n sub-start))))
                                (unless hit
-                                 (swing-subdivision p 0 sub cs s e ctx emit nil n)))
+                                 (swing-subdivision p 0 sub cs s e ctx emit amount n sub-start)))
                              (swing-subdivision p amount sub cs s e ctx emit nil n)))
                        (loop for j = (floor (- s cs) sub) then (1+ j)
                              for sub-start = (+ cs (* j sub))
@@ -831,7 +831,7 @@ Examples:
                                                   (setf hit t)
                                                   (swing-subdivision p amt sub cs qs qe ctx emit amount n sub-start))))
                                       (unless hit
-                                        (swing-subdivision p 0 sub cs qs qe ctx emit nil n)))
+                                        (swing-subdivision p 0 sub cs qs qe ctx emit amount n sub-start)))
                                     (swing-subdivision p amount sub cs qs qe ctx emit nil n))))))
                ctx start end))
             nil nil)))

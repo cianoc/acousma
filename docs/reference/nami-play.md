@@ -329,10 +329,10 @@ The engine example boots a :NULL engine (no audio device) and plays a tone;
 a new scheduler's first swap beat is 0. The first plain one stops any
 scheduler, then shows the error with no engine. The second defines a
 synthdef (on the Lisp side only) and plays a phrase on a scheduler stepped
-by hand with a recording backend (no engine): at 120 bpm beat B is at
-1/5 + B/2 s. The scheduler has sent up to beat 2 when the phrase is played,
-so the swap is at beat 4, and the phrase's notes, on its beats 0 and 2,
-sound at beats 4 and 6.
+by hand with a recording backend (no engine): at 120 bpm B beats is at
+1/5 + B/2 s. The scheduler has sent up to 2 beats when the phrase is played,
+so the swap is at 4 beats, and the phrase's notes, at 0 and 2 beats,
+sound at 4 and 6 beats.
 
 Examples (engine):
 
@@ -394,7 +394,7 @@ Examples:
 
 `(pattern path &key beats (bpm 120) (tail 1) (seed (session-seed)) (salt 0) (sample-rate 48000) (format :f32) pitch-env)`
 
-Renders PATTERN from 0 beats to beat BEATS to the WAV file PATH through the
+Renders PATTERN from 0 to BEATS beats to the WAV file PATH through the
 engine's offline path (a :null engine that renders faster than real time).
 Returns PATH, or NIL if the render was aborted (see below). The file lasts
 BEATS at BPM beats a minute, plus TAIL seconds (default 1) for the notes' ends

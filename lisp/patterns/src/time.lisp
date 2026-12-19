@@ -142,12 +142,11 @@ Examples:
 => 2
 (context-seed (context-with (make-context :seed 5) :cycle 2))
 => 5"
-  (let ((nctx (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt :timeline timeline)))
-    (if (or cycle-p (not (context-cycle-explicit ctx)))
-        nctx
-        (%make-context (context-cycle nctx) (context-seed nctx) (context-pass nctx)
-                       (context-loop nctx) (context-salt nctx) (context-timeline nctx)
-                       nil))))
+  (let ((nctx (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt :timeline timeline))
+        (explicit (if cycle-p t (context-cycle-explicit ctx))))
+    (%make-context (context-cycle nctx) (context-seed nctx) (context-pass nctx)
+                   (context-loop nctx) (context-salt nctx) (context-timeline nctx)
+                   explicit)))
 
 (defun cycle-length (ctx)
   (let ((c (context-cycle ctx)))

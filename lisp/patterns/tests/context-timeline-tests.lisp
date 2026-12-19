@@ -169,3 +169,19 @@
       (is eql 8 (length es))
       (is eql 4 (event-whole-start (fifth es)))
       (is eql 5 (event-whole-end (fifth es))))))
+
+(define-test context-with-preserves-cycle-explicit
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :name :cw))
+        (p (pure :x)))
+    (timeline-set tl :meter (bar 2) (meter '(7 8)))
+    ;; With explicit outer (with-cycle 4 ...), both pass 0 and pass 1 must use 4-beat cycles
+    (let ((pat (with-cycle 4 (degrade-by 0 (with-timeline tl p) :repeat-each-pass t))))
+      (dolist (pass '(0 1))
+        (let ((es (query pat 0 8 (make-context :pass pass))))
+          (is equal '(4 8) (mapcar #'event-whole-end es)))))
+    ;; Without with-cycle, both pass 0 and pass 1 must use :bar (4/4 then 7/8)
+    (let ((pat (degrade-by 0 (with-timeline tl p) :repeat-each-pass t)))
+      (dolist (pass '(0 1))
+        (let ((es (query pat 0 15/2 (make-context :pass pass))))
+          (is equal '(4 15/2) (mapcar #'event-whole-end es)))))))

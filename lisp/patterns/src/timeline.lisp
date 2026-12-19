@@ -464,7 +464,7 @@ Examples:
                 (effective-meter-segments psnap)))))
 
 (defun snap-bar->beats (snap pos)
-  "Convert POS (a BAR-POS or exact rational beat) to an exact rational beat on SNAP."
+  "Convert POS (a BAR-POS or exact rational beats) to an exact rational number of beats on SNAP."
   (cond
     ((bar-pos-p pos)
      (let* ((bar-num (bar-pos-bar pos))

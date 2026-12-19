@@ -3,13 +3,15 @@
 (in-package #:nami-patterns)
 
 (defun timeline-set (tl lane pos value &key (kind :held) (curve :linear))
-  "Set LANE on TL at POS (a BAR-POS or exact rational beat) to VALUE and
+  "Set LANE on TL at POS (a BAR-POS or exact rational beats) to VALUE and
 return TL. KIND is :HELD (default), :RAMP (numeric; CURVE is :LINEAR, :EXP,
 :SINE, :SMOOTHSTEP, or a positive real exponent), :COMPUTED (pure function
-(lambda (snap beat pass) ...)), or :PATTERN (a pattern queried at beat).
+(lambda (snap beats pass) ...)), or :PATTERN (a pattern queried at beats).
 Non-:METER entries and loops are stored in beats resolved at set time, so a
 later meter change moves (bar n) positions (storing entries as written is
-planned for P2c).
+planned for P2c). Setting a local :METER or :TEMPO on a derived timeline
+copies the parent's map when it is set, so parent changes made after that
+do not reach the child.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -220,7 +222,7 @@ with FIELDS-ERROR, while keeping proper lists as lists."
                    (values nil nil)))))))))
 
 (defun lane-at (tl lane pos &key (pass 0) (seed 0) (salt 0) (default nil default-p))
-  "Read LANE at POS (BAR-POS or exact rational beat) on TL (a TIMELINE or
+  "Read LANE at POS (BAR-POS or exact rational beats) on TL (a TIMELINE or
 TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). SEED and SALT
 are passed to :PATTERN lane queries. Walks derived parents if unset locally.
 If still unset, returns DEFAULT when provided, else signals TIMELINE-ERROR
@@ -255,8 +257,10 @@ Examples:
 
 (defun derive-timeline (parent &key name (ratio 1) (meter nil meter-p) (tempo nil tempo-p) (beat-unit nil beat-unit-p))
   "Create a new TIMELINE derived from PARENT with speed RATIO (exact positive
-rational; child-beat = parent-beat * RATIO). Unset lanes (including :METER,
-:TEMPO, and :BEAT-UNIT unless explicitly passed) inherit from PARENT.
+rational; child-beats = parent-beats * RATIO). Unset lanes (including :METER,
+:TEMPO, and :BEAT-UNIT unless explicitly passed) inherit from PARENT; setting
+a local :METER or :TEMPO copies the parent's map when it is set, so parent
+changes made after that do not reach the child.
 
 Examples:
 (let* ((p (make-timeline :name :main))
@@ -282,8 +286,8 @@ Examples:
         thereis (not (null (timeline-snapshot-tempo-segments cur)))))
 
 (defun convert-position (from-tl to-tl pos)
-  "Convert POS (a BAR-POS or exact rational beat) on FROM-TL to the exact
-corresponding beat on TO-TL. Derived timelines sharing an ancestor convert by
+  "Convert POS (a BAR-POS or exact rational beats) on FROM-TL to the exact
+corresponding beats on TO-TL. Derived timelines sharing an ancestor convert by
 exact rational ratio unless either has a local :TEMPO override; independent
 timelines (and locally-temped derived timelines) convert via seconds.
 
@@ -403,8 +407,8 @@ Examples:
         (values elapsed 0))))
 
 (defun position->next-elapsed (tl target from)
-  "Return the smallest elapsed beat >= FROM on TL that lands at TARGET
-(a BAR-POS or exact rational beat), or NIL if TARGET is unreachable (past FROM
+  "Return the smallest elapsed beats >= FROM on TL that lands at TARGET
+(a BAR-POS or exact rational beats), or NIL if TARGET is unreachable (past FROM
 with no loop wrapping it).
 
 Examples:

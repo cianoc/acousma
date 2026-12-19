@@ -1069,7 +1069,7 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
                (step-through s backend 46/10 10)
                (is equal '(12 14 16 18) (onset-beats s backend))
                (freqs backend)))))
-    ;; By default a cyclic pattern keeps absolute beats: beat 12 is its cycle
+    ;; By default a cyclic pattern keeps absolute beats: 12 beats is its cycle
     ;; 3, an odd one, in phase with any other player.
     (is equal '(3 4 1 2) (run))
     (is equal '(3 4 1 2) (run :from-start nil))
@@ -1083,8 +1083,8 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
       (is equal '(:scheduled 0) (multiple-value-list (play-pattern 'p (two-tones))))
       (step-through s backend 0 1/2)
       (is = 1 (nami-play::scheduler-horizon s))
-      ;; The trial assumes the boundary at beat 4, but the scheduler sends up
-      ;; to beat 5 while it runs: the swap is at beat 8, and the new phrase's
+      ;; The trial assumes the boundary at 4 beats, but the scheduler sends up
+      ;; to 5 beats while it runs: the swap is at 8 beats, and the new phrase's
       ;; 0 beats is there, not at 4.
       (let* ((stepped nil)
              (next (nami-patterns:phrase
@@ -1113,11 +1113,11 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
       (step-through s backend 0 2)
       (stop-pattern 'r)
       (step-through s backend 21/10 4)
-      ;; Played again from start: the swap is at beat 8, its cycle 0.
+      ;; Played again from start: the swap is at 8 beats, its cycle 0.
       (is equal '(:scheduled 8)
           (multiple-value-list (play-pattern 'r r :seed 3 :from-start t)))
       (step-through s backend 41/10 6)
-      ;; Then with absolute beats, at beat 12, its cycle 3.
+      ;; Then with absolute beats, at 12 beats, its cycle 3.
       (is equal '(:scheduled 12)
           (multiple-value-list (play-pattern 'r r :seed 3 :from-start nil)))
       (step-through s backend 61/10 8)

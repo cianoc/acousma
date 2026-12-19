@@ -189,7 +189,7 @@ Grooves apply microtiming and velocity offsets without touching event wholes:
 
 `derive-timeline` creates a child timeline with an optional `:ratio` (for
 tempo/metric modulation) that inherits parent lanes unless overridden.
-`convert-position` maps beat positions between any two timelines sharing a
+`convert-position` maps positions in beats between any two timelines sharing a
 common ancestor:
 
 ```lisp
