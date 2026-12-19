@@ -514,10 +514,20 @@ Examples:
         (multiple-value-setq (amt every) (apply-swing-level amt every spec))))
     (values amt every)))
 
+(defun warp-point-for-with-swing (pt tl swing-spec part pass amt sub)
+  (if tl
+      (multiple-value-bind (p-amt p-every)
+          (resolve-swing tl pt :part part :pattern-swing swing-spec :pass pass)
+        (if (zerop p-amt)
+            pt
+            (swing-warp p-amt (or p-every sub) pt)))
+      (if (zerop amt) pt (swing-warp amt sub pt))))
+
 (defun with-swing (swing-spec p &key part)
   "Apply swing SWING-SPEC (resolved against the context's timeline when
-present, for optional PART) to P using SWING-WARP/SWING-UNWARP. A phrase keeps
-its length.
+present, for optional PART) to P using SWING-WARP/SWING-UNWARP. When swing
+changes partway through a held event, each end of its whole is warped with the
+swing active at that end. A phrase keeps its length.
 
 Examples:
 (mapcar #'event-whole-end
@@ -527,28 +537,33 @@ Examples:
     (keep-length
      (%make-pattern
       (lambda (start end ctx emit)
-        (let ((tl (context-timeline ctx)))
+        (let ((tl (context-timeline ctx))
+              (pass (context-pass ctx)))
           (multiple-value-bind (amt every)
-              (resolve-swing tl start :part part :pattern-swing swing-spec
-                                        :pass (context-pass ctx))
+              (resolve-swing tl start :part part :pattern-swing swing-spec :pass pass)
             (let ((sub (or every 1)))
-              (if (= start end)
-                  (if (zerop amt)
-                      (%query p start end ctx emit)
-                      (swing-subdivision p amt sub 0 start end ctx emit))
-                  (each-over-piece
-                   (lambda (j from to s e)
-                     (declare (ignore j to))
-                     (multiple-value-bind (s-amt s-every)
-                         (if tl
-                             (resolve-swing tl from :part part :pattern-swing swing-spec
-                                                    :pass (context-pass ctx))
-                             (values amt every))
-                       (let ((s-sub (or s-every sub)))
-                         (if (zerop s-amt)
-                             (%query p s e ctx emit)
-                             (swing-subdivision p s-amt s-sub 0 s e ctx emit)))))
-                   sub start end))))))
+              (flet ((run-piece (s-amt s-sub s e)
+                       (let ((us (if (zerop s-amt) s (swing-unwarp s-amt s-sub s)))
+                             (ue (if (zerop s-amt) e (swing-unwarp s-amt s-sub e))))
+                         (%query p us ue ctx
+                                 (lambda (ws we ps pe v)
+                                   (funcall emit
+                                            (and ws (warp-point-for-with-swing ws tl swing-spec part pass s-amt s-sub))
+                                            (and we (warp-point-for-with-swing we tl swing-spec part pass s-amt s-sub))
+                                            (if (zerop s-amt) ps (swing-warp s-amt s-sub ps))
+                                            (if (zerop s-amt) pe (swing-warp s-amt s-sub pe))
+                                            v))))))
+                (if (= start end)
+                    (run-piece amt sub start end)
+                    (each-over-piece
+                     (lambda (j from to s e)
+                       (declare (ignore j to))
+                       (multiple-value-bind (s-amt s-every)
+                           (if tl
+                               (resolve-swing tl from :part part :pattern-swing swing-spec :pass pass)
+                               (values amt every))
+                         (run-piece s-amt (or s-every sub) s e)))
+                     sub start end)))))))
       nil nil)
      p)))
 

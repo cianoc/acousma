@@ -383,3 +383,34 @@
     (dolist (e es4)
       (true (<= (event-whole-start e) (event-part-start e) (event-part-end e) (event-whole-end e))))
     (true (split-consistent-p p 0 4 2 :cycle 4))))
+
+(define-test swing-by-constant-across-meter-change
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline)))
+    (timeline-set tl :meter (bar 2) (meter '(3 4)))
+    (let* ((ctx (make-context :timeline tl))
+           ;; Note :b is held across the 4/4 -> 3/4 barline at beat 4
+           (p (swing-by 1/3 2 (slow 2 (seq :a :b :c))))
+           (es (query p 0 7 ctx))
+           (bs (remove-if-not (lambda (e) (eq (event-value e) :b)) es))
+           (a-ev (find :a es :key #'event-value)))
+      ;; :a ends before barline 4 (26/9) and must not run past it
+      (is eql 26/9 (event-whole-end a-ev))
+      ;; :b has fragments on both sides of beat 4, all sharing the same whole [26/9, 97/18)
+      (is eql 2 (length bs))
+      (is eql 26/9 (event-whole-start (first bs)))
+      (is eql 97/18 (event-whole-end (first bs)))
+      (true (< (event-whole-end (first bs)) 7))
+      (is eql (event-whole-start (first bs)) (event-whole-start (second bs)))
+      (is eql (event-whole-end (first bs)) (event-whole-end (second bs)))
+      (dolist (e es)
+        (true (<= (event-whole-start e) (event-part-start e) (event-part-end e) (event-whole-end e))))
+      ;; Split query at the barline matches the whole query
+      (flet ((sig (xs)
+               (defragment (mapcar (lambda (e)
+                                     (list (event-whole-start e) (event-whole-end e)
+                                           (event-part-start e) (event-part-end e)
+                                           (event-value e)))
+                                   xs))))
+        (is equal (sig es)
+            (sig (append (query p 0 4 ctx) (query p 4 7 ctx))))))))

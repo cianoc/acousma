@@ -224,6 +224,31 @@
     (timeline-set tl :cue 8 (lambda (s b p) (declare (ignore s b p)) #'car) :kind :computed)
     (fail (cues-in tl 0 12) 'fields-error)))
 
+(define-test with-swing-across-swing-change
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline)))
+    (timeline-set tl :swing 0 '(:amount 0 :every 1))
+    (timeline-set tl :swing 1 '(:amount 1/3 :every 1))
+    (let* ((ctx (make-context :timeline tl :cycle 2))
+           (p (with-swing nil (seq :a :b :c)))
+           (es (query p 0 2 ctx))
+           (bs (remove-if-not (lambda (e) (eq (event-value e) :b)) es)))
+      ;; :b spans [2/3, 4/3): start in [0,1) (amt 0 -> 2/3), end in [1,2) (amt 1/3 -> 13/9)
+      (is eql 2 (length bs))
+      (dolist (b bs)
+        (is eql 2/3 (event-whole-start b))
+        (is eql 13/9 (event-whole-end b)))
+      (dolist (e es)
+        (true (<= (event-whole-start e) (event-part-start e) (event-part-end e) (event-whole-end e))))
+      (flet ((sig (xs)
+               (defragment (mapcar (lambda (e)
+                                     (list (event-whole-start e) (event-whole-end e)
+                                           (event-part-start e) (event-part-end e)
+                                           (event-value e)))
+                                   xs))))
+        (is equal (sig es)
+            (sig (append (query p 0 1 ctx) (query p 1 2 ctx))))))))
+
 (define-test timeline-pitch-resolution
   :parent nami-patterns/tests
   (let ((tl (make-timeline :name :pitched)))

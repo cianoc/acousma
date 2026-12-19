@@ -741,6 +741,13 @@ Examples:
                      found))))
     (+ wcs (swing-warp wamt wsub (- pt wcs)))))
 
+(defun warp-point-constant (amt n pt cs sub ctx)
+  (let* ((wc (cycle-of ctx pt))
+         (wcs (cycle-start ctx wc))
+         (wce (cycle-end ctx wc))
+         (wsub (if (eql wcs cs) sub (/ (- wce wcs) n))))
+    (+ wcs (swing-warp amt wsub (- pt wcs)))))
+
 (defun swing-subdivision (p amt sub cs s e ctx emit &optional amount-pat n sub-start)
   (check-swing-amount amt)
   (let ((us (+ cs (swing-unwarp amt sub (- s cs))))
@@ -748,12 +755,18 @@ Examples:
     (%query p us ue ctx
             (lambda (ws we ps pe v)
               (funcall emit
-                       (and ws (if amount-pat
-                                   (warp-point-with-pattern amount-pat n ws sub-start amt cs sub ctx)
-                                   (+ cs (swing-warp amt sub (- ws cs)))))
-                       (and we (if amount-pat
-                                   (warp-point-with-pattern amount-pat n we sub-start amt cs sub ctx)
-                                   (+ cs (swing-warp amt sub (- we cs)))))
+                       (and ws (cond
+                                 (amount-pat
+                                  (warp-point-with-pattern amount-pat n ws sub-start amt cs sub ctx))
+                                 (n
+                                  (warp-point-constant amt n ws cs sub ctx))
+                                 (t (+ cs (swing-warp amt sub (- ws cs))))))
+                       (and we (cond
+                                 (amount-pat
+                                  (warp-point-with-pattern amount-pat n we sub-start amt cs sub ctx))
+                                 (n
+                                  (warp-point-constant amt n we cs sub ctx))
+                                 (t (+ cs (swing-warp amt sub (- we cs))))))
                        (+ cs (swing-warp amt sub (- ps cs)))
                        (+ cs (swing-warp amt sub (- pe cs)))
                        v)))))
@@ -798,7 +811,7 @@ Examples:
                                        (declare (ignore we))
                                        (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
                                          (swing-subdivision p amt sub cs s e ctx emit amount n sub-start))))
-                             (swing-subdivision p amount sub cs s e ctx emit)))
+                             (swing-subdivision p amount sub cs s e ctx emit nil n)))
                        (loop for j = (floor (- s cs) sub) then (1+ j)
                              for sub-start = (+ cs (* j sub))
                              for sub-end = (+ sub-start sub)
@@ -811,7 +824,7 @@ Examples:
                                               (declare (ignore we))
                                               (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
                                                 (swing-subdivision p amt sub cs qs qe ctx emit amount n sub-start))))
-                                    (swing-subdivision p amount sub cs qs qe ctx emit))))))
+                                    (swing-subdivision p amount sub cs qs qe ctx emit nil n))))))
                ctx start end))
             nil nil)))
     (if (pattern-p amount) result (keep-length result p))))
