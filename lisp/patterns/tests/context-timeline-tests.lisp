@@ -82,8 +82,8 @@
                           es))))
           (is equal (sig (query p 0 15/2 ctx))
               (sig (append (query p 0 5 ctx) (query p 5 15/2 ctx))))))
-      ;; Fixed grid with (with-cycle p (beats 4)) ignores the 7/8 meter change
-      (let ((fe (query (with-cycle (seq 1 2 3 4) (beats 4)) 0 8 ctx)))
+      ;; Fixed grid with (with-cycle (beats 4) p) ignores the 7/8 meter change
+      (let ((fe (query (with-cycle (beats 4) (seq 1 2 3 4)) 0 8 ctx)))
         (is eql 8 (length fe))
         (is eql 4 (event-whole-start (fifth fe)))
         (is eql 5 (event-whole-end (fifth fe)))))))
@@ -158,3 +158,30 @@
                                   (fast 2 (fields :a 1)))))
            (p (cat g g)))
       (is equal '(0 33/16 4 97/16) (mapcar #'event-part-start (query p 0 8))))))
+
+(define-test with-timeline-keeps-explicit-outer-cycle
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :name :outer)))
+    (timeline-set tl :meter (bar 2) (meter '(7 8)))
+    ;; Explicit numeric outer cycle (with-cycle 4 ...) must not be overridden to :bar
+    (let* ((p (with-cycle 4 (with-timeline tl (seq 1 2 3 4))))
+           (es (query p 0 8)))
+      (is eql 8 (length es))
+      (is eql 4 (event-whole-start (fifth es)))
+      (is eql 5 (event-whole-end (fifth es))))))
+
+(define-test context-with-preserves-cycle-explicit
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline :name :cw))
+        (p (pure :x)))
+    (timeline-set tl :meter (bar 2) (meter '(7 8)))
+    ;; With explicit outer (with-cycle 4 ...), both pass 0 and pass 1 must use 4-beat cycles
+    (let ((pat (with-cycle 4 (degrade-by 0 (with-timeline tl p) :repeat-each-pass t))))
+      (dolist (pass '(0 1))
+        (let ((es (query pat 0 8 (make-context :pass pass))))
+          (is equal '(4 8) (mapcar #'event-whole-end es)))))
+    ;; Without with-cycle, both pass 0 and pass 1 must use :bar (4/4 then 7/8)
+    (let ((pat (degrade-by 0 (with-timeline tl p) :repeat-each-pass t)))
+      (dolist (pass '(0 1))
+        (let ((es (query pat 0 15/2 (make-context :pass pass))))
+          (is equal '(4 15/2) (mapcar #'event-whole-end es)))))))

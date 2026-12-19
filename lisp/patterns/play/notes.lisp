@@ -307,8 +307,8 @@ the field's value instead; the pitch is its offending value."
              (end (+ start (* (- (event-whole-end event) (event-whole-start event))
                               legato))))
         (list (list instrument (nreverse args)
-                    (beat->seconds transport start)
-                    (beat->seconds transport end)))))))
+                    (beats->seconds transport start)
+                    (beats->seconds transport end)))))))
 
 (defun event-notes (event transport &optional pitch-env)
   "Turns the onset EVENT into notes for the engine, a list of

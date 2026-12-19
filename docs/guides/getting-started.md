@@ -223,7 +223,7 @@ position is a chord:
 ```
 
 A pattern repeats for ever. `phrase` gives it a length, and a phrase plays
-once. `play-pattern` starts a phrase at its beat 0 at the swap beat
+once. `play-pattern` starts a phrase at its start (0 beats) at the swap
 (`:from-start` is true by default for a phrase), so it plays from its
 beginning whenever you play it, and then ends. The length survives the `!`
 operators and the other transformations, so the phrase can be inside the
@@ -257,7 +257,7 @@ of a session. A phrase whose beats have gone by plays nothing, and
 
 ## Render to a file
 
-`render-pattern` renders a pattern from beat 0 through a fixed number of beats
+`render-pattern` renders a pattern from 0 beats through a fixed number of beats
 to a WAV file, faster than real time and with no audio device. It starts its
 own offline engine for the render and does not touch the live one. `:beats` is
 required; the file lasts that many beats plus a tail (1 second by default) for

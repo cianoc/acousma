@@ -26,14 +26,15 @@ Examples:
                   :value x
                   :detail (format nil "time must be an exact rational, got ~S" x)))))
 
-(defstruct (context (:constructor %make-context (cycle seed pass loop salt timeline))
+(defstruct (context (:constructor %make-context (cycle seed pass loop salt timeline &optional cycle-explicit))
                     (:copier nil))
   (cycle 4 :read-only t)
   (seed 0 :read-only t)
   (pass 0 :read-only t)
   (loop nil :read-only t)
   (salt 0 :read-only t)
-  (timeline nil :read-only t))
+  (timeline nil :read-only t)
+  (cycle-explicit nil :read-only t))
 
 (setf (documentation 'context-cycle 'function)
       "The context's cycle length in beats (a positive rational), :bar, or :free.
@@ -128,9 +129,9 @@ Examples:
       (unless (< (car loop) (cdr loop))
         (error 'bad-span :start (car loop) :end (cdr loop) :value loop
                          :detail "loop start must be before loop end")))
-    (%make-context cycle seed pass loop salt snap)))
+    (%make-context cycle seed pass loop salt snap cycle-p)))
 
-(defun context-with (ctx &key (cycle (context-cycle ctx)) (seed (context-seed ctx))
+(defun context-with (ctx &key (cycle (context-cycle ctx) cycle-p) (seed (context-seed ctx))
                            (pass (context-pass ctx)) (loop (context-loop ctx))
                            (salt (context-salt ctx)) (timeline (context-timeline ctx)))
   "Return a copy of CTX with the given slots changed. Slots not given keep
@@ -141,7 +142,11 @@ Examples:
 => 2
 (context-seed (context-with (make-context :seed 5) :cycle 2))
 => 5"
-  (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt :timeline timeline))
+  (let ((nctx (make-context :cycle cycle :seed seed :pass pass :loop loop :salt salt :timeline timeline))
+        (explicit (if cycle-p t (context-cycle-explicit ctx))))
+    (%make-context (context-cycle nctx) (context-seed nctx) (context-pass nctx)
+                   (context-loop nctx) (context-salt nctx) (context-timeline nctx)
+                   explicit)))
 
 (defun cycle-length (ctx)
   (let ((c (context-cycle ctx)))
@@ -150,9 +155,9 @@ Examples:
                        :detail "this context has a free cycle (:free): there is no cycle to measure"))
     c))
 
-(defun bar-index->beat (snap bar-num)
+(defun bar-index->beats (snap bar-num)
   "Convert any integer BAR-NUM (1-based, including <= 0 for negative cycles)
-to its start beat on SNAP."
+to its start in beats on SNAP."
   (let* ((segs (effective-meter-segments snap))
          (chosen (first segs)))
     (when (> bar-num 1)
@@ -174,7 +179,7 @@ Examples:
 => -1"
   (let ((c (cycle-length ctx)))
     (if (eq c :bar)
-        (1- (snap-beat->bar-info (context-timeline ctx) (check-time time)))
+        (1- (snap-beats->bar-info (context-timeline ctx) (check-time time)))
         (values (floor (check-time time) c)))))
 
 (defun check-cycle-index (n)
@@ -194,7 +199,7 @@ Examples:
   (let ((c (cycle-length ctx))
         (idx (check-cycle-index n)))
     (if (eq c :bar)
-        (bar-index->beat (context-timeline ctx) (1+ idx))
+        (bar-index->beats (context-timeline ctx) (1+ idx))
         (* idx c))))
 
 (defun cycle-end (ctx n)
@@ -206,7 +211,7 @@ Examples:
   (let ((c (cycle-length ctx))
         (idx (check-cycle-index n)))
     (if (eq c :bar)
-        (bar-index->beat (context-timeline ctx) (+ 2 idx))
+        (bar-index->beats (context-timeline ctx) (+ 2 idx))
         (* (1+ idx) c))))
 
 (defun cycle-length-of (ctx n)
@@ -228,9 +233,9 @@ Examples:
   (let ((len (cycle-length ctx)))
     (if (eq len :bar)
         (let ((tl (context-timeline ctx)))
-          (loop with n = (1- (snap-beat->bar-info tl start))
-                for cs = (bar-index->beat tl (1+ n))
-                for ce = (bar-index->beat tl (+ 2 n))
+          (loop with n = (1- (snap-beats->bar-info tl start))
+                for cs = (bar-index->beats tl (1+ n))
+                for ce = (bar-index->beats tl (+ 2 n))
                 while (< cs end)
                 do (funcall fn n (max start cs) (min end ce))
                    (incf n)))

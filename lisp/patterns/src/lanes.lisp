@@ -2,31 +2,16 @@
 
 (in-package #:nami-patterns)
 
-;;; Copy-on-write helpers
-
-(defun snapshot-with-lanes (snap lanes &key (loop (timeline-snapshot-loop snap) loop-p)
-                                         (meter-segs (timeline-snapshot-meter-segments snap))
-                                         (tempo-segs (timeline-snapshot-tempo-segments snap)))
-  (%make-timeline-snapshot
-   (timeline-snapshot-id snap)
-   (timeline-snapshot-name snap)
-   (timeline-snapshot-beat-unit snap)
-   (timeline-snapshot-ratio snap)
-   (timeline-snapshot-parent-snapshot snap)
-   (1+ (timeline-snapshot-version snap))
-   lanes
-   (if loop-p loop (timeline-snapshot-loop snap))
-   meter-segs
-   tempo-segs))
-
 (defun timeline-set (tl lane pos value &key (kind :held) (curve :linear))
-  "Set LANE on TL at POS (a BAR-POS or exact rational beat) to VALUE and
+  "Set LANE on TL at POS (a BAR-POS or exact rational beats) to VALUE and
 return TL. KIND is :HELD (default), :RAMP (numeric; CURVE is :LINEAR, :EXP,
 :SINE, :SMOOTHSTEP, or a positive real exponent), :COMPUTED (pure function
-(lambda (snap beat pass) ...)), or :PATTERN (a pattern queried at beat).
+(lambda (snap beats pass) ...)), or :PATTERN (a pattern queried at beats).
 Non-:METER entries and loops are stored in beats resolved at set time, so a
 later meter change moves (bar n) positions (storing entries as written is
-planned for P2c).
+planned for P2c). Setting a local :METER or :TEMPO on a derived timeline
+copies the parent's map when it is set, so parent changes made after that
+do not reach the child.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -48,7 +33,7 @@ Examples:
 
 (defun timeline-remove (tl lane pos)
   "Remove the entry at POS in LANE on TL and return TL. Removing the anchor
-entry at bar 1 of :METER or beat 0 of :TEMPO signals PATTERN-ERROR.
+entry at bar 1 of :METER or 0 beats of :TEMPO signals PATTERN-ERROR.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -77,14 +62,14 @@ Examples:
                (setf (cdr cell) entries
                      meter-segs (build-meter-segments entries)))))
           ((eq lane :tempo)
-           (let ((beat (snap-bar->beat snap pos)))
+           (let ((beat (snap-bar->beats snap pos)))
              (when (zerop beat)
-               (error 'pattern-error :value pos :detail "cannot remove beat 0 anchor from :tempo lane"))
+               (error 'pattern-error :value pos :detail "cannot remove 0-beats anchor from :tempo lane"))
              (let ((entries (remove beat (cdr cell) :key #'lane-entry-pos :test #'eql)))
                (setf (cdr cell) entries
                      tempo-segs (build-tempo-segments entries)))))
           (t
-           (let* ((beat (snap-bar->beat snap pos))
+           (let* ((beat (snap-bar->beats snap pos))
                   (entries (remove beat (cdr cell) :key #'lane-entry-pos :test #'eql)))
              (if entries
                  (setf (cdr cell) entries)
@@ -94,7 +79,7 @@ Examples:
   tl)
 
 (defun timeline-clear (tl lane)
-  "Remove all entries in LANE on TL (keeping the bar 1 / beat 0 anchor for
+  "Remove all entries in LANE on TL (keeping the bar 1 / 0-beats anchor for
 :METER and :TEMPO) and return TL.
 
 Examples:
@@ -151,8 +136,8 @@ Examples:
        (+ (coerce v0 'double-float)
           (* (- (coerce v1 'double-float) (coerce v0 'double-float)) w))))))
 
-(defun sample-pattern-at (snap pattern beat pass)
-  (let ((ctx (make-context :timeline snap :cycle :bar :pass pass))
+(defun sample-pattern-at (snap pattern beat pass &optional (seed 0) (salt 0))
+  (let ((ctx (make-context :timeline snap :cycle :bar :pass pass :seed seed :salt salt))
         (found nil)
         (hit nil))
     (%query pattern beat beat ctx
@@ -186,7 +171,7 @@ with FIELDS-ERROR, while keeping proper lists as lists."
      v)
     (t v)))
 
-(defun eval-lane-entries (snap lane entries beat pass)
+(defun eval-lane-entries (snap lane entries beat pass &optional (seed 0) (salt 0))
   "Evaluate ENTRIES of LANE at BEAT on SNAP. Returns (values val found-p)."
   (declare (ignore lane))
   (when (null entries)
@@ -216,31 +201,32 @@ with FIELDS-ERROR, while keeping proper lists as lists."
       (:computed
        (values (check-computed-value (funcall (lane-entry-value active) snap beat pass)) t))
       (:pattern
-       (values (sample-pattern-at snap (lane-entry-value active) beat pass) t)))))
+       (values (sample-pattern-at snap (lane-entry-value active) beat pass seed salt) t)))))
 
-(defun snap-lane-at (snap lane beat pass)
+(defun snap-lane-at (snap lane beat pass &optional (seed 0) (salt 0))
   "Search SNAP and its parent chain (scaling BEAT by ratio) for LANE."
   (cond
     ((eq lane :meter)
-     (values (nth-value 3 (snap-beat->bar-info snap beat)) t))
+     (values (nth-value 3 (snap-beats->bar-info snap beat)) t))
     ((eq lane :tempo)
      (values (tempo-at snap beat) t))
     (t
      (let ((entries (cdr (assoc lane (timeline-snapshot-lanes snap)))))
        (multiple-value-bind (val found-p)
-           (eval-lane-entries snap lane entries beat pass)
+           (eval-lane-entries snap lane entries beat pass seed salt)
          (if found-p
              (values val t)
              (let ((psnap (timeline-snapshot-parent-snapshot snap)))
                (if psnap
-                   (snap-lane-at psnap lane (/ beat (timeline-snapshot-ratio snap)) pass)
+                   (snap-lane-at psnap lane (/ beat (timeline-snapshot-ratio snap)) pass seed salt)
                    (values nil nil)))))))))
 
-(defun lane-at (tl lane pos &key (pass 0) (default nil default-p))
-  "Read LANE at POS (BAR-POS or exact rational beat) on TL (a TIMELINE or
-TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). Walks derived
-parents if unset locally. If still unset, returns DEFAULT when provided, else
-signals TIMELINE-ERROR naming timeline, lane, bar and beat.
+(defun lane-at (tl lane pos &key (pass 0) (seed 0) (salt 0) (default nil default-p))
+  "Read LANE at POS (BAR-POS or exact rational beats) on TL (a TIMELINE or
+TIMELINE-SNAPSHOT). PASS is the loop pass number (default 0). SEED and SALT
+are passed to :PATTERN lane queries. Walks derived parents if unset locally.
+If still unset, returns DEFAULT when provided, else signals TIMELINE-ERROR
+naming timeline, lane, bar and beat.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -250,15 +236,15 @@ Examples:
   (unless (keywordp lane)
     (error 'pattern-error :value lane :detail (format nil "lane name must be a keyword, got ~S" lane)))
   (let* ((snap (timeline-snapshot tl))
-         (beat (snap-bar->beat snap pos)))
+         (beat (snap-bar->beats snap pos)))
     (multiple-value-bind (val found-p)
-        (snap-lane-at snap lane beat pass)
+        (snap-lane-at snap lane beat pass seed salt)
       (cond
         (found-p val)
         (default-p default)
         (t
          (multiple-value-bind (bar-num beat-in)
-             (snap-beat->bar-info snap beat)
+             (snap-beats->bar-info snap beat)
            (error 'timeline-error
                   :timeline (timeline-snapshot-name snap)
                   :lane lane
@@ -271,8 +257,10 @@ Examples:
 
 (defun derive-timeline (parent &key name (ratio 1) (meter nil meter-p) (tempo nil tempo-p) (beat-unit nil beat-unit-p))
   "Create a new TIMELINE derived from PARENT with speed RATIO (exact positive
-rational; child-beat = parent-beat * RATIO). Unset lanes (including :METER,
-:TEMPO, and :BEAT-UNIT unless explicitly passed) inherit from PARENT.
+rational; child-beats = parent-beats * RATIO). Unset lanes (including :METER,
+:TEMPO, and :BEAT-UNIT unless explicitly passed) inherit from PARENT; setting
+a local :METER or :TEMPO copies the parent's map when it is set, so parent
+changes made after that do not reach the child.
 
 Examples:
 (let* ((p (make-timeline :name :main))
@@ -292,22 +280,32 @@ Examples:
                  cur (timeline-snapshot-parent-snapshot cur))
         finally (return (values (timeline-snapshot-id cur) acc))))
 
+(defun timeline-has-local-tempo-below-root-p (snap)
+  (loop for cur = snap then (timeline-snapshot-parent-snapshot cur)
+        while (timeline-snapshot-parent-snapshot cur)
+        thereis (not (null (timeline-snapshot-tempo-segments cur)))))
+
 (defun convert-position (from-tl to-tl pos)
-  "Convert POS (a BAR-POS or exact rational beat) on FROM-TL to the exact
-corresponding beat on TO-TL. Derived timelines sharing an ancestor convert by
-exact rational ratio; independent timelines convert via seconds.
+  "Convert POS (a BAR-POS or exact rational beats) on FROM-TL to the exact
+corresponding beats on TO-TL. Derived timelines sharing an ancestor convert by
+exact rational ratio unless either has a local :TEMPO override; independent
+timelines (and locally-temped derived timelines) convert via seconds.
 
 Examples:
 (let ((a (make-timeline :tempo 120))
       (b (make-timeline :tempo 60)))
   (convert-position a b 4))
 => 2"
-  (let ((from-beat (bar->beat from-tl pos)))
-    (multiple-value-bind (r1 k1) (timeline-root-and-ratio from-tl)
-      (multiple-value-bind (r2 k2) (timeline-root-and-ratio to-tl)
-        (if (eq r1 r2)
+  (let* ((from-snap (timeline-snapshot from-tl))
+         (to-snap (timeline-snapshot to-tl))
+         (from-beat (snap-bar->beats from-snap pos)))
+    (multiple-value-bind (r1 k1) (timeline-root-and-ratio from-snap)
+      (multiple-value-bind (r2 k2) (timeline-root-and-ratio to-snap)
+        (if (and (eql r1 r2)
+                 (not (timeline-has-local-tempo-below-root-p from-snap))
+                 (not (timeline-has-local-tempo-below-root-p to-snap)))
             (* from-beat (/ k2 k1))
-            (seconds->beat to-tl (beat->seconds from-tl from-beat)))))))
+            (seconds->beats to-snap (beats->seconds from-snap from-beat)))))))
 
 ;;; Built-in lane accessors
 
@@ -367,11 +365,11 @@ Examples:
                 (unless (and (integerp start) (plusp start))
                   (error 'bad-span :value start
                                    :detail (format nil "loop bar count must be a positive integer, got ~S" start)))
-                (cons (snap-bar->beat snap (bar 1))
-                      (snap-bar->beat snap (bar (1+ start)))))
+                (cons (snap-bar->beats snap (bar 1))
+                      (snap-bar->beats snap (bar (1+ start)))))
                (t
-                (let ((ls (snap-bar->beat snap start))
-                      (le (snap-bar->beat snap end)))
+                (let ((ls (snap-bar->beats snap start))
+                      (le (snap-bar->beats snap end)))
                   (unless (< ls le)
                     (error 'bad-span :start ls :end le :value (cons start end)
                                      :detail "loop start must be before loop end"))
@@ -382,7 +380,7 @@ Examples:
 
 (defun timeline-loop (tl)
   "Return the loop region of TL (a TIMELINE or TIMELINE-SNAPSHOT) as
-(START-BEAT . END-BEAT), or NIL when no loop is active.
+(START-BEATS . END-BEATS), or NIL when no loop is active.
 
 Examples:
 (timeline-loop (make-timeline))
@@ -390,8 +388,8 @@ Examples:
   (timeline-snapshot-loop (timeline-snapshot tl)))
 
 (defun elapsed->position (tl elapsed)
-  "Convert monotonic ELAPSED beats on TL to (values POSITION-BEAT PASS).
-When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEAT into
+  "Convert monotonic ELAPSED beats on TL to (values POSITION-BEATS PASS).
+When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEATS into
 [LS, LE) and increments PASS from 0; otherwise returns (values ELAPSED 0).
 
 Examples:
@@ -409,8 +407,8 @@ Examples:
         (values elapsed 0))))
 
 (defun position->next-elapsed (tl target from)
-  "Return the smallest elapsed beat >= FROM on TL that lands at TARGET
-(a BAR-POS or exact rational beat), or NIL if TARGET is unreachable (past FROM
+  "Return the smallest elapsed beats >= FROM on TL that lands at TARGET
+(a BAR-POS or exact rational beats), or NIL if TARGET is unreachable (past FROM
 with no loop wrapping it).
 
 Examples:
@@ -419,8 +417,8 @@ Examples:
   (position->next-elapsed tl 4 10))
 => 20"
   (let* ((snap (timeline-snapshot tl))
-         (target-beat (snap-bar->beat snap target))
-         (from-beat (snap-bar->beat snap from))
+         (target-beat (snap-bar->beats snap target))
+         (from-beat (snap-bar->beats snap from))
          (lp (timeline-snapshot-loop snap)))
     (cond
       ((and lp (>= target-beat (cdr lp))) nil)
@@ -514,10 +512,38 @@ Examples:
         (multiple-value-setq (amt every) (apply-swing-level amt every spec))))
     (values amt every)))
 
+(defun warp-point-for-with-swing (pt tl swing-spec part pass amt sub)
+  (if tl
+      (multiple-value-bind (p-amt p-every)
+          (resolve-swing tl pt :part part :pattern-swing swing-spec :pass pass)
+        (if (zerop p-amt)
+            pt
+            (swing-warp p-amt (or p-every 1) pt)))
+      (if (zerop amt) pt (swing-warp amt sub pt))))
+
+(defun next-swing-change-after (snap pos limit)
+  "Return the smallest :SWING lane entry position on SNAP (including inherited
+parent entries scaled by ratio) strictly greater than POS and < LIMIT, or LIMIT."
+  (let ((best limit))
+    (when snap
+      (let ((entries (cdr (assoc :swing (timeline-snapshot-lanes snap)))))
+        (dolist (e entries)
+          (let ((ep (lane-entry-pos e)))
+            (when (and (> ep pos) (< ep best))
+              (setf best ep)
+              (return))))
+        (let ((psnap (timeline-snapshot-parent-snapshot snap)))
+          (when (and psnap (or (null entries) (< pos (lane-entry-pos (first entries)))))
+            (let* ((r (timeline-snapshot-ratio snap))
+                   (p-next (next-swing-change-after psnap (/ pos r) (/ best r))))
+              (setf best (min best (* p-next r))))))))
+    best))
+
 (defun with-swing (swing-spec p &key part)
   "Apply swing SWING-SPEC (resolved against the context's timeline when
-present, for optional PART) to P using SWING-WARP/SWING-UNWARP. A phrase keeps
-its length.
+present, for optional PART) to P using SWING-WARP/SWING-UNWARP. When swing
+changes partway through a held event, each end of its whole is warped with the
+swing active at that end. A phrase keeps its length.
 
 Examples:
 (mapcar #'event-whole-end
@@ -527,28 +553,37 @@ Examples:
     (keep-length
      (%make-pattern
       (lambda (start end ctx emit)
-        (let ((tl (context-timeline ctx)))
+        (let ((tl (context-timeline ctx))
+              (pass (context-pass ctx)))
           (multiple-value-bind (amt every)
-              (resolve-swing tl start :part part :pattern-swing swing-spec
-                                        :pass (context-pass ctx))
+              (resolve-swing tl start :part part :pattern-swing swing-spec :pass pass)
             (let ((sub (or every 1)))
-              (if (= start end)
-                  (if (zerop amt)
-                      (%query p start end ctx emit)
-                      (swing-subdivision p amt sub 0 start end ctx emit))
-                  (each-over-piece
-                   (lambda (j from to s e)
-                     (declare (ignore j to))
-                     (multiple-value-bind (s-amt s-every)
-                         (if tl
-                             (resolve-swing tl from :part part :pattern-swing swing-spec
-                                                    :pass (context-pass ctx))
-                             (values amt every))
-                       (let ((s-sub (or s-every sub)))
-                         (if (zerop s-amt)
-                             (%query p s e ctx emit)
-                             (swing-subdivision p s-amt s-sub 0 s e ctx emit)))))
-                   sub start end))))))
+              (flet ((run-piece (s-amt s-sub s e)
+                       (let ((us (if (zerop s-amt) s (swing-unwarp s-amt s-sub s)))
+                             (ue (if (zerop s-amt) e (swing-unwarp s-amt s-sub e))))
+                         (%query p us ue ctx
+                                 (lambda (ws we ps pe v)
+                                   (funcall emit
+                                            (and ws (warp-point-for-with-swing ws tl swing-spec part pass s-amt s-sub))
+                                            (and we (warp-point-for-with-swing we tl swing-spec part pass s-amt s-sub))
+                                            (if (zerop s-amt) ps (swing-warp s-amt s-sub ps))
+                                            (if (zerop s-amt) pe (swing-warp s-amt s-sub pe))
+                                            v))))))
+                (if (= start end)
+                    (run-piece amt sub start end)
+                    (loop with snap = (and tl (timeline-snapshot tl))
+                          with pos = start
+                          while (< pos end)
+                          do (multiple-value-bind (s-amt s-every)
+                                 (if tl
+                                     (resolve-swing tl pos :part part :pattern-swing swing-spec :pass pass)
+                                     (values amt every))
+                               (let* ((s-sub (or s-every 1))
+                                      (grid-end (* (1+ (floor pos s-sub)) s-sub))
+                                      (change-end (next-swing-change-after snap pos end))
+                                      (piece-end (min end grid-end change-end)))
+                                 (run-piece s-amt s-sub pos piece-end)
+                                 (setf pos piece-end))))))))))
       nil nil)
      p)))
 
@@ -588,13 +623,13 @@ Examples:
 (metric-weight-at (make-timeline) (bar 1 1))
 => 1"
   (let* ((snap (timeline-snapshot tl))
-         (beat (snap-bar->beat snap pos)))
+         (beat (snap-bar->beats snap pos)))
     (multiple-value-bind (val found-p)
         (snap-lane-at snap :metric-weight beat pass)
       (if found-p
           val
           (multiple-value-bind (b bin blen m)
-              (snap-beat->bar-info snap beat)
+              (snap-beats->bar-info snap beat)
             (declare (ignore b blen))
             (meter-metric-weight m bin))))))
 
@@ -653,7 +688,7 @@ Examples:
           (cond
             ((null matches) nil)
             ((null (rest matches)) (first matches))
-            (t (let* ((rnote (nami-scales::mode-root-note mode))
+            (t (let* ((rnote (nami-scales:mode-root-note mode))
                       (rname (and (keywordp rnote) (symbol-name rnote))))
                  (cond
                    ((and rname (find #\+ rname)) (or (find-if #'plusp matches) (first matches)))
@@ -671,7 +706,7 @@ Examples:
   (key-signature-at tl (bar 1)))
 => 1"
   (let* ((snap (timeline-snapshot tl))
-         (beat (snap-bar->beat snap pos)))
+         (beat (snap-bar->beats snap pos)))
     (multiple-value-bind (explicit found-p)
         (snap-lane-at snap :key-signature beat pass)
       (if found-p
@@ -810,7 +845,7 @@ Examples:
                                      (offs (groove-offsets gr))
                                      (vels (groove-velocities gr))
                                      (pos-in-bar (if tl-snap
-                                                     (1- (nth-value 1 (snap-beat->bar-info tl-snap t0)))
+                                                     (1- (nth-value 1 (snap-beats->bar-info tl-snap t0)))
                                                      t0))
                                      (idx (mod (floor pos-in-bar sub) (length offs)))
                                      (dt (svref offs idx))
@@ -904,8 +939,8 @@ Examples:
                     (snap-cues-in psnap (/ s ratio) (/ e ratio))))))))
 
 (defun cues-in (tl start end)
-  "Return a list of (BEAT . CUE) pairs for all :CUE entries on TL whose beat
-lies in [START, END). Never executes any action.
+  "Return a list of (BEATS . CUE) pairs for all :CUE entries on TL whose
+position in beats lies in [START, END). Never executes any action.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -913,8 +948,8 @@ Examples:
   (length (cues-in tl 0 8)))
 => 1"
   (let* ((snap (timeline-snapshot tl))
-         (s (snap-bar->beat snap start))
-         (e (snap-bar->beat snap end)))
+         (s (snap-bar->beats snap start))
+         (e (snap-bar->beats snap end)))
     (snap-cues-in snap s e)))
 
 ;;; Timeline pitch resolution
@@ -930,7 +965,7 @@ Examples:
   (nami-scales:pitch-env-p (pitch-env-at tl (bar 1))))
 => T"
   (let* ((snap (timeline-snapshot tl))
-         (beat (snap-bar->beat snap pos))
+         (beat (snap-bar->beats snap pos))
          (scale-or-mode (lane-at snap :scale beat :pass pass :default nil))
          (explicit-mode (lane-at snap :mode beat :pass pass :default nil))
          (mode (or explicit-mode (and (nami-scales:mode-p scale-or-mode) scale-or-mode)))
@@ -943,20 +978,35 @@ Examples:
 
 (defun resolve-pitch-at (tl pos pitch &key (pass 0))
   "Resolve symbolic PITCH (Hz, MIDI, note keyword, DEGREE, CHORD-TONE, etc.)
-against TL at POS via PITCH-ENV-AT. Signals NAMI-SCALES:PITCH-ERROR when a
-required :MODE or :HARMONY is missing.
+against TL at POS via PITCH-ENV-AT. Signals TIMELINE-ERROR (naming timeline,
+lane, bar, and beat) when a required :MODE, :HARMONY, or :SCALE is missing.
 
 Examples:
 (resolve-pitch-at (make-timeline) (bar 1) :a4)
 => 440.0d0"
-  (nami-scales:resolve-pitch pitch (pitch-env-at tl pos :pass pass)))
+  (handler-case
+      (nami-scales:resolve-pitch pitch (pitch-env-at tl pos :pass pass))
+    (nami-scales:pitch-error (c)
+      (let ((missing (nami-scales:pitch-error-missing c)))
+        (if (member missing '(:harmony :mode :scale) :test #'eq)
+            (let* ((snap (timeline-snapshot tl))
+                   (beat (snap-bar->beats snap pos)))
+              (multiple-value-bind (bar-num beat-in) (snap-beats->bar-info snap beat)
+                (error 'timeline-error
+                       :timeline (timeline-snapshot-name snap)
+                       :lane missing
+                       :bar bar-num
+                       :beat beat-in
+                       :detail (princ-to-string c))))
+            (error c))))))
 
 ;;; Context integration: with-timeline & lane
 
-(defun with-timeline (tl p &key (cycle :bar))
+(defun with-timeline (tl p &key (cycle :bar cycle-p))
   "Return P queried with TL's immutable TIMELINE-SNAPSHOT bound in the query
 context. Each query captures a fresh snapshot at query start. CYCLE defaults
-to :BAR (unless the outer context already has :FREE). A phrase keeps its length.
+to :BAR unless an outer context already has :FREE or an explicit :CYCLE. A
+phrase keeps its length.
 
 Examples:
 (let ((tl (make-timeline)))
@@ -967,7 +1017,12 @@ Examples:
     (%make-pattern
      (lambda (start end ctx emit)
        (let* ((snap (query-timeline-snapshot tl ctx))
-              (c (if (eq (context-cycle ctx) :free) :free cycle))
+              (c (cond
+                   (cycle-p cycle)
+                   ((or (eq (context-cycle ctx) :free)
+                        (context-cycle-explicit ctx))
+                    (context-cycle ctx))
+                   (t :bar)))
               (nctx (context-with ctx :timeline snap :cycle c)))
          (%query p start end nctx emit)))
      (length-meta (pattern-length p)) (pattern-ordered p))))
@@ -994,5 +1049,10 @@ Examples:
                 :lane name
                 :detail (format nil "lane ~S queried with no timeline in context" name)))
        (if default-p
-           (lane-at tl name time :pass (context-pass ctx) :default default)
-           (lane-at tl name time :pass (context-pass ctx)))))))
+           (lane-at tl name time :pass (context-pass ctx)
+                                 :seed (context-seed ctx)
+                                 :salt (context-salt ctx)
+                                 :default default)
+           (lane-at tl name time :pass (context-pass ctx)
+                                 :seed (context-seed ctx)
+                                 :salt (context-salt ctx)))))))

@@ -5,7 +5,7 @@
            #:backend-now #:backend-build #:backend-note #:backend-lead
            #:recording-backend #:make-recording-backend #:recording-notes
            #:engine-backend #:make-engine-backend #:backend-server
-           #:make-transport #:beat->seconds #:seconds->beat
+           #:make-transport #:beats->seconds #:seconds->beats
            #:set-transport-bpm #:+cycle+ #:next-boundary #:skip-event
            #:event-notes #:play-error #:bad-event #:bad-event-event
            #:bad-event-player #:bad-event-reason #:bad-event-field

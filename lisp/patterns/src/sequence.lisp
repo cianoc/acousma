@@ -276,7 +276,7 @@ Examples:
 
 (defun loop-phrase (phrase)
   "Return an infinite pattern repeating PHRASE every PHRASE-LENGTH beats
-from beat 0, and before it.
+from 0 beats, and before it.
 
 Examples:
 (let ((p (loop-phrase (phrase (seq :a :b) 4))))

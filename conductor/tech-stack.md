@@ -6,8 +6,7 @@ the authoritative configuration and design files rather than restating them.
 ## Client Track (Primary Scope)
 
 - **Language & Runtime:** Common Lisp on **SBCL**, pinned to the exact version
-  in [`tools/sbcl-version`](../tools/sbcl-version) and
-  [`lisp/patterns/sbcl-version`](../lisp/patterns/sbcl-version) (`2.6.11`).
+  in [`tools/sbcl-version`](../tools/sbcl-version) (`2.6.11`).
 - **Systems (ASDF):** `nami-scales`, `nami-patterns`, `nami-play`,
   `nami-syntax` (in `lisp/patterns/`), and upcoming `nami-sound` (in
   `lisp/sound/`).

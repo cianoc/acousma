@@ -130,9 +130,9 @@ a time t becomes SUM - t, so a whole or part [a, b) becomes [SUM - b, SUM - a)."
 (defun rev (p &key over)
   "Return P played backwards. A phrase is reversed whole and keeps its length;
 with OVER, a positive rational number of beats dividing the phrase's length,
-each OVER-beat span from beat 0 is reversed in place instead. An endless
+each OVER-beat span from 0 beats is reversed in place instead. An endless
 pattern has each cycle reversed, mirrored about the middle of the cycle; with
-OVER, each OVER-beat span from beat 0 is reversed instead. A non-divisor OVER on
+OVER, each OVER-beat span from 0 beats is reversed instead. A non-divisor OVER on
 a phrase signals PATTERN-ERROR, OVER not positive BAD-SPAN, and a float OVER
 TIME-NOT-RATIONAL. P is made a pattern by TO-PATTERN.
 
@@ -279,7 +279,7 @@ over [S, E) inside [FROM, FROM + LEN)."
   "Return P with cycle c (numbered from 0) starting (mod c N)/N of a cycle
 later in the pattern. N must be a positive integer, else PATTERN-ERROR is
 signalled. With OVER, a positive rational number of beats, each OVER-beat span
-j from beat 0 shifts by (mod j N)/N of OVER instead. On a phrase of length L
+j from 0 beats shifts by (mod j N)/N of OVER instead. On a phrase of length L
 without OVER, the phrase plays once per step with wrapping rotation, yielding
 a phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
 place and keeps length L.
@@ -351,7 +351,7 @@ Examples:
 phrase of twice the length; with OVER (a divisor of the phrase's length), even
 OVER-beat spans play P and odd ones reverse in place, keeping the phrase's
 length. An endless P plays P in even cycles (numbered from 0) and (rev P) in
-odd ones, or alternates per OVER-beat span from beat 0 when OVER is given.
+odd ones, or alternates per OVER-beat span from 0 beats when OVER is given.
 Cycle c plays source cycle c, so a pattern that varies by cycle plays its own
 cycles in order.
 
@@ -487,7 +487,7 @@ fill [CS, CE), querying over [S, E)."
   "Return P with the first FRACTION of each cycle repeated to fill it; a
 negative FRACTION takes the last |FRACTION| of the cycle instead. FRACTION is
 a nonzero rational with |FRACTION| <= 1, else BAD-SPAN is signalled. With OVER,
-a positive rational number of beats, each OVER-beat span from beat 0 is
+a positive rational number of beats, each OVER-beat span from 0 beats is
 lingered instead. On a phrase of length L without OVER, [0, L) is lingered
 whole keeping length L; with OVER (a divisor of L), each OVER-beat span is
 lingered in place keeping length L. A whole that reaches past the repeated part
@@ -574,7 +574,7 @@ of N equal parts of the cycle, chosen by whole start. N must be a positive
 integer, else PATTERN-ERROR is signalled. FN is called once, with P (a phrase
 without its length, so FN works cycle by cycle), and its result is made a
 pattern by TO-PATTERN. With OVER, a positive rational number of beats, each
-OVER-beat span j from beat 0 applies FN to its (mod j N)-th part instead. On a
+OVER-beat span j from 0 beats applies FN to its (mod j N)-th part instead. On a
 phrase of length L without OVER, the phrase plays once per step, yielding a
 phrase of length N * L; with OVER (a divisor of L), it splits the phrase in
 place and keeps length L.
@@ -736,10 +736,17 @@ Examples:
          (wsub-end (+ wsub-start wsub))
          (wamt (if (and (eql wcs cs) (eql wsub-start sub-start))
                    amt
-                   (let ((found (or (sample-swing-amount-at amount-pat n wsub-start wsub-end ctx) amt)))
+                   (let ((found (or (sample-swing-amount-at amount-pat n wsub-start wsub-end ctx) 0)))
                      (check-swing-amount found)
                      found))))
     (+ wcs (swing-warp wamt wsub (- pt wcs)))))
+
+(defun warp-point-constant (amt n pt cs sub ctx)
+  (let* ((wc (cycle-of ctx pt))
+         (wcs (cycle-start ctx wc))
+         (wce (cycle-end ctx wc))
+         (wsub (if (eql wcs cs) sub (/ (- wce wcs) n))))
+    (+ wcs (swing-warp amt wsub (- pt wcs)))))
 
 (defun swing-subdivision (p amt sub cs s e ctx emit &optional amount-pat n sub-start)
   (check-swing-amount amt)
@@ -748,12 +755,18 @@ Examples:
     (%query p us ue ctx
             (lambda (ws we ps pe v)
               (funcall emit
-                       (and ws (if amount-pat
-                                   (warp-point-with-pattern amount-pat n ws sub-start amt cs sub ctx)
-                                   (+ cs (swing-warp amt sub (- ws cs)))))
-                       (and we (if amount-pat
-                                   (warp-point-with-pattern amount-pat n we sub-start amt cs sub ctx)
-                                   (+ cs (swing-warp amt sub (- we cs)))))
+                       (and ws (cond
+                                 (amount-pat
+                                  (warp-point-with-pattern amount-pat n ws sub-start amt cs sub ctx))
+                                 (n
+                                  (warp-point-constant amt n ws cs sub ctx))
+                                 (t (+ cs (swing-warp amt sub (- ws cs))))))
+                       (and we (cond
+                                 (amount-pat
+                                  (warp-point-with-pattern amount-pat n we sub-start amt cs sub ctx))
+                                 (n
+                                  (warp-point-constant amt n we cs sub ctx))
+                                 (t (+ cs (swing-warp amt sub (- we cs))))))
                        (+ cs (swing-warp amt sub (- ps cs)))
                        (+ cs (swing-warp amt sub (- pe cs)))
                        v)))))
@@ -766,8 +779,10 @@ using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
 end of every event's whole and part pass through the warp, so swung notes keep
 no gaps and no overlaps. With a patterned AMOUNT, each end of an event's whole
 is warped using the amount of the subdivision that end falls in, keeping parts
-inside wholes and leaving no gaps. N must be a positive integer. A phrase keeps
-its length unless AMOUNT is a pattern, in which case the result is endless.
+inside wholes and leaving no gaps; when a patterned AMOUNT produces simultaneous
+values at a subdivision start, the first value is used and each event is
+emitted once. N must be a positive integer. A phrase keeps its length unless
+AMOUNT is a pattern, in which case the result is endless.
 
 Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
 subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision
@@ -793,12 +808,16 @@ Examples:
                               (sub-start (+ cs (* j sub)))
                               (sub-end (+ sub-start sub)))
                          (if (pattern-p amount)
-                             (%query amount sub-start sub-end ctx
-                                     (lambda (ws we ps pe amt)
-                                       (declare (ignore we))
-                                       (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
-                                         (swing-subdivision p amt sub cs s e ctx emit amount n sub-start))))
-                             (swing-subdivision p amount sub cs s e ctx emit)))
+                             (let ((hit nil))
+                               (%query amount sub-start sub-end ctx
+                                       (lambda (ws we ps pe amt)
+                                         (declare (ignore we))
+                                         (when (and (not hit) (or (null ws) (and (<= ps sub-start) (< sub-start pe))))
+                                           (setf hit t)
+                                           (swing-subdivision p amt sub cs s e ctx emit amount n sub-start))))
+                               (unless hit
+                                 (swing-subdivision p 0 sub cs s e ctx emit amount n sub-start)))
+                             (swing-subdivision p amount sub cs s e ctx emit nil n)))
                        (loop for j = (floor (- s cs) sub) then (1+ j)
                              for sub-start = (+ cs (* j sub))
                              for sub-end = (+ sub-start sub)
@@ -806,12 +825,16 @@ Examples:
                              for qe = (min e sub-end)
                              while (< sub-start e)
                              do (if (pattern-p amount)
-                                    (%query amount sub-start sub-end ctx
-                                            (lambda (ws we ps pe amt)
-                                              (declare (ignore we))
-                                              (when (or (null ws) (and (<= ps sub-start) (< sub-start pe)))
-                                                (swing-subdivision p amt sub cs qs qe ctx emit amount n sub-start))))
-                                    (swing-subdivision p amount sub cs qs qe ctx emit))))))
+                                    (let ((hit nil))
+                                      (%query amount sub-start sub-end ctx
+                                              (lambda (ws we ps pe amt)
+                                                (declare (ignore we))
+                                                (when (and (not hit) (or (null ws) (and (<= ps sub-start) (< sub-start pe))))
+                                                  (setf hit t)
+                                                  (swing-subdivision p amt sub cs qs qe ctx emit amount n sub-start))))
+                                      (unless hit
+                                        (swing-subdivision p 0 sub cs qs qe ctx emit amount n sub-start)))
+                                    (swing-subdivision p amount sub cs qs qe ctx emit nil n))))))
                ctx start end))
             nil nil)))
     (if (pattern-p amount) result (keep-length result p))))

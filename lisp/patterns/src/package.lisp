@@ -25,9 +25,9 @@
    #:make-timeline #:timeline-p #:timeline-name #:timeline-parent
    #:timeline-ratio #:timeline-version #:timeline-beat-unit
    #:timeline-snapshot #:timeline-snapshot-p #:timeline-snapshot-version
-   #:bar->beat #:bar-at #:beat-in-bar #:bar-fraction
+   #:bar->beats #:bar-at #:beat-in-bar #:bar-fraction
    #:meter-at #:tempo-at #:anga-at
-   #:beat->seconds #:seconds->beat
+   #:beats->seconds #:seconds->beats
    ;; generalized lanes and derived timelines
    #:timeline-set #:timeline-remove #:timeline-clear #:lane-at
    #:derive-timeline #:convert-position

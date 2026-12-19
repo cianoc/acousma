@@ -41,7 +41,8 @@ standing rules, and handoff rules at all times.
 
 - Passes on macOS, then the Linux check in the OrbStack Ubuntu VM (`nami-linux`) on a fresh clone of the plan branch:
   ```bash
-  orb -m nami-linux bash -c 'export PATH="$HOME/tools/odin-linux-arm64-nightly+2026-12-01:$HOME/sbcl/bin:$PATH"; export SBCL="$HOME/sbcl/bin/sbcl"; rm -rf ~/nami-check && git clone -b <branch> /Users/cianoconnor/Projects/nami ~/nami-check && cd ~/nami-check && tools/linux-check.sh && lisp/patterns/test.sh && lisp/patterns/test.sh engine'
+  NAMI_REPO="${NAMI_REPO:-$(git rev-parse --show-toplevel)}"
+  orb -m nami-linux bash -c "export PATH=\"\$HOME/tools/odin-linux-arm64-nightly+2026-12-01:\$HOME/sbcl/bin:\$PATH\"; export SBCL=\"\$HOME/sbcl/bin/sbcl\"; rm -rf ~/nami-check && git clone -b <branch> \"$NAMI_REPO\" ~/nami-check && cd ~/nami-check && tools/linux-check.sh && lisp/patterns/test.sh && lisp/patterns/test.sh engine"
   ```
   then CI (`.github/workflows/patterns.yml` and `.github/workflows/ci.yml`).
 - One Claude whole-branch review before merging.

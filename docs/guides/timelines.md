@@ -38,11 +38,11 @@ whereas `(beats n)` counts exact beat durations and pattern cycles (`cycle-of`,
 
 ```lisp
 (defparameter *tl* (make-timeline :name :demo :meter '(4 4) :tempo 120))
-(bar->beat *tl* (bar 1))
+(bar->beats *tl* (bar 1))
 => 0
-(bar->beat *tl* (bar 2))
+(bar->beats *tl* (bar 2))
 => 4
-(bar->beat *tl* (bar 2 3))
+(bar->beats *tl* (bar 2 3))
 => 6
 (beats 3)
 => 3
@@ -76,10 +76,10 @@ and 7/8 of a beat each in bar 2 (7/8):
 ```
 
 To keep a **fixed grid** across meter changes (for example a 4-beat polymetric
-ostinato ignoring the 7/8 bar line), wrap the pattern with `(with-cycle p (beats 4))`:
+ostinato ignoring the 7/8 bar line), wrap the pattern with `(with-cycle (beats 4) p)`:
 
 ```lisp
-(let ((es (query (with-cycle (seq 1 2 3 4) (beats 4)) 0 8 *ctx*)))
+(let ((es (query (with-cycle (beats 4) (seq 1 2 3 4)) 0 8 *ctx*)))
   (list (length es)
         (event-whole-start (fifth es))
         (event-whole-end (fifth es))))
@@ -107,16 +107,16 @@ returns exact rational subdivisions per beat:
 ## Tempo steps and linear ramps
 
 `timeline-set` on `:tempo` adds step changes (`:held`, the default) or linear
-ramps (`:kind :ramp :curve :linear`). `beat->seconds` and `seconds->beat`
+ramps (`:kind :ramp :curve :linear`). `beats->seconds` and `seconds->beats`
 convert exactly between beats and seconds:
 
 ```lisp
 (defparameter *tempo-tl* (make-timeline :name :tempo :tempo 120))
 (timeline-set *tempo-tl* :tempo 0 60 :kind :ramp :curve :linear)
 (timeline-set *tempo-tl* :tempo 4 120)
-(beat->seconds *tempo-tl* 4)
+(beats->seconds *tempo-tl* 4)
 => 2.772588722239781d0
-(seconds->beat *tempo-tl* (beat->seconds *tempo-tl* 4))
+(seconds->beats *tempo-tl* (beats->seconds *tempo-tl* 4))
 => 4
 ```
 
@@ -145,8 +145,8 @@ tl :swing ...`) → timeline overall, with `(:scale factor)` chaining:
 
 Any keyword can be a lane on a timeline via `timeline-set` and queried with
 `lane-at`. Entries support four kinds: `:held` (step), `:ramp` (linear
-interpolation), `:computed` (function of `(snap beat)`), and `:pattern`
-(queried at the beat).
+interpolation), `:computed` (function of `(snap beats pass)`), and `:pattern`
+(queried at `beats`).
 
 Standard lanes have dedicated accessors (`section-at`, `intensity-at`,
 `metric-weight-at`, `density-at`, `transpose-at`, `register-at`,
@@ -189,7 +189,7 @@ Grooves apply microtiming and velocity offsets without touching event wholes:
 
 `derive-timeline` creates a child timeline with an optional `:ratio` (for
 tempo/metric modulation) that inherits parent lanes unless overridden.
-`convert-position` maps beat positions between any two timelines sharing a
+`convert-position` maps positions in beats between any two timelines sharing a
 common ancestor:
 
 ```lisp

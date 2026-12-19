@@ -25,19 +25,19 @@
         (true (and (>= v 0) (<= v 1)))))
     ;; Non-numeric :ramp signals pattern-error
     (fail (timeline-set tl :bad 0 :not-a-number :kind :ramp) 'pattern-error)
-    ;; :computed (pure function (tl beat pass); returning a function signals fields-error)
-    (timeline-set tl :vel 0 (lambda (snap beat pass)
+    ;; :computed (pure function (snap beats pass); returning a function signals fields-error)
+    (timeline-set tl :vel 0 (lambda (snap beats pass)
                               (declare (ignore snap))
-                              (+ beat pass))
+                              (+ beats pass))
                   :kind :computed)
     (is eql 5 (lane-at tl :vel 2 :pass 3))
-    (timeline-set tl :bad-fn 0 (lambda (snap beat pass)
-                                 (declare (ignore snap beat pass))
+    (timeline-set tl :bad-fn 0 (lambda (snap beats pass)
+                                 (declare (ignore snap beats pass))
                                  (lambda (x) x))
                   :kind :computed)
     (fail (lane-at tl :bad-fn 0) 'fields-error)
     (fail (query (with-timeline tl (segment 1 (lane :bad-fn))) 0 4) 'fields-error)
-    ;; :pattern (queried at beat with pass)
+    ;; :pattern (queried at beats with pass)
     (timeline-set tl :accent 0 (seq 10 20 30 40) :kind :pattern)
     (is eql 10 (lane-at tl :accent 0))
     (is eql 20 (lane-at tl :accent 1))
@@ -76,7 +76,7 @@
       (is eq ch (harmony-at tl (bar 1)))
       (is eq cmaj (scale-at tl (bar 1)))
       (is eql 3 (nadai-at tl (bar 1))))
-    ;; Removing bar 1 :meter or beat 0 :tempo is rejected
+    ;; Removing bar 1 :meter or 0 beats :tempo is rejected
     (fail (timeline-remove tl :meter (bar 1)) 'pattern-error)
     (fail (timeline-remove tl :tempo 0) 'pattern-error)))
 
@@ -105,7 +105,7 @@
          (child (derive-timeline parent :name :child :ratio 3/2)))
     (is eq parent (timeline-parent child))
     (is eql 3/2 (timeline-ratio child))
-    ;; Inherit parent lanes scaled by ratio: parent beat 2 = child beat 3
+    ;; Inherit parent lanes scaled by ratio: parent 2 beats = child 3 beats
     (timeline-set parent :section 0 :a)
     (timeline-set parent :section 2 :b)
     (is eq :a (lane-at child :section 2))
@@ -123,10 +123,10 @@
     (is eql 2 (convert-position child parent 3))
     (is eql 3 (convert-position (timeline-snapshot parent) child 2))
     (is eql 2 (convert-position (timeline-snapshot child) parent 3))
-    ;; convert-position across independent timelines (via beat->seconds / seconds->beat)
+    ;; convert-position across independent timelines (via beats->seconds / seconds->beats)
     (let ((t1 (make-timeline :tempo 120))
           (t2 (make-timeline :tempo 60)))
-      ;; beat 4 at 120 bpm = 2s = beat 2 at 60 bpm
+      ;; 4 beats at 120 bpm = 2s = 2 beats at 60 bpm
       (is eql 2 (convert-position t1 t2 4))
       (is eql 4 (convert-position t2 t1 2)))))
 
@@ -134,7 +134,7 @@
   :parent nami-patterns/tests
   (let ((tl (make-timeline :meter '(7 8))))
     (timeline-set tl :p 0 (seq 1 2 3 4 5 6 7) :kind :pattern)
-    ;; 7/8 bar = 7/2 beats: beat 7/2 wraps back to 1; beat 1/2 is step 2
+    ;; 7/8 bar = 7/2 beats: 7/2 beats wraps back to 1; 1/2 beats is step 2
     (is eql 1 (lane-at tl :p 7/2))
     (is eql 2 (lane-at tl :p 1/2))
     ;; :pattern lane reading (lane :x) sees the same timeline snapshot
@@ -149,14 +149,14 @@
     ;; Inherited meter from parent
     (timeline-set p :meter (bar 1) (meter '(7 8)))
     (is eql 7/2 (meter-bar-length (meter-at c 0)))
-    ;; Inherited tempo scaled by ratio, and beat->seconds agrees with convert-position
+    ;; Inherited tempo scaled by ratio, and beats->seconds agrees with convert-position
     (is eql 180 (tempo-at c 0))
-    (is eql (beat->seconds p 2) (beat->seconds c 3))
-    (is eql 3 (seconds->beat c (beat->seconds p 2)))
+    (is eql (beats->seconds p 2) (beats->seconds c 3))
+    (is eql 3 (seconds->beats c (beats->seconds p 2)))
     ;; Local override stops inheriting that lane
     (timeline-set c :tempo 0 90)
     (is eql 90 (tempo-at c 0))
-    (is eql 2 (beat->seconds c 3))
+    (is eql 2 (beats->seconds c 3))
     ;; Parent meter still inherited
     (is eql 7/2 (meter-bar-length (meter-at c 0)))))
 
@@ -169,3 +169,49 @@
     (timeline-set tl :nested-fn 0 (lambda (s b p) (declare (ignore s b p)) (list 1 #'car)) :kind :computed)
     (fail (lane-at tl :improper 0) 'fields-error)
     (fail (lane-at tl :nested-fn 0) 'fields-error)))
+
+(define-test derived-timeline-meter-set-preserves-parent-map
+  :parent nami-patterns/tests
+  (let* ((p (make-timeline :name :p))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    (is eql 6 (bar->beats c (bar 2)))
+    (timeline-set c :meter (bar 3) (meter '(3 4)))
+    (is eql 6 (bar->beats c (bar 2)))
+    (is eql 12 (bar->beats c (bar 3)))
+    (is eql 15 (bar->beats c (bar 4))))
+  ;; Parent with a meter change at bar 2 before child sets bar 4
+  (let* ((p (make-timeline :name :p2))
+         (c (derive-timeline p :name :c2 :ratio 3/2)))
+    (timeline-set p :meter (bar 2) '(7 8))
+    (timeline-set c :meter (bar 4) '(3 4))
+    (is eql 6 (bar->beats c (bar 2)))
+    (is eql 45/4 (bar->beats c (bar 3)))
+    (is eql 33/2 (bar->beats c (bar 4)))))
+
+(define-test derived-timeline-tempo-set-preserves-parent-map-and-convert-position
+  :parent nami-patterns/tests
+  (let* ((p (make-timeline :name :p :tempo 120))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    (timeline-set p :tempo 8 60)
+    (timeline-set c :tempo 3 150)
+    ;; Parent tempo change at 8 beats (= child 12 beats, bpm 90) survives local set
+    (is eql 180 (tempo-at c 0))
+    (is eql 150 (tempo-at c 3))
+    (is eql 90 (tempo-at c 12)))
+  ;; convert-position agrees with child's own tempo when locally overridden
+  (let* ((p (make-timeline :name :p :tempo 120))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    (timeline-set c :tempo 0 60)
+    (is eql 2 (convert-position p c 4))
+    (is eql 4 (convert-position c p 2))))
+
+(define-test pattern-lane-respects-seed-and-salt
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline)))
+    (timeline-set tl :r 0 (rand) :kind :pattern)
+    (let ((p (with-timeline tl (segment 4 (lane :r)))))
+      (let ((s0 (mapcar #'event-value (query p 0 4 (make-context :seed 0))))
+            (s9 (mapcar #'event-value (query p 0 4 (make-context :seed 9))))
+            (k9 (mapcar #'event-value (query p 0 4 (make-context :seed 0 :salt 9)))))
+        (false (equal s0 s9))
+        (false (equal s0 k9))))))

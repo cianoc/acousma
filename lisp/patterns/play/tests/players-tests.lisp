@@ -91,7 +91,7 @@ PLAY-ON's values."
         ;; Everything already sent remains.
         (is equal sent (subseq notes 0 (length sent)))
         ;; A plays at beats 0 2 4 6 (0 1 2 3 s); B, with onsets every half
-        ;; beat, plays from beat 8 (4 s), though the window [15/2, 33/4) holds
+        ;; beat, plays from 8 beats (4 s), though the window [15/2, 33/4) holds
         ;; both the seam and onsets of B at 15/2, which must not sound.
         (is equal '(0 1 2 3 4 17/4 9/2 19/4 5 21/4 11/2 23/4) (onsets backend))
         (is equal '(1 1 1 1 2 2 2 2 2 2 2 2) (freqs backend))

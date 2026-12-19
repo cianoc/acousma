@@ -8,7 +8,7 @@
 (defun render-pattern (pattern path &key beats (bpm 120) (tail 1)
                                          (seed (session-seed)) (salt 0)
                                          (sample-rate 48000) (format :f32) pitch-env)
-  "Renders PATTERN from beat 0 to beat BEATS to the WAV file PATH through the
+  "Renders PATTERN from 0 to BEATS beats to the WAV file PATH through the
 engine's offline path (a :null engine that renders faster than real time).
 Returns PATH, or NIL if the render was aborted (see below). The file lasts
 BEATS at BPM beats a minute, plus TAIL seconds (default 1) for the notes' ends

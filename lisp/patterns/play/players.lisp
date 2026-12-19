@@ -101,7 +101,7 @@ again, so it is logged once and its report says what failed."
 
 (defun render-segments (player from to)
   "The (pattern from to context pitch-env) segments of PLAYER's window
-[FROM, TO): CURRENT before the swap beat and PENDING from it on."
+[FROM, TO): CURRENT before the swap and PENDING from it on."
   (let ((pending (player-pending player))
         (swap (player-swap-beat player))
         (current (list (player-current player) (player-context player)
@@ -147,7 +147,7 @@ many were sent."
 (defun render-window (players from-beat to-beat transport backend log &key live (abort-restart t))
   "Queries every player over [FROM-BEAT, TO-BEAT) and sends the onsets to
 BACKEND as notes, returning the number of notes sent. PLAYERS is the player
-table. A player's current pattern is used before its swap beat and its
+table. A player's current pattern is used before its swap and its
 pending one from it on (the pending one then becomes current). Only onsets
 make notes, so a note whose whole crosses the window edge is sent once, with
 the window it starts in. When LIVE, an error in a player's query is logged on

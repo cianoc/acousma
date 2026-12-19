@@ -223,7 +223,7 @@ time since the previous hook call; the hook, the scheduler and the engine are
 shut down afterwards, however the run ends. LOOKAHEAD is the scheduler's
 lookahead in seconds.
 
-The measured window starts at the swap beat PLAY-PATTERN returns, when the
+The measured window starts at the swap PLAY-PATTERN returns, when the
 dense pattern begins (up to a cycle after the call): the run waits until the
 engine's clock reaches that beat (for at most 10 real seconds; the :NULL
 clock never does), then resets the late counts and the note count, starts
@@ -279,7 +279,7 @@ Examples (engine):
                   (nami-play::start-scheduler backend :lookahead lookahead :bpm +bpm+)
                   (multiple-value-bind (status swap) (nami-play:play-pattern 'measure pattern)
                     (when (eq status :scheduled)
-                      (let ((due (nami-play:beat->seconds
+                      (let ((due (nami-play:beats->seconds
                                   (nami-play::scheduler-transport nami-play::*scheduler*) swap))
                             (give-up (+ (get-internal-real-time)
                                         (* 10 internal-time-units-per-second))))
