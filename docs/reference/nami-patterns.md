@@ -1016,8 +1016,8 @@ Examples:
 
 `(tl start end)`
 
-Return a list of (BEAT . CUE) pairs for all :CUE entries on TL whose beat
-lies in [START, END). Never executes any action.
+Return a list of (BEATS . CUE) pairs for all :CUE entries on TL whose
+position in beats lies in [START, END). Never executes any action.
 
 Examples:
 
@@ -1149,8 +1149,8 @@ Examples:
 
 `(tl elapsed)`
 
-Convert monotonic ELAPSED beats on TL to (values POSITION-BEAT PASS).
-When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEAT into
+Convert monotonic ELAPSED beats on TL to (values POSITION-BEATS PASS).
+When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEATS into
 [LS, LE) and increments PASS from 0; otherwise returns (values ELAPSED 0).
 
 Examples:
@@ -3167,7 +3167,7 @@ Examples:
 `(tl)`
 
 Return the loop region of TL (a TIMELINE or TIMELINE-SNAPSHOT) as
-(START-BEAT . END-BEAT), or NIL when no loop is active.
+(START-BEATS . END-BEATS), or NIL when no loop is active.
 
 Examples:
 

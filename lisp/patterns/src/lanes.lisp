@@ -380,7 +380,7 @@ Examples:
 
 (defun timeline-loop (tl)
   "Return the loop region of TL (a TIMELINE or TIMELINE-SNAPSHOT) as
-(START-BEAT . END-BEAT), or NIL when no loop is active.
+(START-BEATS . END-BEATS), or NIL when no loop is active.
 
 Examples:
 (timeline-loop (make-timeline))
@@ -388,8 +388,8 @@ Examples:
   (timeline-snapshot-loop (timeline-snapshot tl)))
 
 (defun elapsed->position (tl elapsed)
-  "Convert monotonic ELAPSED beats on TL to (values POSITION-BEAT PASS).
-When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEAT into
+  "Convert monotonic ELAPSED beats on TL to (values POSITION-BEATS PASS).
+When a loop (LS . LE) is active and ELAPSED >= LS, wraps POSITION-BEATS into
 [LS, LE) and increments PASS from 0; otherwise returns (values ELAPSED 0).
 
 Examples:
@@ -521,6 +521,24 @@ Examples:
             (swing-warp p-amt (or p-every 1) pt)))
       (if (zerop amt) pt (swing-warp amt sub pt))))
 
+(defun next-swing-change-after (snap pos limit)
+  "Return the smallest :SWING lane entry position on SNAP (including inherited
+parent entries scaled by ratio) strictly greater than POS and < LIMIT, or LIMIT."
+  (let ((best limit))
+    (when snap
+      (let ((entries (cdr (assoc :swing (timeline-snapshot-lanes snap)))))
+        (dolist (e entries)
+          (let ((ep (lane-entry-pos e)))
+            (when (and (> ep pos) (< ep best))
+              (setf best ep)
+              (return))))
+        (let ((psnap (timeline-snapshot-parent-snapshot snap)))
+          (when (and psnap (or (null entries) (< pos (lane-entry-pos (first entries)))))
+            (let* ((r (timeline-snapshot-ratio snap))
+                   (p-next (next-swing-change-after psnap (/ pos r) (/ best r))))
+              (setf best (min best (* p-next r))))))))
+    best))
+
 (defun with-swing (swing-spec p &key part)
   "Apply swing SWING-SPEC (resolved against the context's timeline when
 present, for optional PART) to P using SWING-WARP/SWING-UNWARP. When swing
@@ -553,14 +571,17 @@ Examples:
                                             v))))))
                 (if (= start end)
                     (run-piece amt sub start end)
-                    (loop with pos = start
+                    (loop with snap = (and tl (timeline-snapshot tl))
+                          with pos = start
                           while (< pos end)
                           do (multiple-value-bind (s-amt s-every)
                                  (if tl
                                      (resolve-swing tl pos :part part :pattern-swing swing-spec :pass pass)
                                      (values amt every))
                                (let* ((s-sub (or s-every 1))
-                                      (piece-end (min end (* (1+ (floor pos s-sub)) s-sub))))
+                                      (grid-end (* (1+ (floor pos s-sub)) s-sub))
+                                      (change-end (next-swing-change-after snap pos end))
+                                      (piece-end (min end grid-end change-end)))
                                  (run-piece s-amt s-sub pos piece-end)
                                  (setf pos piece-end))))))))))
       nil nil)
@@ -918,8 +939,8 @@ Examples:
                     (snap-cues-in psnap (/ s ratio) (/ e ratio))))))))
 
 (defun cues-in (tl start end)
-  "Return a list of (BEAT . CUE) pairs for all :CUE entries on TL whose beat
-lies in [START, END). Never executes any action.
+  "Return a list of (BEATS . CUE) pairs for all :CUE entries on TL whose
+position in beats lies in [START, END). Never executes any action.
 
 Examples:
 (let ((tl (make-timeline)))

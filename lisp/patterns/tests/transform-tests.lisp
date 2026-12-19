@@ -480,4 +480,66 @@
       (is eql 3 (length frags))
       (dolist (e frags)
         (is eql 4/3 (event-whole-start e))
-        (is eql 16/3 (event-whole-end e))))))
+        (is eql 16/3 (event-whole-end e)))
+      ;; Zero-width query at 3 must emit 1 event (fails if (not hit) guard is removed)
+      (let ((z '()))
+        (nami-patterns::%query p2 3 3 ctx
+                               (lambda (ws we ps pe v)
+                                 (declare (ignore v))
+                                 (push (list ws we ps pe) z)))
+        (is eql 1 (length z))
+        (is equal '(4/3 16/3 3 3) (first z))))))
+
+(define-test swing-split-invariance
+  :parent nami-patterns/tests
+  (labels ((ev-tuples (es)
+           (mapcar (lambda (e)
+                     (list (event-whole-start e) (event-whole-end e)
+                           (event-part-start e) (event-part-end e)
+                           (event-value e)))
+                   es))
+         (check-case (label p ctx a b splits &optional zw-strict-splits)
+           (let ((whole (defragment (ev-tuples (query p a b ctx)))))
+             (dolist (m splits)
+               (let ((split (defragment (append (ev-tuples (query p a m ctx))
+                                                (ev-tuples (query p m b ctx))))))
+                 (is equal whole split "~A split at ~S" label m))
+               (let ((zw '())
+                     (expected (loop for e in whole
+                                     when (and (<= (third e) m) (< m (fourth e)))
+                                     collect (list (first e) (second e) (fifth e)))))
+                 (nami-patterns::%query p m m ctx
+                                        (lambda (ws we ps pe v)
+                                          (is eql m ps "~A zero-width ps at ~S" label m)
+                                          (is eql m pe "~A zero-width pe at ~S" label m)
+                                          (push (list ws we v) zw)))
+                 (setf zw (nreverse zw))
+                 (dolist (z zw)
+                   (true (member z expected :test #'equal) "~A zero-width ~S in expected at ~S" label z m))
+                 (when (member m zw-strict-splits :test #'eql)
+                   (is equal expected zw "~A zero-width at ~S" label m)))))))
+    ;; 1. Constant swing-by
+    (check-case :constant-swing-by
+                (swing-by 1/3 2 (shift 1/2 (seq :a :b :c)))
+                (make-context :cycle 4) 0 8 '(1/2 4/3 2 3 4 16/3 6))
+    ;; 2. with-swing changing :every and amount between bars
+    (let ((tl (make-timeline)))
+      (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 3/2))
+      (timeline-set tl :swing (bar 2) '(:amount 1/2 :every 1))
+      (let ((p (with-timeline tl (with-swing nil (seq :a :b :c :d)))))
+        (check-case :with-swing-change p (make-context) 0 8 '(7/6 3/2 3 4 9/2 5 6))
+        (check-case :with-swing-subspan p (make-context) 3 5 '(4 9/2))))
+    ;; 3. Meter change (4/4 -> 3/4)
+    (let ((tl (make-timeline)))
+      (timeline-set tl :meter (bar 2) (meter '(3 4)))
+      (check-case :meter-change
+                  (swing-by 1/3 2 (slow 2 (seq :a :b :c)))
+                  (make-context :timeline tl) 0 7 '(1 2 26/9 4 9/2 97/18 6)))
+    ;; 4. Gaps in swing amount
+    (check-case :swing-gaps
+                (swing-by (seq 1/3 silence) 2 (shift 1 (pure :x)))
+                (make-context :cycle 4) 0 8 '(1 4/3 2 3 4 16/3) '(1 2 3))
+    ;; 5. Stacked (simultaneous) swing amounts
+    (check-case :stacked-amounts
+                (swing-by (stack 1/3 1/5) 2 (shift 1 (pure :x)))
+                (make-context :cycle 4) 0 8 '(1 4/3 2 3 4 16/3) '(1 2 3))))
