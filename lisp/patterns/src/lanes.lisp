@@ -292,22 +292,32 @@ Examples:
                  cur (timeline-snapshot-parent-snapshot cur))
         finally (return (values (timeline-snapshot-id cur) acc))))
 
+(defun timeline-has-local-tempo-below-root-p (snap)
+  (loop for cur = snap then (timeline-snapshot-parent-snapshot cur)
+        while (timeline-snapshot-parent-snapshot cur)
+        thereis (not (null (timeline-snapshot-tempo-segments cur)))))
+
 (defun convert-position (from-tl to-tl pos)
   "Convert POS (a BAR-POS or exact rational beat) on FROM-TL to the exact
 corresponding beat on TO-TL. Derived timelines sharing an ancestor convert by
-exact rational ratio; independent timelines convert via seconds.
+exact rational ratio unless either has a local :TEMPO override; independent
+timelines (and locally-temped derived timelines) convert via seconds.
 
 Examples:
 (let ((a (make-timeline :tempo 120))
       (b (make-timeline :tempo 60)))
   (convert-position a b 4))
 => 2"
-  (let ((from-beat (bar->beat from-tl pos)))
-    (multiple-value-bind (r1 k1) (timeline-root-and-ratio from-tl)
-      (multiple-value-bind (r2 k2) (timeline-root-and-ratio to-tl)
-        (if (eq r1 r2)
+  (let* ((from-snap (timeline-snapshot from-tl))
+         (to-snap (timeline-snapshot to-tl))
+         (from-beat (snap-bar->beat from-snap pos)))
+    (multiple-value-bind (r1 k1) (timeline-root-and-ratio from-snap)
+      (multiple-value-bind (r2 k2) (timeline-root-and-ratio to-snap)
+        (if (and (eql r1 r2)
+                 (not (timeline-has-local-tempo-below-root-p from-snap))
+                 (not (timeline-has-local-tempo-below-root-p to-snap)))
             (* from-beat (/ k2 k1))
-            (seconds->beat to-tl (beat->seconds from-tl from-beat)))))))
+            (seconds->beat to-snap (beat->seconds from-snap from-beat)))))))
 
 ;;; Built-in lane accessors
 

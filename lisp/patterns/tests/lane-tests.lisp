@@ -169,3 +169,38 @@
     (timeline-set tl :nested-fn 0 (lambda (s b p) (declare (ignore s b p)) (list 1 #'car)) :kind :computed)
     (fail (lane-at tl :improper 0) 'fields-error)
     (fail (lane-at tl :nested-fn 0) 'fields-error)))
+
+(define-test derived-timeline-meter-set-preserves-parent-map
+  :parent nami-patterns/tests
+  (let* ((p (make-timeline :name :p))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    (is eql 6 (bar->beat c (bar 2)))
+    (timeline-set c :meter (bar 3) (meter '(3 4)))
+    (is eql 6 (bar->beat c (bar 2)))
+    (is eql 12 (bar->beat c (bar 3)))
+    (is eql 15 (bar->beat c (bar 4))))
+  ;; Parent with a meter change at bar 2 before child sets bar 4
+  (let* ((p (make-timeline :name :p2))
+         (c (derive-timeline p :name :c2 :ratio 3/2)))
+    (timeline-set p :meter (bar 2) '(7 8))
+    (timeline-set c :meter (bar 4) '(3 4))
+    (is eql 6 (bar->beat c (bar 2)))
+    (is eql 45/4 (bar->beat c (bar 3)))
+    (is eql 33/2 (bar->beat c (bar 4)))))
+
+(define-test derived-timeline-tempo-set-preserves-parent-map-and-convert-position
+  :parent nami-patterns/tests
+  (let* ((p (make-timeline :name :p :tempo 120))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    (timeline-set p :tempo 8 60)
+    (timeline-set c :tempo 3 150)
+    ;; Parent tempo change at beat 8 (= child beat 12, bpm 90) survives local set
+    (is eql 180 (tempo-at c 0))
+    (is eql 150 (tempo-at c 3))
+    (is eql 90 (tempo-at c 12)))
+  ;; convert-position agrees with child's own tempo when locally overridden
+  (let* ((p (make-timeline :name :p :tempo 120))
+         (c (derive-timeline p :name :c :ratio 3/2)))
+    (timeline-set c :tempo 0 60)
+    (is eql 2 (convert-position p c 4))
+    (is eql 4 (convert-position c p 2))))
