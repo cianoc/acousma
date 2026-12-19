@@ -223,7 +223,7 @@ position is a chord:
 ```
 
 A pattern repeats for ever. `phrase` gives it a length, and a phrase plays
-once. `play-pattern` starts a phrase at its start (0 beats) at the swap beat
+once. `play-pattern` starts a phrase at its start (0 beats) at the swap
 (`:from-start` is true by default for a phrase), so it plays from its
 beginning whenever you play it, and then ends. The length survives the `!`
 operators and the other transformations, so the phrase can be inside the

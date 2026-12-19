@@ -47,7 +47,7 @@
 
 (define-test timeline-meter-map
   :parent nami-patterns/tests
-  ;; 4/4 for bars 1..2 (beats 0..8), 7/8 for bars 3..4 (beats 8..15), 3/4 from bar 5 (beat 15..)
+  ;; 4/4 for bars 1..2 (0..8 beats), 7/8 for bars 3..4 (8..15 beats), 3/4 from bar 5 (15.. beats)
   (let ((tl (make-timeline)))
     (nami-patterns::%timeline-set tl :meter (bar 3) (meter '(7 8) :grouping '(2 2 3)))
     (nami-patterns::%timeline-set tl :meter (bar 5) (meter '(3 4)))

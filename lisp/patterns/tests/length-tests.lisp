@@ -175,7 +175,7 @@ whole when it has one, inside [0, length)."
 
 (define-test moved-events-are-clipped
   :parent nami-patterns/tests
-  ;; off's copy of the last note, at beat 4, is past the length.
+  ;; off's copy of the last note, at 4 beats, is past the length.
   (is evs= '((0 1 0 1 1) (1 2 1 2 2) (1 2 1 2 11) (2 3 2 3 3) (2 3 2 3 12)
              (3 4 3 4 4) (3 4 3 4 13))
       (evs (off 1 (lambda (q) (!+! q 10)) (p4)) -4 8 :cycle 4))

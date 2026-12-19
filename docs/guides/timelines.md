@@ -145,8 +145,8 @@ tl :swing ...`) → timeline overall, with `(:scale factor)` chaining:
 
 Any keyword can be a lane on a timeline via `timeline-set` and queried with
 `lane-at`. Entries support four kinds: `:held` (step), `:ramp` (linear
-interpolation), `:computed` (function of `(snap beat)`), and `:pattern`
-(queried at the beat).
+interpolation), `:computed` (function of `(snap beats pass)`), and `:pattern`
+(queried at `beats`).
 
 Standard lanes have dedicated accessors (`section-at`, `intensity-at`,
 `metric-weight-at`, `density-at`, `transpose-at`, `register-at`,

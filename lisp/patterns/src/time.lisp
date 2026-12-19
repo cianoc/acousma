@@ -157,7 +157,7 @@ Examples:
 
 (defun bar-index->beats (snap bar-num)
   "Convert any integer BAR-NUM (1-based, including <= 0 for negative cycles)
-to its start beat on SNAP."
+to its start in beats on SNAP."
   (let* ((segs (effective-meter-segments snap))
          (chosen (first segs)))
     (when (> bar-num 1)

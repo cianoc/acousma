@@ -223,7 +223,7 @@ time since the previous hook call; the hook, the scheduler and the engine are
 shut down afterwards, however the run ends. LOOKAHEAD is the scheduler's
 lookahead in seconds.
 
-The measured window starts at the swap beat PLAY-PATTERN returns, when the
+The measured window starts at the swap PLAY-PATTERN returns, when the
 dense pattern begins (up to a cycle after the call): the run waits until the
 engine's clock reaches that beat (for at most 10 real seconds; the :NULL
 clock never does), then resets the late counts and the note count, starts

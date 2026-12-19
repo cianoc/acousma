@@ -518,7 +518,7 @@ Examples:
           (resolve-swing tl pt :part part :pattern-swing swing-spec :pass pass)
         (if (zerop p-amt)
             pt
-            (swing-warp p-amt (or p-every sub) pt)))
+            (swing-warp p-amt (or p-every 1) pt)))
       (if (zerop amt) pt (swing-warp amt sub pt))))
 
 (defun with-swing (swing-spec p &key part)
@@ -553,15 +553,16 @@ Examples:
                                             v))))))
                 (if (= start end)
                     (run-piece amt sub start end)
-                    (each-over-piece
-                     (lambda (j from to s e)
-                       (declare (ignore j to))
-                       (multiple-value-bind (s-amt s-every)
-                           (if tl
-                               (resolve-swing tl from :part part :pattern-swing swing-spec :pass pass)
-                               (values amt every))
-                         (run-piece s-amt (or s-every sub) s e)))
-                     sub start end)))))))
+                    (loop with pos = start
+                          while (< pos end)
+                          do (multiple-value-bind (s-amt s-every)
+                                 (if tl
+                                     (resolve-swing tl pos :part part :pattern-swing swing-spec :pass pass)
+                                     (values amt every))
+                               (let* ((s-sub (or s-every 1))
+                                      (piece-end (min end (* (1+ (floor pos s-sub)) s-sub))))
+                                 (run-piece s-amt s-sub pos piece-end)
+                                 (setf pos piece-end))))))))))
       nil nil)
      p)))
 

@@ -49,7 +49,7 @@ quiet log (unless ARGS give a :LOG) and the default tempo."
       (step-at s backend 1/10)
       (step-at s backend 1/5)
       (is equal '(1/5 13/40) (onsets backend))
-      ;; A delay of 1 s after the last step. The horizon, beat 2/5, is at
+      ;; A delay of 1 s after the last step. The horizon, 2/5 beats, is at
       ;; 2/5 s, exactly four lookaheads before now (6/5 s): not a stall, so
       ;; nothing is skipped (a longer gap skips ahead: see the stall tests).
       ;; The window is [2/5, 12/5) beats, onsets k/4 for k = 2..9 at
@@ -83,7 +83,7 @@ quiet log (unless ARGS give a :LOG) and the default tempo."
 
 (defun started-seq (s backend)
   "Plays FOUR-TONES as player A and steps at 0 and 1/10 s: 0 beats (1/5 s)
-is sent and the horizon is beat 1/5, at 3/10 s."
+is sent and the horizon is 1/5 beats, at 3/10 s."
   (play-pattern 'a (four-tones))
   (step-at s backend 0)
   (step-at s backend 1/10)
@@ -96,9 +96,9 @@ is sent and the horizon is beat 1/5, at 3/10 s."
     (with-scheduler (s backend :lookahead 1/5)
       (started-seq s backend)
       ;; A 0.5 s gap from the horizon (3/10 s) to now (4/5 s): the window
-      ;; [1/5, 8/5) holds beat 1, at 7/10 s, 1/10 s late: sent and late.
+      ;; [1/5, 8/5) holds 1 beats, at 7/10 s, 1/10 s late: sent and late.
       (is equal '(1 1/5 8/5) (step-at s backend 4/5))
-      ;; Another 0.5 s gap, from 1 s to 3/2 s: beat 2, at 6/5 s, is 3/10 s
+      ;; Another 0.5 s gap, from 1 s to 3/2 s: 2 beats, at 6/5 s, is 3/10 s
       ;; late, more than a lookahead: dropped. The window still covers it.
       (is equal '(0 8/5 3) (step-at s backend 3/2))
       (is equal '(1/5 7/10) (onsets backend))
@@ -113,9 +113,9 @@ is sent and the horizon is beat 1/5, at 3/10 s."
                        :log (make-rate-limited-log :stream out))
       (started-seq s backend)
       (is equal '(0 0 0 1/10 0 0) (multiple-value-list (late-count)))
-      ;; 10 s later. The horizon (beat 1/5, 3/10 s) is 49/5 s behind now
+      ;; 10 s later. The horizon (1/5 beats, 3/10 s) is 49/5 s behind now
       ;; (101/10 s): a stall. The horizon moves to the beat at now, 99/5, and
-      ;; the window is [99/5, 101/5): beat 20, at 51/5 s.
+      ;; the window is [99/5, 101/5): 20 beats, at 51/5 s.
       (is equal '(1 99/5 101/5) (step-at s backend 101/10))
       (let* ((onset (car (last (onsets backend))))
              (beat (seconds->beats (nami-play::scheduler-transport s) onset)))
@@ -164,7 +164,7 @@ the CAR of SPANS."
       (started-seq s backend)
       (step-at s backend 101/10)
       (is equal '(98/5 49/5) (stall-totals))
-      ;; The horizon is beat 101/5, at 103/10 s; now 201/10 s: beat 199/5.
+      ;; The horizon is 101/5 beats, at 103/10 s; now 201/10 s: 199/5 beats.
       (is equal '(1 199/5 201/5) (step-at s backend 201/10))
       (is equal '(196/5 98/5) (stall-totals))
       (is = 2 (stall-count s))
@@ -176,7 +176,7 @@ the CAR of SPANS."
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
       (started-seq s backend)
-      ;; The replacement swaps at beat 4, inside the span the stall skips.
+      ;; The replacement swaps at 4 beats, inside the span the stall skips.
       (is equal '(:scheduled 4) (multiple-value-list (play-pattern 'a (four-tones 5))))
       (step-at s backend 101/10)
       (let ((player (gethash 'a (nami-play::scheduler-players s))))
@@ -188,15 +188,15 @@ the CAR of SPANS."
 (define-test stall-threshold
   :parent nami-play/tests
   ;; Exactly four lookaheads (4/5 s) from the horizon (3/10 s) is not a
-  ;; stall: the window [1/5, 11/5) is rendered; beat 1 (7/10 s) is dropped
-  ;; and beat 2 (6/5 s) sent.
+  ;; stall: the window [1/5, 11/5) is rendered; 1 beats (7/10 s) is dropped
+  ;; and 2 beats (6/5 s) sent.
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
       (started-seq s backend)
       (is equal '(1 1/5 11/5) (step-at s backend 11/10))
       (is equal '(0 1 0 1/10 0 0) (multiple-value-list (late-count)))
       (is = 0 (stall-count s))))
-  ;; A millisecond more is: the horizon moves to beat 901/500 (the beat at
+  ;; A millisecond more is: the horizon moves to 901/500 beats (the beat at
   ;; 1101/1000 s), skipping 801/500 beats, 801/1000 s; nothing is dropped.
   (let ((backend (make-recording-backend)))
     (with-scheduler (s backend :lookahead 1/5)
@@ -285,7 +285,7 @@ the CAR of SPANS."
       (step-at s backend 1/5)
       (let ((sent (recording-notes backend)))
         (is equal '(1/5 13/40) (onsets backend))
-        ;; The horizon is beat 2/5, at 2/5 s. From there a beat is 1 s.
+        ;; The horizon is 2/5 beats, at 2/5 s. From there a beat is 1 s.
         (is = 60 (setf (pattern-tempo) 60))
         (is = 60 (pattern-tempo))
         ;; Now 1/2: the window is [2/5, 7/10) beats; onset 1/2 beat at 1/2 s
@@ -1011,8 +1011,8 @@ that reaches it."))
       (true (plusp (count 'inst-a (note-instruments backend))))
       (is = 2 (count 'inst-a (build-attempts backend))))))
 
-;;; PLAY-PATTERN :FROM-START. At 120 bpm with the lookahead 1/5 s, beat B is
-;;; at 1/5 + B/2 s, and a step at now T renders up to beat 2T. Stepping every
+;;; PLAY-PATTERN :FROM-START. At 120 bpm with the lookahead 1/5 s, B beats is
+;;; at 1/5 + B/2 s, and a step at now T renders up to 2T beats. Stepping every
 ;;; 1/10 s sends every note on time.
 
 (defun step-through (s backend from to)
@@ -1026,7 +1026,7 @@ that reaches it."))
           (onsets backend)))
 
 (defun two-tones (&optional (base 1))
-  "A phrase of four beats: tone BASE at 0 beats, tone BASE + 1 on beat 2."
+  "A phrase of four beats: tone BASE at 0 beats, tone BASE + 1 on 2 beats."
   (nami-patterns:phrase (nami-patterns:seq (tone base) (tone (+ base 1))) 4))
 
 (defun alternating ()
@@ -1041,7 +1041,7 @@ and 2, in an odd one tones 3 and 4, each on beats 0 and 2 of the cycle."
     (with-scheduler (s backend :lookahead 1/5)
       (step-through s backend 0 9/2)
       (is = 9 (nami-play::scheduler-horizon s))
-      ;; A phrase plays from its start by default, at the swap beat.
+      ;; A phrase plays from its start by default, at the swap.
       (is equal '(:scheduled 12) (multiple-value-list (play-pattern 'p (two-tones))))
       (step-through s backend 46/10 12)
       (is equal '(12 14) (onset-beats s backend))

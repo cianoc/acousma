@@ -194,7 +194,7 @@
   :parent nami-patterns/tests
   (let ((tl (make-timeline :meter '(7 8))))
     (timeline-set tl :groove 0 (make-groove 1/2 '(0 1/16)))
-    ;; Bar 2 starts at beat 7/2; downbeat of bar 2 must get offset 0, so whole-start = 7/2
+    ;; Bar 2 starts at 7/2 beats; downbeat of bar 2 must get offset 0, so whole-start = 7/2
     (let ((ev (first (query (with-timeline tl (apply-groove tl (seq 1 2 3 4 5 6 7))) 7/2 7))))
       (is eql 7/2 (event-whole-start ev)))))
 
@@ -289,3 +289,18 @@
       (timeline-set tj :scale (bar 1) :just-c)
       (is eql (nami-scales:resolve-pitch :g4 (nami-scales:make-pitch-env :scale :just-c))
           (resolve-pitch-at tj (bar 1) :g4)))))
+
+(define-test with-swing-every-fallback-to-one
+  :parent nami-patterns/tests
+  (let ((tl (make-timeline)))
+    (timeline-set tl :swing (bar 1) '(:amount 1/3 :every 2))
+    (timeline-set tl :swing (bar 2) 1/3)
+    (let ((p (with-timeline tl (with-swing nil (shift 1 (slow 3 (pure :x)))))))
+      (dolist (span '((0 12) (3 4) (4 12) (6 7)))
+        (let* ((es (query p (first span) (second span)))
+               (frags (remove-if-not (lambda (e) (<= 4/3 (event-part-start e))) es)))
+          (true (>= (length frags) 1))
+          (dolist (e frags)
+            (is eql 4/3 (event-whole-start e))
+            (is eql 13 (event-whole-end e))
+            (true (<= (event-whole-start e) (event-part-start e) (event-part-end e) (event-whole-end e)))))))))

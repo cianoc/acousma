@@ -572,7 +572,7 @@ Examples:
 
 `(tl pos)`
 
-Return the 1-based integer bar number containing POS (beat or BAR-POS) on TL.
+Return the 1-based integer bar number containing POS (beats or BAR-POS) on TL.
 For negative beats before bar 1, returns 0, -1, ... (for example (bar-at tl -1) => 0).
 
 Examples:
@@ -3013,8 +3013,10 @@ using SWING-WARP. AMOUNT is an exact rational in [0, 1) or a pattern of them
 end of every event's whole and part pass through the warp, so swung notes keep
 no gaps and no overlaps. With a patterned AMOUNT, each end of an event's whole
 is warped using the amount of the subdivision that end falls in, keeping parts
-inside wholes and leaving no gaps. N must be a positive integer. A phrase keeps
-its length unless AMOUNT is a pattern, in which case the result is endless.
+inside wholes and leaving no gaps; when a patterned AMOUNT produces simultaneous
+values at a subdivision start, the first value is used and each event is
+emitted once. N must be a positive integer. A phrase keeps its length unless
+AMOUNT is a pattern, in which case the result is endless.
 
 Unlike Tidal's swingBy (which shifts the second half by a fraction of the whole
 subdivision), AMOUNT here is a fraction of the offbeat's own half-subdivision

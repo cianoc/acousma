@@ -389,14 +389,14 @@
   (let ((tl (make-timeline)))
     (timeline-set tl :meter (bar 2) (meter '(3 4)))
     (let* ((ctx (make-context :timeline tl))
-           ;; Note :b is held across the 4/4 -> 3/4 barline at beat 4
+           ;; Note :b is held across the 4/4 -> 3/4 barline at 4 beats
            (p (swing-by 1/3 2 (slow 2 (seq :a :b :c))))
            (es (query p 0 7 ctx))
            (bs (remove-if-not (lambda (e) (eq (event-value e) :b)) es))
            (a-ev (find :a es :key #'event-value)))
       ;; :a ends before barline 4 (26/9) and must not run past it
       (is eql 26/9 (event-whole-end a-ev))
-      ;; :b has fragments on both sides of beat 4, all sharing the same whole [26/9, 97/18)
+      ;; :b has fragments on both sides of 4 beats, all sharing the same whole [26/9, 97/18)
       (is eql 2 (length bs))
       (is eql 26/9 (event-whole-start (first bs)))
       (is eql 97/18 (event-whole-end (first bs)))
@@ -451,4 +451,33 @@
       (dolist (e frags)
         (is eql 4/3 (event-whole-start e))
         (is eql 3 (event-whole-end e))
-        (true (<= (event-whole-start e) (event-part-start e) (event-part-end e) (event-whole-end e)))))))
+        (true (<= (event-whole-start e) (event-part-start e) (event-part-end e) (event-whole-end e)))))
+    ;; Zero-width query at 3 inside the gap must still get whole [4/3, 16/3)
+    (let ((z '()))
+      (nami-patterns::%query p 3 3 ctx
+                             (lambda (ws we ps pe v)
+                               (declare (ignore v))
+                               (push (list ws we ps pe) z)))
+      (is eql 1 (length z))
+      (is equal '(4/3 16/3 3 3) (first z)))))
+
+(define-test swing-by-simultaneous-amounts
+  :parent nami-patterns/tests
+  (let ((ctx (make-context :cycle 4)))
+    ;; Simultaneous amounts use the first amount (1/3) everywhere and emit each fragment once
+    (let* ((p (swing-by (stack 1/3 1/5) 2 (fast 2 (seq :a :b))))
+           (es (query p 0 4 ctx)))
+      (is eql 4 (length es))
+      (is equal '(:a :b :a :b) (mapcar #'event-value es))
+      (is eql 4/3 (event-whole-start (second es)))
+      (is eql 10/3 (event-whole-start (fourth es))))
+    ;; Held note across subdivisions has one whole [4/3, 16/3) and no duplicates
+    (let* ((p2 (swing-by (stack 1/3 1/5) 2 (shift 1 (pure :x))))
+           (es2 (query p2 0 8 ctx))
+           (frags (remove-if-not (lambda (e) (and (<= 4/3 (event-part-start e))
+                                                  (< (event-part-start e) 16/3)))
+                                 es2)))
+      (is eql 3 (length frags))
+      (dolist (e frags)
+        (is eql 4/3 (event-whole-start e))
+        (is eql 16/3 (event-whole-end e))))))

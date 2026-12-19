@@ -515,7 +515,7 @@ Examples:
   (snap-bar->beats (timeline-snapshot tl) pos))
 
 (defun bar-at (tl pos)
-  "Return the 1-based integer bar number containing POS (beat or BAR-POS) on TL.
+  "Return the 1-based integer bar number containing POS (beats or BAR-POS) on TL.
 For negative beats before bar 1, returns 0, -1, ... (for example (bar-at tl -1) => 0).
 
 Examples:

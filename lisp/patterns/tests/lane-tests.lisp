@@ -105,7 +105,7 @@
          (child (derive-timeline parent :name :child :ratio 3/2)))
     (is eq parent (timeline-parent child))
     (is eql 3/2 (timeline-ratio child))
-    ;; Inherit parent lanes scaled by ratio: parent beat 2 = child beat 3
+    ;; Inherit parent lanes scaled by ratio: parent 2 beats = child 3 beats
     (timeline-set parent :section 0 :a)
     (timeline-set parent :section 2 :b)
     (is eq :a (lane-at child :section 2))
@@ -126,7 +126,7 @@
     ;; convert-position across independent timelines (via beats->seconds / seconds->beats)
     (let ((t1 (make-timeline :tempo 120))
           (t2 (make-timeline :tempo 60)))
-      ;; beat 4 at 120 bpm = 2s = beat 2 at 60 bpm
+      ;; 4 beats at 120 bpm = 2s = 2 beats at 60 bpm
       (is eql 2 (convert-position t1 t2 4))
       (is eql 4 (convert-position t2 t1 2)))))
 
@@ -134,7 +134,7 @@
   :parent nami-patterns/tests
   (let ((tl (make-timeline :meter '(7 8))))
     (timeline-set tl :p 0 (seq 1 2 3 4 5 6 7) :kind :pattern)
-    ;; 7/8 bar = 7/2 beats: beat 7/2 wraps back to 1; beat 1/2 is step 2
+    ;; 7/8 bar = 7/2 beats: 7/2 beats wraps back to 1; 1/2 beats is step 2
     (is eql 1 (lane-at tl :p 7/2))
     (is eql 2 (lane-at tl :p 1/2))
     ;; :pattern lane reading (lane :x) sees the same timeline snapshot
@@ -194,7 +194,7 @@
          (c (derive-timeline p :name :c :ratio 3/2)))
     (timeline-set p :tempo 8 60)
     (timeline-set c :tempo 3 150)
-    ;; Parent tempo change at beat 8 (= child beat 12, bpm 90) survives local set
+    ;; Parent tempo change at 8 beats (= child 12 beats, bpm 90) survives local set
     (is eql 180 (tempo-at c 0))
     (is eql 150 (tempo-at c 3))
     (is eql 90 (tempo-at c 12)))

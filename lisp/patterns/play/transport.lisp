@@ -117,14 +117,14 @@ SET-TRANSPORT-BPM only pushes onto it."
     (setf (transport-past new) (transport-past transport))
     new))
 
-(defun next-boundary (beat)
+(defun next-boundary (beats)
   "Returns the smallest cycle boundary (a multiple of +CYCLE+ beats) that is
-at least BEAT, an exact rational.
+at least BEATS, an exact rational.
 
 Examples:
   (next-boundary 5)
   => 8
   (next-boundary 8)
   => 8"
-  (check-time beat)
-  (* +cycle+ (ceiling beat +cycle+)))
+  (check-time beats)
+  (* +cycle+ (ceiling beats +cycle+)))

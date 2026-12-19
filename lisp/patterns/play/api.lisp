@@ -34,7 +34,7 @@ logged and not sent until a later PLAY-PATTERN builds it."
 
 (defun warn-empty-trial (log name events start)
   "Logs a warning on LOG under (NAME :EMPTY-TRIAL) when the trial EVENTS, from
-beat START, hold no onset, so no note: most often a phrase played at beats
+START beats, hold no onset, so no note: most often a phrase played at beats
 that have already gone by. Never signals."
   (unless (some #'event-onset-p events)
     (safe-log log (list name :empty-trial)
@@ -112,11 +112,11 @@ replaced live (the tests drive it on a manual scheduler). The trial runs
 outside the scheduler's lock, so a slow trial never stalls the loop and a
 pattern function may call the public API. The trial's instruments are built
 before the player is published, so the scheduler thread does not build them
-at the same time. The swap beat is the boundary the trial assumed, or a later
+at the same time. The swap position is the boundary the trial assumed, or a later
 one if the horizon has passed it meanwhile. FROM-START (:DEFAULT means T for
-a phrase) plays PATTERN shifted so that its start (0 beats) is the swap beat: the
+a phrase) plays PATTERN shifted so that its start (0 beats) is at the swap: the
 trial queries it shifted to the boundary it assumes, and the player gets it
-shifted to the swap beat actually used, chosen under the scheduler's lock at
+shifted to the swap actually used, chosen under the scheduler's lock at
 publication. When LAUNCH, the scheduler's thread is started, but only if the
 trial succeeded and no scheduler became active during the trial (a pattern
 function may itself call PLAY-PATTERN, which starts one): then the player goes
@@ -182,7 +182,7 @@ are :KEPT, NIL and the condition. Otherwise every instrument found in the
 trial is built (in the caller's thread, so the scheduler rarely compiles),
 then the player is published, and the values are :SCHEDULED and the swap
 beat: the boundary the trial assumed, or a later one if the scheduler has
-sent past it meanwhile. A new name starts at the swap beat; a replaced
+sent past it meanwhile. A new name starts at the swap; a replaced
 player plays the old pattern up to it. The trial runs outside the scheduler's
 lock, so a pattern function may call this API. A failed trial does not start
 the scheduler. A trial that succeeds with no notes logs one warning for the
@@ -201,7 +201,7 @@ that cannot resolve (a degree with no mode, say) is an error in that event:
 logged, and that note dropped. Any other value signals PLAY-ERROR. Until
 timelines exist this is how a player gets its scale, mode and harmony.
 
-FROM-START T places PATTERN's 0 beats at the swap beat, so it plays from its
+FROM-START T places PATTERN's 0 beats at the swap, so it plays from its
 beginning whenever it is played, and its cycle and pass numbers (and so its
 seeded random choices) count from there. With FROM-START NIL, PATTERN keeps
 absolute beats from the scheduler's start, so players stay in phase with each
@@ -213,16 +213,16 @@ cyclic pattern keeps its phase. A transformed phrase is still a phrase: the
 start. With FROM-START NIL a phrase plays only if its beats [0, length) are
 still ahead of the scheduler, which in practice means right after the
 scheduler starts: use it to line a phrase up with absolute beats at the
-start of a session. The swap beat is the one actually used: when the
+start of a session. The swap is the one actually used: when the
 scheduler has sent past the trial's boundary, PATTERN's 0 beats is the later
-beat, and the trial queried it placed at the boundary it assumed.
+position, and the trial queried it placed at the boundary it assumed.
 
 Each pattern event's value must be a fields map with an :INSTRUMENT, the
 synthdef's symbol; see EVENT-NOTES. An error in a later event is logged and
 that note is skipped.
 
 The engine example boots a :NULL engine (no audio device) and plays a tone;
-a new scheduler's first swap beat is 0. The first plain one stops any
+a new scheduler's first swap is at 0 beats. The first plain one stops any
 scheduler, then shows the error with no engine. The second defines a
 synthdef (on the Lisp side only) and plays a phrase on a scheduler stepped
 by hand with a recording backend (no engine): at 120 bpm B beats is at

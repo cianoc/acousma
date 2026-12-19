@@ -224,7 +224,7 @@ none of its notes counts as late or dropped. The span is added to the stall
 totals that LATE-COUNT returns, in beats and in seconds, and one line,
 \"stalled X s; skipped beats A–B\", is logged under the key (:SCHEDULER
 :STALL); the line is rate-limited like other log lines, but the totals stay
-exact. A replacement whose swap beat falls in the span has taken
+exact. A replacement that swaps in during the span has taken
 over after the step. Errors in patterns, events or the backend are logged;
 ENGINE-GONE is signalled. Returns the number of notes sent, the window's start
 and its end (the new horizon).

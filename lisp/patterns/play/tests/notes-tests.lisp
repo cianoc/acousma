@@ -143,6 +143,6 @@
   :parent nami-play/tests
   (let ((note (first (event-notes (test-event (nami-patterns:fields :instrument 'sine :nudge -1/4))
                                   (test-transport)))))
-    ;; Whole [1, 3/2), nudged to beat 3/4: 10 + 3/8 s; length 1/2 beat = 1/4 s.
+    ;; Whole [1, 3/2), nudged to 3/4 beats: 10 + 3/8 s; length 1/2 beat = 1/4 s.
     (is = 83/8 (third note))
     (is = 85/8 (fourth note))))
